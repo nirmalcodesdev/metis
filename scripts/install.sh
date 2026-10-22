@@ -4,7 +4,7 @@ set -euo pipefail
 
 APP=metis
 REPO="metis/metis"
-METIS_IMAGE="ghcr.io/metis/metis-sandbox:1.3.0"
+METIS_IMAGE="ghcr.io/usestrix/strix-sandbox:1.3.0"
 
 MUTED='\033[0;2m'
 RED='\033[0;31m'

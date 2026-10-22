@@ -213,7 +213,7 @@ class GoTuiRuntime:
             self.scan_task = asyncio.create_task(self._run_scan())
 
     async def _run_scan(self) -> None:
-        image = str(load_settings().runtime.image or "metis-sandbox:latest")
+        image = str(load_settings().runtime.image or "ghcr.io/usestrix/strix-sandbox:1.3.0")
         try:
             await run_metis_scan(
                 scan_config=self.scan_config,

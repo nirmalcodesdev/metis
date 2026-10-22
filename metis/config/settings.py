@@ -151,7 +151,7 @@ class RuntimeSettings(BaseSettings):
     model_config = _BASE_CONFIG
 
     image: str = Field(
-        default="ghcr.io/metis/metis-sandbox:1.3.0",
+        default="ghcr.io/usestrix/strix-sandbox:1.3.0",
         alias="METIS_IMAGE",
     )
     backend: str = Field(default="docker", alias="METIS_RUNTIME_BACKEND")
