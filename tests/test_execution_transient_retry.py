@@ -15,9 +15,9 @@ from openai import (
     RateLimitError,
 )
 
-from strix.config import codex
-from strix.core import execution
-from strix.core.agents import AgentCoordinator
+from metis.config import codex
+from metis.core import execution
+from metis.core.agents import AgentCoordinator
 
 
 def _request() -> httpx.Request:
@@ -123,7 +123,7 @@ async def _run_once(
     monkeypatch.setattr(Runner, "run_streamed", _fake_run_streamed)
 
     coordinator = AgentCoordinator()
-    await coordinator.register("root", "strix", parent_id=None)
+    await coordinator.register("root", "metis", parent_id=None)
 
     result = await execution._run_cycle(
         object(),
