@@ -341,6 +341,80 @@ def _prompt_cache_extra_args(model_name: str) -> dict[str, Any] | None:
     }
 
 
+DEFAULT_MAX_INHERITED_CONTEXT_CHARS = 12_000
+_MAX_INHERITED_ITEM_CHARS = 1_200
+
+
+def _truncate_item_strings(value: Any, max_field_chars: int = _MAX_INHERITED_ITEM_CHARS) -> Any:
+    """Recursively bound oversized string fields inside a parent history item."""
+    if isinstance(value, str):
+        if len(value) <= max_field_chars:
+            return value
+        omitted = len(value) - max_field_chars
+        return f"{value[:max_field_chars]}...[truncated {omitted} chars]"
+    if isinstance(value, dict):
+        return {k: _truncate_item_strings(v, max_field_chars) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_truncate_item_strings(item, max_field_chars) for item in value]
+    return value
+
+
+def _compact_parent_history_for_child(
+    parent_history: list[Any],
+    *,
+    max_chars: int = DEFAULT_MAX_INHERITED_CONTEXT_CHARS,
+) -> str:
+    """Render parent history into a bounded JSON digest for child agent handoff.
+
+    When the scrubbed history already fits within ``max_chars``, it is returned
+    verbatim. When a long-running parent has accumulated tens of thousands of
+    characters of tool outputs and completion reports, individual oversized
+    fields are truncated and only the most recent tail items that fit within
+    ``max_chars`` are kept so child agents do not suffer context explosion.
+    """
+    scrubbed = scrub_images_from_items(parent_history)
+    rendered = json.dumps(scrubbed, ensure_ascii=False, default=str)
+    if len(rendered) <= max_chars:
+        return rendered
+
+    compacted_items = [_truncate_item_strings(item) for item in scrubbed]
+    compacted_rendered = json.dumps(compacted_items, ensure_ascii=False, default=str)
+    if len(compacted_rendered) <= max_chars:
+        return compacted_rendered
+
+    # Keep the most recent items that fit within the character budget.
+    kept_reversed: list[Any] = []
+    budget = max(512, max_chars - 240)
+    used = 2  # "[" and "]"
+    for item in reversed(compacted_items):
+        item_json = json.dumps(item, ensure_ascii=False, default=str)
+        needed = len(item_json) + (2 if kept_reversed else 0)
+        if used + needed > budget and kept_reversed:
+            break
+        if used + needed > budget and not kept_reversed:
+            # Even a single item exceeds budget; slice its string representation.
+            kept_reversed.append(
+                _truncate_item_strings(item, max_field_chars=max(128, budget // 2))
+            )
+            break
+        kept_reversed.append(item)
+        used += needed
+
+    kept = list(reversed(kept_reversed))
+    omitted = max(0, len(compacted_items) - len(kept))
+    if omitted > 0:
+        summary_marker: dict[str, Any] = {
+            "omitted_earlier_items": omitted,
+            "note": "Earlier parent history omitted to preserve child context budget.",
+        }
+        kept = [summary_marker, *kept]
+
+    final = json.dumps(kept, ensure_ascii=False, default=str)
+    if len(final) > max_chars:
+        return final[: max_chars - 3] + "..."
+    return final
+
+
 def child_initial_input(
     *,
     name: str,
@@ -348,6 +422,7 @@ def child_initial_input(
     parent_id: str,
     task: str,
     parent_history: list[Any],
+    max_inherited_chars: int = DEFAULT_MAX_INHERITED_CONTEXT_CHARS,
 ) -> list[dict[str, Any]]:
     """Build the initial input for a child agent as a single user message.
 
@@ -358,10 +433,9 @@ def child_initial_input(
     """
     parts: list[str] = []
     if parent_history:
-        rendered = json.dumps(
-            scrub_images_from_items(parent_history),
-            ensure_ascii=False,
-            default=str,
+        rendered = _compact_parent_history_for_child(
+            parent_history,
+            max_chars=max_inherited_chars,
         )
         parts.append(
             "== Inherited context from parent (background only) ==\n"

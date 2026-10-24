@@ -135,6 +135,10 @@ Rules:
 - Output ONLY the JSON object — no surrounding prose, no code fences."""
 
 
+DEFAULT_MAX_DEDUPE_CANDIDATES = 8
+_TOKEN_RE = re.compile(r"[a-z0-9_/.-]{3,}")
+
+
 def _prepare_report_for_comparison(report: dict[str, Any]) -> dict[str, Any]:
     relevant_fields = [
         "id",
@@ -147,6 +151,8 @@ def _prepare_report_for_comparison(report: dict[str, Any]) -> dict[str, Any]:
         "endpoint",
         "method",
         "cve",
+        "cwe",
+        "code_locations",
         "dependency_metadata",
     ]
 
@@ -159,6 +165,159 @@ def _prepare_report_for_comparison(report: dict[str, Any]) -> dict[str, Any]:
             cleaned[field] = value
 
     return cleaned
+
+
+def _norm_str(value: Any) -> str:
+    return str(value or "").strip().lower()
+
+
+def _norm_path(value: Any) -> str:
+    return str(value or "").strip().replace("\\", "/").lstrip("./").lower()
+
+
+def _extract_location_spans(report: dict[str, Any]) -> list[tuple[str, int, int]]:
+    locs = report.get("code_locations")
+    if not isinstance(locs, list):
+        return []
+    spans: list[tuple[str, int, int]] = []
+    for item in locs:
+        if not isinstance(item, dict):
+            continue
+        file_path = _norm_path(item.get("file"))
+        if not file_path:
+            continue
+        try:
+            start = int(item.get("start_line") or 0)
+            end = int(item.get("end_line") or start)
+        except (TypeError, ValueError):
+            continue
+        if start > 0:
+            spans.append((file_path, start, max(start, end)))
+    return spans
+
+
+def _check_deterministic_duplicate(
+    candidate: dict[str, Any],
+    existing_reports: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Fast-path deterministic duplicate check before invoking the LLM judge.
+
+    Matches non-dependency reports that share an exact CWE and overlapping
+    source-code line ranges in the same file, or an exact (CWE, endpoint,
+    method, normalized title) tuple.
+    """
+    if _dependency_identity(candidate) is not None:
+        return None
+
+    cand_cwe = _norm_str(candidate.get("cwe")).upper()
+    cand_spans = _extract_location_spans(candidate)
+    cand_endpoint = _norm_path(candidate.get("endpoint"))
+    cand_method = _norm_str(candidate.get("method")).upper()
+    cand_title = re.sub(r"\s+", " ", _norm_str(candidate.get("title")))
+
+    for report in existing_reports:
+        if _dependency_identity(report) is not None:
+            continue
+        rep_id = str(report.get("id") or "")[:64]
+        rep_cwe = _norm_str(report.get("cwe")).upper()
+
+        # 1. Exact CWE + overlapping file/line span in code_locations
+        if cand_cwe and cand_cwe == rep_cwe and cand_spans:
+            rep_spans = _extract_location_spans(report)
+            for c_file, c_start, c_end in cand_spans:
+                for r_file, r_start, r_end in rep_spans:
+                    if c_file == r_file and max(c_start, r_start) <= min(c_end, r_end):
+                        return {
+                            "is_duplicate": True,
+                            "duplicate_id": rep_id,
+                            "confidence": 1.0,
+                            "reason": (
+                                f"Deterministic match: same CWE ({cand_cwe}) and overlapping "
+                                f"code location in {c_file} (lines {c_start}-{c_end})"
+                            ),
+                        }
+
+        # 2. Exact CWE + endpoint + HTTP method + normalized title
+        rep_endpoint = _norm_path(report.get("endpoint"))
+        rep_method = _norm_str(report.get("method")).upper()
+        rep_title = re.sub(r"\s+", " ", _norm_str(report.get("title")))
+        if (
+            cand_cwe
+            and cand_cwe == rep_cwe
+            and cand_endpoint
+            and cand_endpoint == rep_endpoint
+            and cand_method
+            and cand_method == rep_method
+            and cand_title
+            and cand_title == rep_title
+        ):
+            return {
+                "is_duplicate": True,
+                "duplicate_id": rep_id,
+                "confidence": 1.0,
+                "reason": (
+                    f"Deterministic match: same CWE ({cand_cwe}), endpoint ({cand_endpoint}), "
+                    f"method ({cand_method}), and title"
+                ),
+            }
+
+    return None
+
+
+def _report_tokens(report: dict[str, Any]) -> set[str]:
+    parts = [
+        str(report.get("title") or ""),
+        str(report.get("description") or ""),
+        str(report.get("technical_analysis") or ""),
+        str(report.get("endpoint") or ""),
+        str(report.get("target") or ""),
+    ]
+    return set(_TOKEN_RE.findall(" ".join(parts).lower()))
+
+
+def _select_top_k_candidates(
+    candidate: dict[str, Any],
+    existing_reports: list[dict[str, Any]],
+    *,
+    max_candidates: int = DEFAULT_MAX_DEDUPE_CANDIDATES,
+) -> list[dict[str, Any]]:
+    """Select the top-K most relevant existing reports to bound LLM dedupe prompt size."""
+    if len(existing_reports) <= max_candidates:
+        return existing_reports
+
+    cand_cwe = _norm_str(candidate.get("cwe"))
+    cand_endpoint = _norm_path(candidate.get("endpoint"))
+    cand_target = _norm_str(candidate.get("target"))
+    cand_files = {f for f, _, _ in _extract_location_spans(candidate)}
+    cand_tokens = _report_tokens(candidate)
+
+    scored: list[tuple[float, int, dict[str, Any]]] = []
+    for idx, report in enumerate(existing_reports):
+        score = 0.0
+        rep_cwe = _norm_str(report.get("cwe"))
+        if cand_cwe and cand_cwe == rep_cwe:
+            score += 5.0
+        rep_endpoint = _norm_path(report.get("endpoint"))
+        if cand_endpoint and rep_endpoint:
+            if cand_endpoint == rep_endpoint:
+                score += 4.0
+            elif cand_endpoint.split("/", 2)[:2] == rep_endpoint.split("/", 2)[:2]:
+                score += 1.5
+        rep_files = {f for f, _, _ in _extract_location_spans(report)}
+        if cand_files and rep_files and (cand_files & rep_files):
+            score += 4.0
+        if cand_target and cand_target == _norm_str(report.get("target")):
+            score += 2.0
+        if cand_tokens:
+            rep_tokens = _report_tokens(report)
+            if rep_tokens:
+                union_len = len(cand_tokens | rep_tokens)
+                if union_len > 0:
+                    score += 3.0 * (len(cand_tokens & rep_tokens) / union_len)
+        scored.append((score, -idx, report))
+
+    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [item[2] for item in scored[:max_candidates]]
 
 
 def _dependency_identity(report: dict[str, Any]) -> tuple[str, str, str] | None:
@@ -338,9 +497,11 @@ async def check_duplicate(
             "reason": "No existing reports to compare against",
         }
 
-    dependency_duplicate = _check_dependency_duplicate(candidate, existing_reports)
-    if dependency_duplicate is not None:
-        return dependency_duplicate
+    pre_check = _check_dependency_duplicate(
+        candidate, existing_reports
+    ) or _check_deterministic_duplicate(candidate, existing_reports)
+    if pre_check is not None:
+        return pre_check
 
     try:
         settings = load_settings()
@@ -354,8 +515,9 @@ async def check_duplicate(
                 "reason": "No LLM model configured; skipping dedupe check",
             }
 
+        shortlisted = _select_top_k_candidates(candidate, existing_reports)
         candidate_cleaned = _prepare_report_for_comparison(candidate)
-        existing_cleaned = [_prepare_report_for_comparison(r) for r in existing_reports]
+        existing_cleaned = [_prepare_report_for_comparison(r) for r in shortlisted]
         comparison_data = {"candidate": candidate_cleaned, "existing_reports": existing_cleaned}
 
         user_msg = (

@@ -51,6 +51,16 @@ _TURN_WARN_BANDS: tuple[float, ...] = (0.70, 0.85, 0.95)
 _ROOT_BUDGET_WARN_BANDS: tuple[float, ...] = (0.70, 0.85, 0.95)
 _SUBAGENT_BUDGET_WARN_BANDS: tuple[float, ...] = (0.75, 0.80, 0.85)
 _SUBAGENT_BUDGET_RESERVE = 0.90
+_STALL_EXEMPT_TOOLS: frozenset[str] = frozenset(
+    {
+        "wait_for_agents",
+        "wait_for_user",
+        "write_stdin",
+        "think",
+        "view_agent_graph",
+    }
+)
+_DEFAULT_STALL_REPEAT_THRESHOLD = 3
 
 
 class BudgetExceededError(RuntimeError):
@@ -181,6 +191,8 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         self._budget_policy: BudgetPolicy = budget_policy
         self._record_tool_timings = record_tool_timings
         self._tool_starts: dict[str, tuple[datetime, float]] = {}
+        self._recent_tool_calls: dict[str, list[tuple[str, str]]] = {}
+        self._pending_stall_warnings: dict[str, str] = {}
 
     @property
     def max_budget_usd(self) -> float | None:
@@ -214,6 +226,7 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         try:
             self._maybe_warn_turns(context, input_items)
             self._maybe_warn_budget(context, input_items)
+            self._maybe_warn_stall(context, input_items)
         except Exception:
             logger.exception("budget/turn warning injection failed")
 
@@ -321,6 +334,46 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
             )
         input_items.append({"role": "user", "content": content})
 
+    def _maybe_warn_stall(
+        self,
+        context: RunContextWrapper[dict[str, Any]],
+        input_items: list[TResponseInputItem],
+    ) -> None:
+        ctx = context.context if isinstance(context.context, dict) else {}
+        agent_id = str(ctx.get("agent_id") or "default")
+        warning = self._pending_stall_warnings.pop(agent_id, None)
+        if warning:
+            input_items.append({"role": "user", "content": warning})
+
+    def _record_tool_fingerprint(
+        self,
+        context: RunContextWrapper[dict[str, Any]],
+        tool_name: str,
+        result: object,
+    ) -> None:
+        if tool_name in _STALL_EXEMPT_TOOLS:
+            return
+        ctx = context.context if isinstance(context.context, dict) else {}
+        agent_id = str(ctx.get("agent_id") or "default")
+        raw_args = str(getattr(context, "tool_arguments", "") or "").strip()
+        res_preview = str(result or "").strip()[:200]
+        fingerprint = f"{raw_args}::{res_preview}"
+
+        history = self._recent_tool_calls.setdefault(agent_id, [])
+        history.append((tool_name, fingerprint))
+        if len(history) > 8:
+            del history[:-8]
+
+        if len(history) >= _DEFAULT_STALL_REPEAT_THRESHOLD:
+            tail = history[-_DEFAULT_STALL_REPEAT_THRESHOLD:]
+            if all(t == tool_name and fp == fingerprint for t, fp in tail):
+                self._pending_stall_warnings[agent_id] = (
+                    f"[STALL WARNING] You have invoked `{tool_name}` "
+                    f"{len(tail)} consecutive times with identical arguments and outcome. "
+                    "Stop repeating this probe: pivot to a different hypothesis or parameter, "
+                    "record the blocker in your notes/coverage, or wrap up your task."
+                )
+
     async def on_tool_start(
         self,
         context: RunContextWrapper[dict[str, Any]],
@@ -336,8 +389,9 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         context: RunContextWrapper[dict[str, Any]],
         agent: Agent[dict[str, Any]],  # noqa: ARG002
         tool: Tool,
-        result: object,  # noqa: ARG002
+        result: object,
     ) -> None:
+        self._record_tool_fingerprint(context, tool.name, result)
         call_id = getattr(context, "tool_call_id", None)
         start = self._tool_starts.pop(call_id, None) if isinstance(call_id, str) else None
         if start is None:

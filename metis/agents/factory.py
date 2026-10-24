@@ -708,6 +708,85 @@ def registered_agent_tools() -> tuple[Tool, ...]:
     return tuple(_EXTRA_TOOLS)
 
 
+VALID_AGENT_ROLES: tuple[str, ...] = (
+    "coordinator",
+    "discovery",
+    "validation",
+    "reporting",
+    "general",
+)
+
+_COORDINATOR_EXCLUDED_TOOLS: frozenset[str] = frozenset(
+    {
+        "create_vulnerability_report",
+        "create_dependency_report",
+        "update_vulnerability_report",
+        "delete_vulnerability_report",
+        "repeat_request",
+    }
+)
+
+_DISCOVERY_EXCLUDED_TOOLS: frozenset[str] = frozenset(
+    {
+        "create_vulnerability_report",
+        "create_dependency_report",
+    }
+)
+
+_REPORTING_EXCLUDED_TOOLS: frozenset[str] = frozenset(
+    {
+        "create_agent",
+        "stop_agent",
+    }
+)
+
+
+def _infer_role_from_name(name: str) -> str:
+    lowered = (name or "").strip().lower()
+    if any(k in lowered for k in ("report", "reporter", "filing")):
+        return "reporting"
+    if any(k in lowered for k in ("validat", "verif")):
+        return "validation"
+    if any(k in lowered for k in ("discover", "recon", "scout", "enum")):
+        return "discovery"
+    return "general"
+
+
+def infer_agent_role(name: str, *, explicit_role: str | None = None) -> str | None:
+    """Resolve an explicit or inferred agent role for tool-scope enforcement."""
+    if explicit_role is None:
+        return None
+    normalized = explicit_role.strip().lower()
+    if not normalized:
+        return None
+    if normalized == "auto":
+        return _infer_role_from_name(name)
+    if normalized not in VALID_AGENT_ROLES:
+        valid = ", ".join(VALID_AGENT_ROLES)
+        raise ValueError(f"Invalid agent role '{explicit_role}'. Valid roles: {valid}")
+    return normalized
+
+
+def _filter_tools_for_role(
+    tools: Sequence[Tool],
+    *,
+    role: str | None,
+    report_tool_name: str,
+) -> list[Tool]:
+    """Filter base tools according to the agent's assigned role."""
+    if role is None or role in {"general", "validation"}:
+        return list(tools)
+    if role == "coordinator":
+        excluded = _COORDINATOR_EXCLUDED_TOOLS | {report_tool_name}
+        return [t for t in tools if t.name not in excluded]
+    if role == "discovery":
+        excluded = _DISCOVERY_EXCLUDED_TOOLS | {report_tool_name}
+        return [t for t in tools if t.name not in excluded]
+    if role == "reporting":
+        return [t for t in tools if t.name not in _REPORTING_EXCLUDED_TOOLS]
+    return list(tools)
+
+
 def build_metis_agent(
     *,
     name: str = "agent",
@@ -725,6 +804,7 @@ def build_metis_agent(
     supports_images: bool = True,
     finish_tool: Tool = finish_scan,
     report_tool: Tool = create_vulnerability_report,
+    role: str | None = None,
 ) -> SandboxAgent[Any]:
     """Build a SandboxAgent for either root or child use.
 
@@ -740,7 +820,10 @@ def build_metis_agent(
         finish_tool: The tool that ends the run, given to the root agent.
         report_tool: The tool every agent files findings with, in place of
             ``create_vulnerability_report``.
+        role: Optional role enforcement profile (``coordinator``, ``discovery``,
+            ``validation``, ``reporting``, ``general``, or ``auto``).
     """
+    resolved_role = infer_agent_role(name, explicit_role=role)
     if instructions_override is not None:
         instructions = instructions_override
     else:
@@ -760,7 +843,11 @@ def build_metis_agent(
     if interactive:
         # Yielding to the user is only meaningful when one is attached.
         agent_tools.append(wait_for_user)
-    base_tools = [report_tool if t is create_vulnerability_report else t for t in _BASE_TOOLS]
+    base_tools = _filter_tools_for_role(
+        [report_tool if t is create_vulnerability_report else t for t in _BASE_TOOLS],
+        role=resolved_role,
+        report_tool_name=report_tool.name,
+    )
     if is_root:
         tools: list[Tool] = [*base_tools, *agent_tools, finish_tool]
     else:
@@ -774,14 +861,34 @@ def build_metis_agent(
     ]
 
     logger.info(
-        "Built %s agent '%s' (skills=%d, tools=%d, scan_mode=%s, whitebox=%s)",
+        "Built %s agent '%s' (role=%s, skills=%d, tools=%d, scan_mode=%s, whitebox=%s)",
         "root" if is_root else "child",
         name,
+        resolved_role or "default",
         len(skills or []),
         len(tools),
         scan_mode,
         is_whitebox,
     )
+
+    capabilities: list[Any] = [
+        Filesystem(
+            configure_tools=_make_filesystem_configurator(
+                chat_completions=chat_completions_tools,
+                strict_schemas=strict_tool_schemas,
+                supports_images=supports_images,
+            ),
+        ),
+    ]
+    if resolved_role != "coordinator":
+        capabilities.append(
+            Shell(
+                configure_tools=_make_shell_configurator(
+                    chat_completions=chat_completions_tools,
+                    strict_schemas=strict_tool_schemas,
+                ),
+            )
+        )
 
     return SandboxAgent(
         name=name,
@@ -789,21 +896,7 @@ def build_metis_agent(
         tools=tools,
         tool_use_behavior=_finish_tool_use_behavior,
         model=None,
-        capabilities=[
-            Filesystem(
-                configure_tools=_make_filesystem_configurator(
-                    chat_completions=chat_completions_tools,
-                    strict_schemas=strict_tool_schemas,
-                    supports_images=supports_images,
-                ),
-            ),
-            Shell(
-                configure_tools=_make_shell_configurator(
-                    chat_completions=chat_completions_tools,
-                    strict_schemas=strict_tool_schemas,
-                ),
-            ),
-        ],
+        capabilities=capabilities,
     )
 
 
@@ -826,7 +919,12 @@ def make_child_factory(
     without the graph tool knowing about runner internals.
     """
 
-    def _factory(*, name: str, skills: list[str]) -> SandboxAgent[Any]:
+    def _factory(
+        *,
+        name: str,
+        skills: list[str],
+        role: str | None = None,
+    ) -> SandboxAgent[Any]:
         return build_metis_agent(
             name=name,
             skills=skills,
@@ -840,6 +938,7 @@ def make_child_factory(
             system_prompt_context=system_prompt_context,
             supports_images=supports_images,
             report_tool=report_tool,
+            role=role,
         )
 
     return _factory

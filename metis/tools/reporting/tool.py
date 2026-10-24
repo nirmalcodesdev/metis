@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 import re
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
@@ -91,10 +91,69 @@ def _normalize_code_locations(
     return cleaned or None
 
 
-def _validate_code_locations(locations: list[dict[str, Any]]) -> list[str]:
+def _normalize_ws_lines(text: str) -> str:
+    return "\n".join(line.strip() for line in text.splitlines() if line.strip())
+
+
+def _resolve_disk_target(
+    rel_path: str, explicit_root: Path | None
+) -> tuple[Path | None, str | None]:
+    if explicit_root is not None:
+        candidate_file = explicit_root / rel_path
+        if not candidate_file.is_file():
+            return None, f"file '{rel_path}' does not exist in workspace"
+        return candidate_file, None
+    cwd_candidate = Path.cwd() / rel_path
+    return (cwd_candidate if cwd_candidate.is_file() else None), None
+
+
+def _verify_location_on_disk(
+    loc: dict[str, Any],
+    *,
+    index: int,
+    explicit_root: Path | None,
+) -> str | None:
+    rel_path = str(loc.get("file") or "")
+    start = int(loc["start_line"])
+    end = int(loc["end_line"])
+    target_file, err = _resolve_disk_target(rel_path, explicit_root)
+    if err:
+        return f"code_locations[{index}]: {err}"
+    if target_file is None:
+        return None
+    try:
+        file_lines = target_file.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    if start > len(file_lines) or end > len(file_lines):
+        return (
+            f"code_locations[{index}]: line range {start}..{end} exceeds file length "
+            f"({len(file_lines)} lines) in '{rel_path}'"
+        )
+    fix_before = str(loc.get("fix_before") or "").strip()
+    if fix_before:
+        win_start = max(0, start - 6)
+        win_end = min(len(file_lines), end + 5)
+        window_norm = _normalize_ws_lines("\n".join(file_lines[win_start:win_end]))
+        before_norm = _normalize_ws_lines(fix_before)
+        if before_norm and before_norm not in window_norm:
+            return (
+                f"code_locations[{index}]: fix_before does not match the actual source in "
+                f"'{rel_path}' around lines {start}..{end}"
+            )
+    return None
+
+
+def _validate_code_locations(
+    locations: list[dict[str, Any]],
+    *,
+    workspace_root: Path | str | None = None,
+) -> list[str]:
     errors: list[str] = []
+    explicit_root = Path(workspace_root) if workspace_root is not None else None
     for i, loc in enumerate(locations):
-        path_err = _validate_file_path(loc.get("file", ""))
+        rel_path = loc.get("file", "")
+        path_err = _validate_file_path(rel_path)
         if path_err:
             errors.append(f"code_locations[{i}]: {path_err}")
         start = loc.get("start_line")
@@ -107,6 +166,10 @@ def _validate_code_locations(locations: list[dict[str, Any]]) -> list[str]:
             errors.append(f"code_locations[{i}]: end_line must be a positive integer")
         elif isinstance(start, int) and end < start:
             errors.append(f"code_locations[{i}]: end_line ({end}) must be >= start_line ({start})")
+        elif not path_err and isinstance(start, int) and start >= 1:
+            disk_err = _verify_location_on_disk(loc, index=i, explicit_root=explicit_root)
+            if disk_err:
+                errors.append(disk_err)
     return errors
 
 
@@ -288,11 +351,16 @@ _SMART_PUNCTUATION_CHARS = (
 )
 
 
+_DIFFERENTIAL_AUTHZ_CWES = frozenset({"CWE-284", "CWE-285", "CWE-639", "CWE-862", "CWE-863"})
+
+
 def _report_hygiene_warnings(
     *,
     impact: str,
     poc_description: str,
     poc_script_code: str,
+    cwe: str | None = None,
+    http_exchange_ids: list[str] | None = None,
 ) -> str | None:
     """Heuristic report-hygiene warnings shown back to the filing agent.
 
@@ -320,6 +388,17 @@ def _report_hygiene_warnings(
         warnings.append(
             "impact is longer than the PoC — the report claims more than it proves. "
             "Cut the impact to what the PoC demonstrates."
+        )
+    norm_cwe = _extract_cwe(cwe) if cwe else None
+    if (
+        norm_cwe in _DIFFERENTIAL_AUTHZ_CWES
+        and http_exchange_ids is not None
+        and len(http_exchange_ids) == 1
+    ):
+        warnings.append(
+            "authorization/IDOR finding cites only 1 HTTP exchange ID; include both the "
+            "owner baseline exchange and the cross-principal/unauthenticated probe exchange "
+            "in http_exchange_ids to demonstrate differential access."
         )
     if not warnings:
         return None
@@ -938,6 +1017,8 @@ async def _do_create(
             "poc_script_code": poc_script_code,
             "endpoint": endpoint,
             "method": method,
+            "cwe": cwe,
+            "code_locations": parsed_locations,
         }
         report_fields: dict[str, Any] = {
             "title": title,
@@ -1536,6 +1617,8 @@ async def create_vulnerability_report(
         impact=impact,
         poc_description=poc_description,
         poc_script_code=poc_script_code,
+        cwe=cwe,
+        http_exchange_ids=http_exchange_ids,
     )
     combined_warning = "; ".join(w for w in (http_exchange_warning, hygiene_warning) if w)
     return json.dumps(_with_warning(result, combined_warning), ensure_ascii=False, default=str)
