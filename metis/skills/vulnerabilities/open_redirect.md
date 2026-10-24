@@ -136,6 +136,12 @@ Open redirects enable phishing, OAuth/OIDC code and token theft, and allowlist b
 3. Test multi-hop: prove only first hop is validated and second hop escapes constraints
 4. For OAuth/SAML, demonstrate code/RelayState delivery to an attacker-controlled endpoint
 
+## Minimum Proof
+
+- The target's redirect endpoint returning your external URL in the `Location` header, and a browser actually landing on it — not a header observation alone
+- Any impact beyond navigation (token or credential leakage, OAuth `redirect_uri` abuse): show the sensitive value arriving on the redirect destination
+- An unvalidated redirect on its own is a low-severity finding — the proof bar rises with the claimed impact
+
 ## False Positives
 
 - Redirects constrained to relative same-origin paths with robust normalization

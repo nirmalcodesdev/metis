@@ -191,6 +191,13 @@ Targets: transform endpoints, reporting engines (XSLT/Jasper/FOP), xml-styleshee
 4. Show cross-channel consistency (e.g., same behavior in upload and SOAP paths)
 5. Bound impact: exact files/data reached or internal targets proven
 
+## Minimum Proof
+
+- The external entity actually resolved: file content read into the response, an outbound request from the parser to your endpoint, or an error naming the resolved path
+- For blind XXE: the out-of-band interaction tied to your entity definition, not to unrelated parser activity
+- For file-read claims: the file content itself — asserting `/etc/passwd` exists without its content is a guess
+- A document that parses without resolving an attacker-defined entity is not XXE
+
 ## False Positives
 
 - DOCTYPE accepted but entities not resolved and no transclusion reachable

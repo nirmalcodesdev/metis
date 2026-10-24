@@ -158,6 +158,13 @@ SQLi remains one of the most durable and impactful vulnerability classes. Modern
 4. Provide reproducible requests that differ only in the injected fragment
 5. Where applicable, demonstrate defense-in-depth bypass (WAF on, still exploitable via variant)
 
+## Minimum Proof
+
+- The database executing attacker SQL beyond an error: extracted data (a value only the DB could return), or a boolean/time oracle with a clean differential against a control request
+- For time-based injection: two runs of the same request — payload and control — with the timing difference shown and repeatable
+- For writes (where in-scope and authorized): the modified state read back from the database or the application
+- An error message, a WAF block, or "the same class worked elsewhere" is a lead, not proof
+
 ## False Positives
 
 - Generic errors unrelated to SQL parsing or constraints

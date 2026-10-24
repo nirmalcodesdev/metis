@@ -1,0 +1,86 @@
+---
+name: mfa-bypass
+description: MFA/2FA bypass testing — step skipping, OTP replay and race, response manipulation, prefix oracles, backup factors, recovery flows, and device trust
+---
+
+# MFA Bypass
+
+MFA enforcement fails when the check lives in the UI instead of the server, when codes are validated weakly, or when a side door (recovery, backup, trusted device) never sees the second factor. Try workflow bypasses before brute force — they are faster and more likely to succeed.
+
+## Attack Surface
+
+- Login flows with a second step: OTP verify endpoints, `/mfa/verify`, `/challenge`, `totp`/`otp` parameters
+- Sessions created *before* MFA completes (pre-auth cookies handed out at password check)
+- Remember-device / trust cookies and their binding (IP, user-agent, device id)
+- Backup codes and recovery factors: numeric codes, regeneration, exposure via `/api/me` or config endpoints
+- Password reset and email-change flows: do they clear, require, or bypass MFA?
+- Step-up authentication on sensitive actions (password change, payee change, key rotation)
+
+## Techniques
+
+**1. Workflow / step skip.** Complete the password step only, then request
+protected routes and APIs directly (`/dashboard`, `/api/me`, `/api/user`) with the
+pre-MFA session. Data returning means the factor is enforced client-side only.
+
+**2. OTP replay.** Complete MFA once, log out, log back in, and resubmit the same
+code. Acceptance means codes are not invalidated after use.
+
+**3. Response manipulation.** Submit a wrong code, intercept the response, and
+flip the verdict (`"success": false → true`, or a 401 → 200 body). If the app
+proceeds, validation is client-side.
+
+**4. Brute force, throttled.** A 6-digit code is 10^6; if there is no per-attempt
+rate limit, sweep with ffuf at low concurrency (5 threads — aggressive rates
+draw 429s or lockouts that end the test). Watch for lockout thresholds and stop
+before tripping them.
+
+**5. Prefix oracle.** Test whether codes validate chunk-by-chunk: compare
+responses for a correct vs. incorrect first digit, then walk digit-by-digit.
+A prefix oracle collapses the space to ~10 × N guesses (≤ 60 for 6 digits).
+Never re-authenticate mid-sweep — a fresh login regenerates the code and
+throws away your progress.
+
+**6. Race on code consumption.** Fire ~30 concurrent submissions of the same
+valid code (single-packet or 20+ HTTP/2 streams if available) before the server
+marks it used. More than one success among the "already used" replies confirms
+the check-then-invalidate window. Two requests alone usually give a false
+negative — races need volume.
+
+**7. Backup and recovery factors.** Numeric-only backup codes (10^6–10^7 range)
+without rate limits; codes that are reusable, predictable, or regenerated on
+demand; backup codes readable from an authenticated endpoint chain directly
+into account takeover.
+
+**8. Device trust binding.** Steal a "remember this device" cookie (own test
+account) and present it from a new IP and browser. If MFA is skipped, the trust
+is not bound to the client — takeover from any location.
+
+**9. Recovery-flow downgrade.** Password reset, email change, and support
+flows that complete without the second factor. MFA that protects login but not
+the account's credential reset does not protect the account.
+
+## Chaining
+
+- Cookie theft (XSS, session fixation) + no MFA step-up on password change = persistent takeover without ever facing the OTP challenge
+- Password oracle or leak + OTP race = guess once, parallelize, skip brute force
+- Information disclosure exposing backup codes + MFA satisfied on recovery = takeover without the code
+
+## Minimum Proof
+
+- A session token, protected-route data, or a completed sensitive action obtained **without completing the second factor** — that is the bypass
+- Race claims: many concurrent attempts shown, with more than one success
+- Prefix-oracle claims: the digit-walk evidence (per-prefix responses), not just a final accepted code
+- Response-manipulation claims: the modified response *and* the resulting authenticated state
+
+## False Positives
+
+- Client-side gating where the server still enforces MFA on every sensitive operation — the UI skip is cosmetic, not a bypass
+- Correctly rate-limited and lockout-protected flows (respect the lockout; stop)
+- A race "failure" from too few concurrent requests — two attempts prove nothing either way; escalate volume before concluding the control holds
+- MFA absent by design on a low-sensitivity flow the product does not claim to protect (state the intent question in counterevidence)
+
+## Impact
+
+- Full account takeover when the second factor is bypassable or side-doored
+- Persistent access via unbound device trust or reusable backup codes
+- Downgrade of the authentication strength the product claims to users and auditors

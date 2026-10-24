@@ -97,6 +97,144 @@ What ships and what is reachable is what matters.
 reduces severity — it does not make the finding unreal. Downgrade it;
 do not delete it.
 
+## Is This Intended Behaviour?
+
+The counterevidence pass runs before severity; the intent question runs
+before filing. Before writing any report, answer one question honestly:
+
+> When the product team triages this report, what will they say?
+
+If the honest answer is **"that's by design"**, the finding does not
+exist — do not file it. Intended behaviour means the observed behaviour
+*is the product's function*: an admin panel an authenticated admin can
+reach, a public API returning records that are public by design, a
+feature that keeps other sessions alive when concurrent sessions are the
+documented behaviour. The operational test is the actor: **name who is
+authorized to do the thing you observed.** If the actor in your PoC is
+exactly the actor the feature exists for, you have described the
+feature, not a vulnerability.
+
+**None of these makes behaviour intended:**
+
+- *"It's behind authentication."* That reduces severity — it does not
+  make the behaviour intended. An authenticated user reading another
+  tenant's data is not intended behaviour (see *Being internal* above).
+- *"It's a documented feature,"* offered as proof of safety.
+  Documentation describes intent; it does not enforce it (see *Operator
+  configurability* above).
+- *"The developer probably knows."* Assumption, not intent. If you
+  cannot say what the feature is *for*, you have not established intent
+  — that is an `open_proof_gap`, not a closure.
+- *"It's a demo/staging target."* A deliberately vulnerable lab still
+  has real, reportable vulnerabilities. Environment context factors into
+  severity and confidence, not into existence.
+
+**Check the product's own words.** Documentation, API references, changelogs,
+and help pages are the cheapest intent evidence available: compare the
+observed behaviour against what the product says it does. `DOCUMENTED AND
+MATCHES` — the behaviour is exactly what the docs promise — is a delete.
+`DOCUMENTED BUT EXCEEDED` — the behaviour goes beyond the docs (a role
+documented as read-only can in fact write) — is a finding about the
+*excess*, not the documented part. Quote the doc line in `counterevidence`
+either way.
+
+**If you already filed it** and the intent answer is "by design", delete
+the report with `delete_vulnerability_report` and the intent as the
+reason — a report that exists is read as a finding. A finding that is
+real but weaker than filed is revised, not deleted; a finding that
+describes the product working as designed never existed.
+
+The failure mode this prevents: an agent observes an admin panel respond
+200 to an admin's token, or a public endpoint serve public data, and
+files it as broken access control or information disclosure. The PoC
+"works" and the finding is still false. Reachability is not
+vulnerability — *unauthorized* reachability is.
+
+## The Attacker-Acquisition Test
+
+A finding describes what an *attacker* can do — so every value the PoC
+depends on must be one the attacker can obtain. For each identifier,
+token, cookie, role, or victim interaction your PoC uses, answer: **how
+does an attacker get this?**
+
+- **REACHABLE** — the attacker can obtain or derive it: sequential IDs,
+  a public profile, a response that leaks it, a registration flow.
+- **NOT REACHABLE** — you searched for a source (list and search
+  endpoints, autocomplete, JS bundles, GraphQL, error messages,
+  notifications, redirects) and documented that none exists.
+- **BLOCKED** — you could not test acquisition; that is an
+  `open_proof_gap`, never REACHABLE.
+
+**A value copied from your own test account proves only the sink
+mechanic.** Owning both accounts and pasting the victim's ID into the
+request shows the check is missing — it does not show that a real
+attacker can reach a real victim. A high-entropy UUID with no leak or
+enumeration path keeps the candidate at `open_proof_gap` (or
+`ruled_out`, if you searched hard and found no source), never
+`confirmed`. Sequential or leaked IDs are reachable.
+
+Every identifier in a filed report carries its acquisition story. An
+unexplained pasted UUID, token, or email in a PoC is the signature of
+an untested prerequisite.
+
+## Kill Rules
+
+Each of these is a common near-miss. Any one kills the candidate or
+caps it at low — regardless of how clean the final request looks:
+
+- **Missing rate limit or brute-force control** is a hardening
+  observation, not a finding, until a credential is actually guessed,
+  an account is actually taken over, or a working enumeration oracle
+  runs. Exception: low-entropy redeemable codes (gift cards, invite
+  tokens) where the missing control *is* the whole exploit.
+- **XSS with no delivery path** — a clean reflection with no victim
+  context that renders it is not a finding.
+- **External-only SSRF** — the server fetches your URL, but no internal
+  reach, file read, or oracle is demonstrated. Record the observation;
+  do not file it as SSRF.
+- **Escalation that needs a missing primitive is not escalation, it is
+  speculation** — record the primitive as the gap.
+- **Login CSRF / session fixation that places the victim into the
+  attacker's account** is not account takeover of the victim; prove a
+  material consequence or downgrade.
+- **Exposed credential with proven liveness** — liveness proves the
+  value is real, not that it matters. Probe what the credential
+  authorizes before rating.
+- **Standalone CORS misconfiguration, enumeration, or timing oracle** —
+  file only when it enables a demonstrated account-takeover or
+  mass-data chain.
+
+## Testing Discipline
+
+Evidence that survives triage comes from disciplined probing, not volume. Five
+rules apply to every class:
+
+- **Marker discipline.** Probe reflections with unique 8+ character random
+  markers — never `test`, `evil`, or a repeated filler — and grep the
+  *baseline* response for the marker before claiming reflection. A marker
+  that already occurs naturally in the page (a CSS class, help text, an
+  internal identifier) accounts for most false reflection reports, and one
+  baseline grep catches it.
+- **Body-diff, not status codes.** A bypass claim needs a response-*body*
+  differential between the attack request and a control request. A 200 with
+  a byte-identical body to baseline is a non-event; a 403 on the attack says
+  the control stopped you, not that removing it would change the outcome.
+- **Statistics for timing claims.** A timing oracle needs interleaved
+  trials — at least ten per group, attack and control alternating in the
+  same run — with the attack mean at least two standard deviations above
+  the control. A single 2× outlier is jitter; environmental drift only
+  counts as signal when the two groups share it.
+- **Content-type discipline.** Match the endpoint's encoding: an HTML form
+  takes form-encoding; `/api/...` and JSON responses take JSON. Sending
+  JSON to a form endpoint dies in parsing before the payload is ever
+  evaluated — the most common cause of a *missed* injection, which a
+  lazy conclusion then records as "not vulnerable".
+- **Layer ordering.** A 400 or 422 on a tampered request does not mean
+  your modified field reached business logic. Re-send the simplest valid
+  body the parser accepts and confirm the response changed for the reason
+  you claim. Input-shape errors mean a parser or sanitizer layer stopped
+  you — they say nothing about the authorization check behind it.
+
 ## Recording Closure
 
 Closure is only useful if it is written down. Every surface you assess

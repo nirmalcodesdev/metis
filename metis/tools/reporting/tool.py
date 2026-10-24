@@ -271,6 +271,61 @@ def _with_warning(result: dict[str, Any], warning: str | None) -> dict[str, Any]
     return result
 
 
+_SPECULATIVE_IMPACT_RE = re.compile(
+    r"\b(?:could|may|might|potentially|possibly)\s+"
+    r"(?:allow|lead|enable|result|cause|give|permit)\b",
+    re.IGNORECASE,
+)
+_SMART_PUNCTUATION_CHARS = (
+    "\u2018",
+    "\u2019",
+    "\u201c",
+    "\u201d",
+    "\u2013",
+    "\u2014",
+    "\u2192",
+    "\u2190",
+)
+
+
+def _report_hygiene_warnings(
+    *,
+    impact: str,
+    poc_description: str,
+    poc_script_code: str,
+) -> str | None:
+    """Heuristic report-hygiene warnings shown back to the filing agent.
+
+    These flag writing that reads as unproven or non-replayable rather than
+    blocking the file: the agent sees the warning and either revises via
+    ``update_vulnerability_report`` or keeps the report when the phrasing is
+    genuinely correct (the checks are advisory, not validation errors).
+    """
+    warnings: list[str] = []
+    if _SPECULATIVE_IMPACT_RE.search(impact or ""):
+        warnings.append(
+            "impact uses speculative phrasing (could/may/potentially allow...). "
+            "State what the PoC demonstrated, in the past tense; unproven follow-ons "
+            "belong in severity_change_conditions, not impact."
+        )
+    smart = sorted({char for char in _SMART_PUNCTUATION_CHARS if char in (poc_script_code or "")})
+    if smart:
+        warnings.append(
+            "poc_script_code contains typographic punctuation "
+            f"({', '.join(hex(ord(char)) for char in smart)}) that breaks copy-paste; "
+            "use ASCII quotes, hyphens, and arrows."
+        )
+    poc_len = len(poc_description or "") + len(poc_script_code or "")
+    if poc_len and len(impact or "") > poc_len:
+        warnings.append(
+            "impact is longer than the PoC — the report claims more than it proves. "
+            "Cut the impact to what the PoC demonstrates."
+        )
+    if not warnings:
+        return None
+    return " ".join(warnings)
+
+
 def _validate_cvss_breakdown(breakdown: Any) -> list[str]:
     """Check the 8 CVSS metrics are all present with legal values."""
     if not isinstance(breakdown, dict) or not breakdown:
@@ -1009,7 +1064,11 @@ async def create_vulnerability_report(
     """File a vulnerability report — one report per fully-verified finding.
 
     **When to file**: you have a concrete vulnerability with a working
-    proof-of-concept and you're 100% sure it's a real issue.
+    proof-of-concept, you're 100% sure it's a real issue, and the draft
+    passes the report-hygiene and acceptance checklist in the
+    severity-calibration skill — file only what would survive an
+    independent triage (READY); anything less needs more validation or
+    a weaker report.
 
     **When NOT to file**:
 
@@ -1070,6 +1129,10 @@ async def create_vulnerability_report(
       prompts, internal errors / stack traces, or tester environment.
       Never leak internal identifiers (proxy request IDs, internal
       report IDs) into any field.
+    - No unexplained identifiers: every ID, token, email, or object
+      reference in the PoC must be one the report shows the attacker
+      obtaining. A pasted value with no acquisition path is an untested
+      prerequisite, not evidence.
     - Tone: formal, objective, third-person, vendor-neutral, concise.
       Avoid internal-guidance headings like "QUICK", "Approach", or
       "Techniques" that read like an engineering runbook rather than a
@@ -1256,24 +1319,36 @@ async def create_vulnerability_report(
             set CVSS metrics.
         target: Affected URL / domain / repository.
         technical_analysis: The mechanism and root cause.
-        poc_description: Step-by-step reproduction (steps only, no code).
+        poc_description: Step-by-step reproduction (steps only, no
+            code). The bar: a reader with no prior context must be able
+            to replay it from scratch using only the report —
+            preconditions stated up front, every step atomic, expected
+            vs. actual shown where the bug manifests.
         poc_script_code: Working PoC (Python preferred).
         remediation_steps: Specific, actionable fix (prose, no code).
         evidence: Concrete proof the issue is real and exploitable —
             request/response excerpts, observed behavior, tool output.
             Use fenced code blocks; no internal identifiers/paths.
-        assumptions: Short note on the assumptions/prerequisites that
-            make this finding impactful or exploitable (e.g. "assumes an
-            authenticated low-privilege user").
+        assumptions: The prerequisite ledger. List every identifier,
+            token, cookie, role, or victim action the PoC depends on,
+            each with how an ATTACKER obtains it (leaked, enumerable,
+            sequential, registrable). A value copied from your own test
+            account proves only the sink mechanic — say so explicitly
+            when that is the case (e.g. "victim UUID taken from our own
+            second account; attacker acquisition unproven"). A
+            prerequisite with no attacker path is an unproven finding.
         counterevidence: REQUIRED. The strongest case *against* this
-            finding, after actively looking for it — the guard you might
-            have missed, the deployment constraint, the precondition. If
-            you genuinely found nothing, say what you checked (e.g. "no
-            input validation, WAF, or authorization check found on this
-            path; tested authenticated and unauthenticated"), not just
-            "none". A generic trust claim ("the framework escapes this")
-            is not counterevidence unless you confirmed that specific
-            call in this context.
+            finding, after actively looking for it — in three parts:
+            (1) the strongest benign or intended explanation, (2) the
+            exact control or alternate path you checked, (3) the
+            result. If you genuinely found nothing, say what you
+            checked (e.g. "no input validation, WAF, or authorization
+            check found on this path; tested authenticated and
+            unauthenticated"), not just "none". A generic trust claim
+            ("the framework escapes this") is not counterevidence
+            unless you confirmed that specific call in this context —
+            and neither is a prior verdict, a scanner label, or a
+            historical example.
         confidence: REQUIRED. Your calibrated confidence that this is a
             real, exploitable issue: ``high`` (working PoC against the
             live target, or a complete reachable source→sink trace),
@@ -1457,7 +1532,13 @@ async def create_vulnerability_report(
         agent_id=agent_id,
         agent_name=agent_name,
     )
-    return json.dumps(_with_warning(result, http_exchange_warning), ensure_ascii=False, default=str)
+    hygiene_warning = _report_hygiene_warnings(
+        impact=impact,
+        poc_description=poc_description,
+        poc_script_code=poc_script_code,
+    )
+    combined_warning = "; ".join(w for w in (http_exchange_warning, hygiene_warning) if w)
+    return json.dumps(_with_warning(result, combined_warning), ensure_ascii=False, default=str)
 
 
 @function_tool(timeout=60, strict_mode=False)

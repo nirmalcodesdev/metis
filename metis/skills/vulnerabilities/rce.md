@@ -215,6 +215,13 @@ pop graphic-context
 4. If containerized, prove boundary crossing attempts (host files, kube APIs) and whether they succeed
 5. Keep PoCs minimal and reproducible across runs and transports
 
+## Minimum Proof
+
+- Output that only code execution could produce: a computed value echoed in the response, or an out-of-band callback carrying a per-run nonce (DNS or HTTP) from the target host
+- Arbitrary-command claims need at least two different commands with distinct outputs — a single `id`/`whoami` echo can be a hardcoded string
+- Show the command and its output together; code appearing in a log, template cache, or error message is not execution
+- Name the primitive you proved (OS command injection vs. code injection vs. template injection) — they have different fixes
+
 ## False Positives
 
 - Only crashes or timeouts without controlled behavior

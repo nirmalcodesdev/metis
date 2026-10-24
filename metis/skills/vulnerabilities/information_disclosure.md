@@ -157,6 +157,13 @@ Do not assign Confidentiality Low merely because information helps reconnaissanc
 5. Bound scope (user, tenant, environment) and data sensitivity classification
 6. Map each non-None CVSS impact metric to evidence of actual restricted disclosure, modification, or service interruption
 
+## Minimum Proof
+
+- The restricted content itself, shown in a response — the secret, the internal value, or another identity's data
+- Why that content is restricted: the identity or tenant boundary it crosses (an unauthenticated or different-tenant caller receiving it)
+- For "sensitive" claims: what makes it sensitive — a credential, PII, internal topology. Internal-looking names alone are observations
+- Scale where it matters: one record proves the leak; mass-extraction claims need the demonstrated count or a narrower claim
+
 ## False Positives
 
 - Intentional public docs or non-sensitive metadata with no exploit path

@@ -1,0 +1,65 @@
+---
+name: shadow-api
+description: Shadow and zombie API hunting — old API versions and undocumented routes that miss security fixes, found by behavioral diffing between versions
+---
+
+# Shadow / Zombie APIs
+
+Old API versions and internal routes stay reachable after being forgotten — and they stop receiving the security fixes the current version gets, because nobody tracks that they still exist. The bug is in the **delta**: what the old version enforces versus what the current version enforces on the same operation.
+
+Skip this on a single-version API with no versioning surface — there is nothing to diff.
+
+## When to Trigger
+
+- Versioned paths: `/v1/`, `/v2/`, `/api/2023-01-01/`, plus `beta`, `alpha`, `internal`, `legacy`
+- Header versioning: `X-API-Version`, vendor `Accept` types (`application/vnd.company.v1+json`)
+- Deprecation notices in changelogs, docs, or error messages
+- Multiple OpenAPI/Swagger specs discovered
+- A mobile app or old client hardcoding an older backend version than the web app calls
+
+## Stage 1 — Enumerate the Version Surface
+
+- Probe path versions (v1–v4, beta, legacy, dated) and version-prefixed subdomains (`api-v1.`, `legacy-api.`, `staging-api.`)
+- Probe header versioning with `curl -H "X-API-Version: 1"`
+- Any status other than 404/connection-refused — including 401/403 — means the old version is still live and worth carrying forward
+
+## Stage 2 — Pull Every Reachable Spec
+
+- Probe spec locations: `openapi.json`, `swagger.json`, `v1/swagger.json`, `api-docs.json`, `.well-known/openapi.json`
+- Check the Wayback Machine CDX API — a deprecated version's spec often stays indexed after the live link is removed
+- Diff endpoint inventories: paths present only in the old spec that still respond non-404 are zombie-endpoint candidates
+
+## Stage 3 — Behavioral Diff (the core)
+
+Compare security behavior, never response shape:
+
+- **Auth strength** — does the old version accept expired or lower-privilege tokens the current one rejects?
+- **Rate limiting** — burst both versions; a missing `429` on the old one means limits were added later and never backported
+- **Input validation** — send identical injection payloads to both; the old version accepting what the new rejects is forward-only hardening
+- **Field exposure** — old responses may leak internal IDs, other users' data, or notes the current version redacts
+
+## Stage 4 — Undocumented Routes
+
+- Grep JS bundles for `/internal/`, `/admin/`, `/debug/`, `/staging/` calls the UI never triggers
+- Check `robots.txt` and `sitemap.xml` — a self-inflicted disclosure
+- Endpoints sourced from APK/IPA builds are version-diff candidates too
+
+## Minimum Proof
+
+- A **security-relevant regression** demonstrated: a payload, token, or request the current version blocks and the old version executes — not a cosmetic difference
+- Confirmation the old route is not merely an alias to the current implementation: send a request that would behave differently under old vs. new logic
+- For "deprecated" endpoints: the underlying operation still executes — a static "this version is deprecated" page is not a finding
+
+## False Positives
+
+- Response-shape or formatting differences alone are informational
+- Old and current versions behaving identically on security-relevant inputs
+- A deprecation banner with the operation actually disabled
+- Rate-limit regressions are findings only when chained into a working brute-force or enumeration attack — record the regression, then prove the abuse
+
+## Impact
+
+- Critical: old version bypasses authentication entirely
+- High: old version accepts unvalidated input the current rejects (chain into the class skills)
+- Medium–High: missing rate limits or extra field/PII exposure on the old surface
+- Informational: behaviorally identical versions

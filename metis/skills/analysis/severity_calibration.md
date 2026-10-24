@@ -17,6 +17,13 @@ opening position.
 
 Before rating anything high or critical, ask:
 
+> What does an attacker ACTUALLY do with this?
+
+The answer must be a demonstrated outcome — data leaked, money moved,
+an account taken, persistent code execution, admin access — not a
+missing control. "An attacker could enumerate IDs" is a capability;
+"an attacker read another tenant's invoices" is impact. Then ask:
+
 > Would this be accepted as high/critical in serious audit or bug bounty
 > triage, by a firm putting its reputation on the line?
 
@@ -91,6 +98,16 @@ circumstances to exceed medium:
   acquisition of that secret is not free; unless the *same* finding shows
   how to obtain it, this is usually low/medium.
 - Enumeration that only confirms an account, domain, or version exists.
+- Login CSRF or session fixation that only places the victim into the
+  attacker's session — that is not account takeover of the victim;
+  prove a material consequence or rate it low.
+- An exposed credential with proven liveness but unproven authority —
+  liveness proves the value is real, not that it matters. Rate what the
+  credential actually grants.
+- Missing rate limiting or brute-force protection with no guessed
+  credential and no working enumeration oracle — a hardening miss.
+- Standalone CORS misconfigurations, enumeration, and timing oracles
+  that enable no demonstrated takeover or mass-data chain.
 
 ## Downgrade, Don't Delete
 
@@ -128,3 +145,28 @@ vector is honest. When your intuitive rating and the computed CVSS
 severity disagree, re-examine the metrics: usually one of
 `privileges_required`, `attack_complexity`, or the impact triad was set
 optimistically. Fix the metric, do not override the result.
+
+## Report Hygiene
+
+The report is a machine-written deliverable, so guard against the
+writing patterns that make a triager distrust it:
+
+- **Every fact must appear in your evidence.** Endpoints, parameters,
+  versions, headers, response fragments, CVE ids — if it is not in a
+  captured exchange or the source, it is not in the report.
+- **Impact is past tense.** "The attacker read B's invoice" — not
+  "could allow an attacker to read". Unproven follow-ons belong in
+  `severity_change_conditions`, never in `impact`.
+- **The CVSS vector must match the narrative.** `PR:N` only when an
+  attacker needs no account and registration is open; `S:C` only with a
+  demonstrated trust-boundary crossing; unguessable object IDs mean
+  `AC:H`, not `AC:L`.
+- **Impact longer than the PoC means you are claiming more than you
+  proved.** Cut the impact.
+- **Remediation is concrete and stack-specific or omitted** — "validate
+  user input" adds nothing.
+- **Payloads and code must survive copy-paste**: ASCII quotes and
+  hyphens only; no typographic punctuation inside code blocks.
+
+Before filing, run the draft against this list plus the acceptance
+checklist above; file only what would pass an independent triage.

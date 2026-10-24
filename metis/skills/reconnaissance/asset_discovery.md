@@ -84,6 +84,16 @@ Wildcard SANs and observed hostnames expose the org's naming scheme; generate ta
 
 For ASN-owned ranges, sweep IPs directly with `naabu`/`httpx` and read served certs (`httpx -tls-grab`, or `openssl s_client`) to find services that have no DNS name at all.
 
+### 404 Baseline Before Content Discovery
+
+Before any path enumeration, request two fake random paths on the host and
+record their status, length, and body hash. No discovered path counts as
+"found" until its response differs from that control — SPAs and catch-all
+routers serve HTTP 200 app shells for anything, and without the control they
+poison the endpoint inventory every later phase trusts. Note the control
+values (status/size/hash) in the recon notes so downstream agents can apply
+the same test.
+
 ## Advanced Techniques
 
 - **Active SAN harvesting** across whole ranges with `httpx -tls-grab` (or `openssl s_client`) recovers internal hostnames never logged to public CT.

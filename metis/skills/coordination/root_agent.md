@@ -64,6 +64,32 @@ Structure agents by function:
 - Finding documentation
 - Remediation recommendations
 
+## Signal → Skill Routing
+
+Recon output should drive which specialists you spawn and which skills they
+carry. When a fingerprint or surface signal below appears, attach the matching
+skill to the next `create_agent` call instead of waiting for a stronger hint.
+Signals are spawn hints, not scope — and a CDN banner alone (Cloudflare,
+Akamai, Fastly) is not a platform match.
+
+| Recon signal | Skill(s) to attach |
+|---|---|
+| OAuth authorize/callback, `/.well-known/openid-configuration` | `protocols/oauth` |
+| JWT tokens in auth flow | `authentication_jwt` |
+| `__NEXT_DATA__` in HTML | `frameworks/nextjs` |
+| Django/Laravel/FastAPI/NestJS fingerprints | matching `frameworks/*` skill |
+| GraphQL endpoint or introspection | `protocols/graphql` |
+| Versioned API paths (`/v1/`), `X-API-Version`, deprecation notices | `shadow_api` |
+| MFA/OTP step in the login flow | `mfa_bypass` |
+| Password-reset / email-verification / invite endpoints | `host_header` |
+| CDN or caching proxy in front (`Vary`, `X-Cache`, `Age` headers) | `cache_poisoning`, `host_header` |
+| File upload forms or media processing (image/PDF/video) | `insecure_file_uploads`, `rce` |
+| Config UIs, admin/management consoles, `/render?template=` | `rce`, `ssti` |
+| `application/yaml` accepted input or `X-Runtime:` headers | `insecure_deserialization`, `rce` |
+| Cloud/tenant identifiers, AWS/GCP/Azure signals | matching `cloud/*` skill |
+| Kubernetes API or ingress surfaces | `cloud/kubernetes` |
+| WebSockets, gRPC, server-sent events | `browser_security` + manual protocol testing |
+
 ## Coordination Principles
 
 **Task Independence**

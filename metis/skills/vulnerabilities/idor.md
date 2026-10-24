@@ -184,6 +184,13 @@ query IDOR {
 4. Document tenant boundary violations (if applicable)
 5. Provide reproducible steps and evidence (requests/responses for owner vs non-owner)
 
+## Minimum Proof
+
+- Two distinct accounts you control, and the request made as account A against an object owned by account B
+- The response shown with B's data in it and B's identifier visible — a status code alone is not access
+- How an attacker obtains B's identifier without owning B (leaked, enumerated, sequential); the acquisition story is part of the proof, not a footnote
+- For write/delete IDOR: the state change verified from B's side, not inferred from A's response
+
 ## False Positives
 
 - Public/anonymous resources by design
@@ -191,6 +198,8 @@ query IDOR {
 - Idempotent metadata lookups that do not reveal sensitive content
 - Correct row-level checks enforced across all channels
 - Empty array / null returned for another user's resource — silent enforcement, not exposure; compare against the owner's view to confirm the data is actually missing rather than just hidden from the response shape
+- Owning both test accounts — pasting your own second account's ID proves the sink mechanic, not attacker reachability; the victim identifier must be obtainable by a real attacker (leaked, enumerable, or sequential)
+- High-entropy victim IDs (UUIDv4 and similar) with no demonstrated leak or enumeration source — the missing check exists, but no attacker can reach a real victim; record the proof gap instead of filing
 
 ## Impact
 

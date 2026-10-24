@@ -155,6 +155,13 @@ Server-Side Request Forgery enables the server to reach networks and services th
 3. Where possible, demonstrate minimal-impact credential access (short-lived token) or a harmless internal data read
 4. Confirm reproducibility and document request parameters that control scheme/host/headers/method and redirect behavior
 
+## Minimum Proof
+
+- An inbound request observed on an endpoint you control (interactsh, a webhook, your own server), with the log shown
+- Demonstrated reach beyond your own domain: an internal hostname, cloud metadata, a localhost service, or a smuggled protocol (`file://`, `gopher://`, `dict://`) — a callback to your public domain alone proves the server makes outbound requests, not SSRF impact
+- If you claim exfiltration or a specific internal response, show that content in the report
+- Blind claims need a differential against a controlled second host, not a single timing hit
+
 ## False Positives
 
 - Client-side fetches only (no server request)
@@ -162,6 +169,7 @@ Server-Side Request Forgery enables the server to reach networks and services th
 - SSRF simulators/mocks returning canned responses without real egress
 - Blocked egress confirmed by uniform errors across all targets and protocols
 - OAST callbacks where the source IP matches the tester's machine, not the server — the browser or a client-side fetch made the request, not the backend
+- External-only SSRF — the server fetches your URL but no internal reach, file read, or oracle is demonstrated; that is an observation, not a finding
 
 ## Impact
 

@@ -201,6 +201,13 @@ Keep a compact set tuned per context:
 5. Separate HTML injection from XSS and state the proven capability
 6. Quantify impact beyond alert: data accessed, action performed, persistence achieved
 
+## Minimum Proof
+
+- The payload actually executing in the victim-reachable context — show the rendered result (the alert, the DOM change, the collected value), not just the reflection in the response source
+- For stored XSS: the payload rendering on the page another user visits, as that user would see it
+- For DOM XSS: the sink firing with attacker-controlled input — show the final DOM or state, not only the source/sink pair in code
+- For impact beyond execution (session theft, keylogging): the collection endpoint receiving the data
+
 ## False Positives
 
 - Reflected content safely encoded in the exact context
@@ -209,6 +216,7 @@ Keep a compact set tuned per context:
 - Scriptable contexts disabled (no HTML pass-through, safe URL schemes enforced)
 - The target does not perform the claimed normalization or decode
 - A normalized value is safely encoded before the final sink
+- A clean reflection with no delivery path — no victim context renders or executes the payload for a real user
 
 ## Impact
 

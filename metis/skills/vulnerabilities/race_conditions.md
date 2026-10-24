@@ -149,6 +149,13 @@ Concurrency bugs enable duplicate state changes, quota bypass, financial abuse, 
 4. Evidence across channels (e.g., REST and GraphQL) if applicable
 5. Include before/after state and exact request set used
 
+## Minimum Proof
+
+- The same request executed concurrently producing a state that single-threaded use cannot: double redemption, over-withdrawal, duplicate account — show the final state, not just the concurrent requests
+- A control: the same sequence executed serially does NOT produce that state
+- For check-then-act windows: timing evidence across attempts, not only the theory
+- Repeatability: at least one repeat of the exploit, or the success rate across attempts stated
+
 ## False Positives
 
 - Truly idempotent operations with enforced ETag/version checks or unique constraints

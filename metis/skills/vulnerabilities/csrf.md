@@ -171,6 +171,13 @@ Cross-site request forgery abuses ambient authority (cookies, HTTP auth) across 
 4. Provide before/after state evidence for the same account
 5. If defenses exist, show the exact condition under which they are bypassed (content-type, method override, null Origin)
 
+## Minimum Proof
+
+- The state-changing request firing from a victim browser context, with no more interaction than you claim — show the cross-site page or request that triggers it
+- The state actually changed on the server: read the new value back (password changed, email updated, transfer executed)
+- The control state that makes it CSRF: no anti-CSRF token (or one the attacker page could obtain), and the relevant cookie's SameSite attribute
+- A form that exists without a token is a lead; the fired request plus the changed state is the proof
+
 ## False Positives
 
 - Token verification present and required; Origin/Referer enforced consistently
