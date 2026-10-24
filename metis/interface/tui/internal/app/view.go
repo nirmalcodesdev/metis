@@ -435,7 +435,9 @@ func (m Model) splashView() string {
 		lipgloss.NewStyle().Bold(true).Foreground(green).Render("Metis") +
 		lipgloss.NewStyle().Bold(true).Foreground(white).Render("!")
 	version := lipgloss.NewStyle().Foreground(white).Faint(true).Render("v" + appVersion)
-	tagline := lipgloss.NewStyle().Foreground(white).Faint(true).Render("Open-source AI hackers for your apps")
+	tagline := lipgloss.NewStyle().Foreground(white).Faint(true).Render(
+		"AI hunter agents that find, prove, and fix vulnerabilities in your apps",
+	)
 	url := lipgloss.NewStyle().Bold(true).Foreground(green).Render("metis.ai")
 	// The wordmark is shared with the launch screen so the two read as one moment.
 	content := wordmark() + "\n\n" +

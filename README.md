@@ -8,7 +8,7 @@
 
 # Metis
 
-### The open-source AI pentesting tool. Autonomous AI hackers that find and fix your app’s vulnerabilities.
+### Expert AI hunter agents that find, prove, and fix your app’s vulnerabilities.
 
 <br/>
 

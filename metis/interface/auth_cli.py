@@ -402,7 +402,7 @@ _CALLBACK_HTML = """<!doctype html>
     <p class="msg">Metis is connected to your ChatGPT subscription. Head back to your
       terminal — your security test runs there.</p>
     <div class="rule"></div>
-    <p class="tagline">Autonomous AI hackers that <b>find and fix</b> your app's
+    <p class="tagline">Expert AI hunter agents that <b>find, prove, and fix</b> your app's
       vulnerabilities.</p>
     <nav class="links">
       <a href="https://metis.ai" target="_blank" rel="noopener">metis.ai</a>

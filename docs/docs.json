@@ -128,7 +128,7 @@
   "appearance": {
     "default": "dark"
   },
-  "description": "Open-source AI Hackers to secure your Apps",
+  "description": "AI hunter agents that find, prove, and fix vulnerabilities in your apps",
   "background": {
     "decoration": "grid"
   }
