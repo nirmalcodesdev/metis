@@ -1,20 +1,28 @@
-"""Principal session registry and differential authorization verification tools.
+"""Principal session registry, origin-scoped vault, TOTP generator, and BOLA/IDOR verification.
 
 Enables cross-agent sharing of authenticated sessions (``user_a``, ``user_b``,
-``admin``), active Caido replay across registered principals, and deterministic
+``admin``) across multiple origins/subdomains, RFC 6238 TOTP code generation for
+2FA logins, active Caido replay across registered principals, and deterministic
 evaluation of horizontal/vertical access control (IDOR/BOLA/BFLA) probes while
 filtering out public-endpoint and empty-collection false positives.
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
 import logging
+import re
+import struct
 import tempfile
 import threading
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from agents import RunContextWrapper, function_tool
 
@@ -40,6 +48,12 @@ _AUTH_HEADER_NAMES: frozenset[str] = frozenset(
         "x-xsrf-token",
     }
 )
+
+_TOTP_ALGORITHMS: dict[str, Any] = {
+    "SHA1": hashlib.sha1,
+    "SHA256": hashlib.sha256,
+    "SHA512": hashlib.sha512,
+}
 
 
 def clear_principals() -> None:
@@ -101,6 +115,176 @@ def _persist_locked() -> None:
         tmp_path.replace(path)
     except OSError:
         logger.exception("principals persist to %s failed", path)
+
+
+def normalize_origin_host(origin_or_url: str | None) -> str | None:
+    """Normalize a URL or hostname into a lowercase host key (e.g. ``sub.example.com``)."""
+    raw = (origin_or_url or "").strip().lower()
+    if not raw:
+        return None
+    if "://" in raw:
+        parsed = urlsplit(raw)
+        host = (parsed.hostname or "").strip().lstrip(".")
+        return host or None
+    host = raw.split("/", 1)[0].split("?", 1)[0].strip().lstrip(".")
+    if ":" in host and not host.startswith("["):
+        host = host.split(":", 1)[0].strip()
+    return host or None
+
+
+def resolve_session_for_origin(
+    principal_rec: dict[str, Any] | None,
+    target_origin_or_url: str | None = None,
+) -> dict[str, Any]:
+    """Resolve the best-matching ``auth_headers`` and ``cookies`` for a target origin or URL.
+
+    Resolution order:
+    1. Exact hostname match in ``sessions_by_origin`` (e.g. ``sub.example.com``).
+    2. Most specific parent domain match in ``sessions_by_origin`` (e.g. ``example.com``).
+    3. Fallback to top-level default ``auth_headers`` and ``cookies``.
+    """
+    if not principal_rec:
+        return {"auth_headers": {}, "cookies": {}, "matched_origin": None}
+
+    default_headers = dict(principal_rec.get("auth_headers") or {})
+    default_cookies = dict(principal_rec.get("cookies") or {})
+    target_host = normalize_origin_host(target_origin_or_url)
+    sessions_by_origin = principal_rec.get("sessions_by_origin")
+    if not target_host or not isinstance(sessions_by_origin, dict) or not sessions_by_origin:
+        return {
+            "auth_headers": default_headers,
+            "cookies": default_cookies,
+            "matched_origin": None,
+        }
+
+    exact = sessions_by_origin.get(target_host)
+    if isinstance(exact, dict):
+        return {
+            "auth_headers": dict(exact.get("auth_headers") or {}),
+            "cookies": dict(exact.get("cookies") or {}),
+            "matched_origin": target_host,
+        }
+
+    parent_matches = [
+        origin_key
+        for origin_key, entry in sessions_by_origin.items()
+        if isinstance(origin_key, str)
+        and isinstance(entry, dict)
+        and target_host.endswith(f".{origin_key}")
+    ]
+    if parent_matches:
+        best_parent = max(parent_matches, key=len)
+        entry = sessions_by_origin[best_parent]
+        return {
+            "auth_headers": dict(entry.get("auth_headers") or {}),
+            "cookies": dict(entry.get("cookies") or {}),
+            "matched_origin": best_parent,
+        }
+
+    return {
+        "auth_headers": default_headers,
+        "cookies": default_cookies,
+        "matched_origin": None,
+    }
+
+
+def _parse_totp_input(
+    secret_or_uri: str,
+    *,
+    default_digits: int = 6,
+    default_period: int = 30,
+    default_algorithm: str = "SHA1",
+) -> tuple[bytes, int, int, str]:
+    """Extract ``(key_bytes, digits, period, algorithm)`` from Base32 or ``otpauth://`` URI."""
+    raw = (secret_or_uri or "").strip()
+    if not raw:
+        msg = "TOTP secret or otpauth:// URI must not be empty"
+        raise ValueError(msg)
+
+    digits = int(default_digits)
+    period = int(default_period)
+    algorithm = default_algorithm.strip().upper()
+    secret_str = raw
+
+    if raw.lower().startswith("otpauth://"):
+        parsed = urlsplit(raw)
+        qs = parse_qs(parsed.query)
+        secret_vals = qs.get("secret") or []
+        if not secret_vals or not secret_vals[0].strip():
+            msg = "otpauth:// URI is missing required 'secret' query parameter"
+            raise ValueError(msg)
+        secret_str = secret_vals[0].strip()
+        if "digits" in qs and qs["digits"][0].strip():
+            digits = int(qs["digits"][0].strip())
+        if "period" in qs and qs["period"][0].strip():
+            period = int(qs["period"][0].strip())
+        if "algorithm" in qs and qs["algorithm"][0].strip():
+            algorithm = qs["algorithm"][0].strip().upper()
+
+    if algorithm not in _TOTP_ALGORITHMS:
+        allowed = sorted(_TOTP_ALGORITHMS)
+        msg = f"Unsupported TOTP algorithm '{algorithm}'; expected one of {allowed}"
+        raise ValueError(msg)
+    if digits < 6 or digits > 10:
+        msg = f"Invalid TOTP digits={digits}; must be between 6 and 10"
+        raise ValueError(msg)
+    if period <= 0:
+        msg = f"Invalid TOTP period={period}; must be positive"
+        raise ValueError(msg)
+
+    cleaned = re.sub(r"[\s\-]+", "", secret_str).upper().rstrip("=")
+    if not cleaned:
+        msg = "TOTP Base32 secret is empty after normalization"
+        raise ValueError(msg)
+    padding = (-len(cleaned)) % 8
+    padded = cleaned + ("=" * padding)
+    try:
+        key_bytes = base64.b32decode(padded, casefold=True)
+    except Exception as exc:
+        msg = f"Invalid Base32 TOTP secret: {exc}"
+        raise ValueError(msg) from exc
+
+    return key_bytes, digits, period, algorithm
+
+
+def _hotp_code(key_bytes: bytes, counter: int, digits: int, digest_mod: Any) -> str:
+    msg = struct.pack(">Q", int(counter))
+    digest = hmac.new(key_bytes, msg, digest_mod).digest()
+    offset = digest[-1] & 0x0F
+    binary = struct.unpack(">I", digest[offset : offset + 4])[0] & 0x7FFFFFFF
+    return str(binary % (10**digits)).zfill(digits)
+
+
+def compute_totp(
+    secret_or_uri: str,
+    *,
+    timestamp: int | None = None,
+    digits: int = 6,
+    period: int = 30,
+    algorithm: str = "SHA1",
+) -> dict[str, Any]:
+    """Compute RFC 6238 TOTP code for the current and next time steps."""
+    key_bytes, resolved_digits, resolved_period, resolved_algo = _parse_totp_input(
+        secret_or_uri,
+        default_digits=digits,
+        default_period=period,
+        default_algorithm=algorithm,
+    )
+    digest_mod = _TOTP_ALGORITHMS[resolved_algo]
+    now_ts = int(time.time()) if timestamp is None else int(timestamp)
+    counter = now_ts // resolved_period
+    seconds_remaining = resolved_period - (now_ts % resolved_period)
+    code = _hotp_code(key_bytes, counter, resolved_digits, digest_mod)
+    next_code = _hotp_code(key_bytes, counter + 1, resolved_digits, digest_mod)
+    return {
+        "code": code,
+        "next_code": next_code,
+        "seconds_remaining": seconds_remaining,
+        "period": resolved_period,
+        "digits": resolved_digits,
+        "algorithm": resolved_algo,
+        "timestamp": now_ts,
+    }
 
 
 def get_principal_record(name: str) -> dict[str, Any] | None:
@@ -281,59 +465,241 @@ def analyze_differential_responses(
     }
 
 
+def _merge_canaries(
+    existing_canaries: list[str],
+    incoming_canaries: list[str] | None,
+) -> list[str]:
+    merged = [str(c).strip() for c in existing_canaries if str(c).strip()]
+    for item in incoming_canaries or []:
+        val = str(item).strip()
+        if val and val not in merged:
+            merged.append(val)
+    return merged
+
+
+def _merge_sessions_and_defaults(
+    existing: dict[str, Any],
+    *,
+    origin_host: str | None,
+    auth_headers: dict[str, str] | None,
+    cookies: dict[str, str] | None,
+    now: str,
+) -> tuple[dict[str, str], dict[str, str], dict[str, dict[str, Any]]]:
+    clean_headers = {str(k): str(v) for k, v in (auth_headers or {}).items()}
+    clean_cookies = {str(k): str(v) for k, v in (cookies or {}).items()}
+    prev_headers = dict(existing.get("auth_headers") or {})
+    prev_cookies = dict(existing.get("cookies") or {})
+    sessions_by_origin: dict[str, dict[str, Any]] = {
+        str(k): dict(v)
+        for k, v in (existing.get("sessions_by_origin") or {}).items()
+        if isinstance(v, dict)
+    }
+
+    if origin_host:
+        prev_origin = dict(sessions_by_origin.get(origin_host) or {})
+        origin_headers = (
+            clean_headers
+            if auth_headers is not None
+            else dict(prev_origin.get("auth_headers") or {})
+        )
+        origin_cookies = (
+            clean_cookies if cookies is not None else dict(prev_origin.get("cookies") or {})
+        )
+        sessions_by_origin[origin_host] = {
+            "origin": origin_host,
+            "auth_headers": origin_headers,
+            "cookies": origin_cookies,
+            "updated_at": now,
+        }
+        top_headers = prev_headers or origin_headers
+        top_cookies = prev_cookies or origin_cookies
+    else:
+        top_headers = clean_headers if auth_headers is not None else prev_headers
+        top_cookies = clean_cookies if cookies is not None else prev_cookies
+
+    return top_headers, top_cookies, sessions_by_origin
+
+
 @function_tool(strict_mode=False)
 def register_principal(
     name: str,
-    role: str,
+    role: str | None = None,
     tenant_id: str | None = None,
+    origin: str | None = None,
     auth_headers: dict[str, str] | None = None,
     cookies: dict[str, str] | None = None,
+    username: str | None = None,
+    password: str | None = None,
+    totp_secret: str | None = None,
     owned_canaries: list[str] | None = None,
     notes: str | None = None,
 ) -> str:
-    """Register or update an authenticated security principal for cross-account testing.
+    """Register or update an authenticated security principal for cross-account and subdomain tests.
+
+    Supports storing both reusable login credentials (``username``, ``password``,
+    ``totp_secret``) and origin-scoped sessions (``origin="https://sub.example.com"``)
+    so subdomain sessions never overwrite main-domain sessions.
 
     Args:
         name: Unique handle for the principal (e.g. ``user_a``, ``user_b``, ``admin``).
         role: Privilege level or role of the account (e.g. ``member``, ``admin``).
+            Optional when updating an already-registered principal.
         tenant_id: Optional organization or tenant identifier this principal belongs to.
+        origin: Optional hostname or URL (e.g. ``https://sub.example.com``) to scope
+            ``auth_headers`` and ``cookies`` to a specific domain/subdomain.
         auth_headers: Optional HTTP auth headers map (e.g. ``{"Authorization": "Bearer ..."}``).
         cookies: Optional HTTP session cookies map (e.g. ``{"sessionid": "..."}``).
+        username: Optional login username or email for automated subdomain re-authentication.
+        password: Optional login password for automated subdomain re-authentication.
+        totp_secret: Optional Base32 TOTP secret or ``otpauth://`` URI for 2FA code generation.
         owned_canaries: Optional list of private object IDs or canary strings
             owned exclusively by this principal.
         notes: Optional notes on how the session was obtained or its scope constraints.
     """
     key = (name or "").strip().lower()
-    role_clean = (role or "").strip()
-    if not key or not role_clean:
-        return json.dumps({"success": False, "error": "name and role are required"})
-
     now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
-    record: dict[str, Any] = {
-        "name": key,
-        "role": role_clean,
-        "tenant_id": (tenant_id or "").strip() or None,
-        "auth_headers": {str(k): str(v) for k, v in (auth_headers or {}).items()},
-        "cookies": {str(k): str(v) for k, v in (cookies or {}).items()},
-        "owned_canaries": [str(c).strip() for c in (owned_canaries or []) if str(c).strip()],
-        "notes": (notes or "").strip() or None,
-        "updated_at": now,
-    }
+    origin_host = normalize_origin_host(origin)
+
     with _principals_lock:
+        existing = _principals_storage.get(key) or {}
+        role_clean = (role or "").strip() or str(existing.get("role") or "").strip()
+        if not key or not role_clean:
+            return json.dumps({"success": False, "error": "name and role are required"})
+
+        top_headers, top_cookies, sessions_by_origin = _merge_sessions_and_defaults(
+            existing,
+            origin_host=origin_host,
+            auth_headers=auth_headers,
+            cookies=cookies,
+            now=now,
+        )
+        merged_canaries = _merge_canaries(
+            list(existing.get("owned_canaries") or []),
+            owned_canaries,
+        )
+
+        record: dict[str, Any] = {
+            "name": key,
+            "role": role_clean,
+            "tenant_id": (tenant_id or "").strip() or existing.get("tenant_id"),
+            "username": (username or "").strip() or existing.get("username"),
+            "password": password if password is not None else existing.get("password"),
+            "totp_secret": (totp_secret or "").strip() or existing.get("totp_secret"),
+            "auth_headers": top_headers,
+            "cookies": top_cookies,
+            "sessions_by_origin": sessions_by_origin,
+            "owned_canaries": merged_canaries,
+            "notes": (notes or "").strip() or existing.get("notes"),
+            "updated_at": now,
+        }
         _principals_storage[key] = record
         _persist_locked()
     return json.dumps({"success": True, "principal": record})
 
 
-@function_tool
-def list_principals() -> str:
-    """List all registered security principals and their owned canary identifiers."""
+@function_tool(strict_mode=False)
+def list_principals(origin: str | None = None) -> str:
+    """List all registered security principals, origin sessions, and owned canary identifiers.
+
+    Args:
+        origin: Optional target hostname or URL (e.g. ``https://sub.example.com``) to check
+            whether each principal has a matching origin/subdomain session.
+    """
+    target_host = normalize_origin_host(origin)
     with _principals_lock:
-        items = sorted(
+        raw_items = sorted(
             (dict(p) for p in _principals_storage.values()),
             key=lambda p: str(p.get("name") or ""),
         )
-    return json.dumps({"success": True, "total_count": len(items), "principals": items})
+
+    items: list[dict[str, Any]] = []
+    for item in raw_items:
+        entry = dict(item)
+        entry["has_totp_secret"] = bool(entry.get("totp_secret"))
+        entry["registered_origins"] = sorted((entry.get("sessions_by_origin") or {}).keys())
+        if target_host:
+            resolved = resolve_session_for_origin(entry, target_host)
+            entry["matched_origin"] = resolved["matched_origin"]
+            entry["has_origin_session"] = resolved["matched_origin"] is not None
+        items.append(entry)
+
+    return json.dumps(
+        {
+            "success": True,
+            "queried_origin": target_host,
+            "total_count": len(items),
+            "principals": items,
+        }
+    )
+
+
+@function_tool(strict_mode=False)
+def generate_totp_code(
+    principal_name: str | None = None,
+    totp_secret: str | None = None,
+    timestamp: int | None = None,
+) -> str:
+    """Generate a live RFC 6238 TOTP 2FA code (and next-window code) for a principal or secret.
+
+    Args:
+        principal_name: Optional registered principal name whose stored ``totp_secret``
+            should be used (e.g. ``user_a``).
+        totp_secret: Optional raw Base32 TOTP secret or ``otpauth://totp/...`` URI.
+            Overrides the stored principal secret when provided.
+        timestamp: Optional Unix timestamp in seconds (defaults to current UTC time).
+    """
+    resolved_secret = (totp_secret or "").strip()
+    principal_key = (principal_name or "").strip().lower()
+    if not resolved_secret and principal_key:
+        rec = get_principal_record(principal_key)
+        if rec is None:
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": (
+                        f"Principal '{principal_name}' is not registered. "
+                        "Provide totp_secret directly or call register_principal first."
+                    ),
+                }
+            )
+        resolved_secret = str(rec.get("totp_secret") or "").strip()
+        if not resolved_secret:
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": (
+                        f"Principal '{principal_name}' does not have a stored totp_secret. "
+                        "Pass totp_secret or register it via register_principal."
+                    ),
+                }
+            )
+
+    if not resolved_secret:
+        return json.dumps(
+            {
+                "success": False,
+                "error": "Provide either principal_name (with stored totp_secret) or totp_secret.",
+            }
+        )
+
+    try:
+        totp_info = compute_totp(resolved_secret, timestamp=timestamp)
+    except ValueError as exc:
+        return json.dumps({"success": False, "error": str(exc)})
+
+    if principal_key and (totp_secret or "").strip():
+        with _principals_lock:
+            if principal_key in _principals_storage:
+                _principals_storage[principal_key]["totp_secret"] = resolved_secret
+                _persist_locked()
+
+    return json.dumps(
+        {
+            "success": True,
+            "principal_name": principal_key or None,
+            **totp_info,
+        }
+    )
 
 
 @function_tool
@@ -385,18 +751,20 @@ def evaluate_differential_access(
 def _overlay_principal_headers(
     base_headers: dict[str, str],
     principal_rec: dict[str, Any] | None,
+    target_url: str | None = None,
 ) -> dict[str, str]:
-    """Build headers for a specific principal (or strip auth headers when ``None``)."""
+    """Build headers for a specific principal and target URL (or strip auth when ``None``)."""
     stripped = {
         k: v for k, v in base_headers.items() if k.strip().lower() not in _AUTH_HEADER_NAMES
     }
     if principal_rec is None:
         return stripped
-    auth_headers = principal_rec.get("auth_headers") or {}
+    resolved = resolve_session_for_origin(principal_rec, target_url)
+    auth_headers = resolved.get("auth_headers") or {}
     if isinstance(auth_headers, dict):
         for k, v in auth_headers.items():
             stripped[str(k)] = str(v)
-    cookies = principal_rec.get("cookies") or {}
+    cookies = resolved.get("cookies") or {}
     if isinstance(cookies, dict) and cookies:
         cookie_str = "; ".join(f"{k}={v}" for k, v in cookies.items())
         existing_cookie = stripped.get("Cookie")
@@ -418,10 +786,9 @@ async def replay_across_principals(
 ) -> str:
     """Actively replay a captured Caido HTTP request across owner, attacker, and unauth sessions.
 
-    Fetches ``request_id`` from Caido, replaces authentication headers/cookies with
-    those registered for ``owner_principal``, ``attacker_principal``, and (optionally)
-    an unauthenticated baseline, dispatches the replays via Caido, and runs deterministic
-    BOLA/IDOR differential verification.
+    Fetches ``request_id`` from Caido, resolves the best-matching origin session
+    (subdomain or parent domain) for ``owner_principal`` and ``attacker_principal``,
+    dispatches the replays via Caido, and runs deterministic BOLA/IDOR verification.
 
     Args:
         request_id: Caido request ID (from ``list_requests``) to replay across principals.
@@ -468,7 +835,7 @@ async def replay_across_principals(
         full_url = caido_api.full_url_from_components(orig.request, components, {})
 
         async def _send_for(rec: dict[str, Any] | None) -> dict[str, Any]:
-            hdrs = _overlay_principal_headers(components["headers"], rec)
+            hdrs = _overlay_principal_headers(components["headers"], rec, target_url=full_url)
             conn, raw_bytes = caido_api.build_raw_request(
                 method=components["method"],
                 url=full_url,

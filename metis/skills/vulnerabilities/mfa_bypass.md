@@ -59,6 +59,14 @@ is not bound to the client — takeover from any location.
 flows that complete without the second factor. MFA that protects login but not
 the account's credential reset does not protect the account.
 
+## Legitimate MFA & Subdomain OTP Handling (When Testing Behind MFA)
+
+When your goal is to authenticate *through* MFA (e.g. logging into a newly discovered subdomain `sub.example.com` to test post-auth vulnerabilities or setting up a baseline session for MFA bypass testing):
+
+- **Programmatic TOTP (`generate_totp_code`)**: If a Base32 TOTP secret or `otpauth://` URI was provided or captured during 2FA enrollment on a test account, store it via `register_principal(..., totp_secret="...")` and call `generate_totp_code(principal_name="...")` at login time. If `seconds_remaining <= 5`, use `next_code` to avoid window-boundary expiration.
+- **Email OTP / Magic Links**: In local or staging environments with a catch-all mail sink (Mailpit/MailHog on `:8025` or `:1080`, or accessible local mail spool), query the inbox API programmatically to extract the OTP or verification link.
+- **Mid-Scan JIT User Handoff (`wait_for_user`)**: If the target requires SMS/Push MFA or a hardware security key from the operator, do not lock out the account by guessing codes. In interactive mode, prompt the user for the live OTP or post-MFA subdomain session cookie and call `wait_for_user(reason=...)`, then save the resulting session with `register_principal(..., origin="https://sub.example.com")`. In headless (`-n`) mode, log an `open_proof_gap` hypothesis and `needs_follow_up` coverage entry.
+
 ## Chaining
 
 - Cookie theft (XSS, session fixation) + no MFA step-up on password change = persistent takeover without ever facing the OTP challenge

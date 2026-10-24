@@ -32,9 +32,15 @@ from metis.tools.primitives.tools import (
     record_primitive,
 )
 from metis.tools.principals.tools import (
+    _overlay_principal_headers,
     clear_principals,
+    compute_totp,
+    generate_totp_code,
+    get_principal_record,
     hydrate_principals_from_disk,
+    list_principals,
     register_principal,
+    resolve_session_for_origin,
 )
 from metis.tools.proxy import caido_api
 from metis.tools.race.tools import execute_race_burst
@@ -58,6 +64,7 @@ def test_phase1_all_new_tools_wired_into_base_tools() -> None:
         "list_hypotheses",
         "register_principal",
         "list_principals",
+        "generate_totp_code",
         "evaluate_differential_access",
         "replay_across_principals",
         "record_primitive",
@@ -369,3 +376,113 @@ async def test_phase5_load_skill_tracks_coverage_and_all_skills_mapped() -> None
         [{"agent_id": "a1", "agent_name": "Scout", "skills": coord.metadata["a1"]["skills"]}],
     )
     assert any(g["risk_area"] == "cors misconfiguration" for g in gaps)
+
+
+@pytest.mark.asyncio
+async def test_subdomain_origin_scoped_principals_and_totp() -> None:
+    clear_principals()
+
+    def _tctx(tool_name: str, args: dict[str, Any]) -> ToolContext[Any]:
+        raw = json.dumps(args)
+        return ToolContext(
+            context={},
+            tool_name=tool_name,
+            tool_call_id="call-sub",
+            tool_arguments=raw,
+        )
+
+    # 1. Register user_a on main domain with credentials + TOTP secret
+    main_args = {
+        "name": "user_a",
+        "role": "member",
+        "origin": "https://app.example.com",
+        "username": "alice@example.com",
+        "totp_secret": "JBSWY3DPEHPK3PXP",
+        "cookies": {"main_sid": "main-cookie-111"},
+        "auth_headers": {"Authorization": "Bearer main-jwt"},
+        "owned_canaries": ["canary-main-1"],
+    }
+    res1 = json.loads(
+        await register_principal.on_invoke_tool(
+            _tctx("register_principal", main_args),
+            json.dumps(main_args),
+        )
+    )
+    assert res1["success"] is True
+
+    # 2. Register subdomain session for user_a without overwriting main domain or repeating role
+    sub_args = {
+        "name": "user_a",
+        "origin": "https://sub.example.com",
+        "cookies": {"sub_sid": "sub-cookie-222"},
+        "auth_headers": {"Authorization": "Bearer sub-jwt"},
+        "owned_canaries": ["canary-sub-2"],
+    }
+    res2 = json.loads(
+        await register_principal.on_invoke_tool(
+            _tctx("register_principal", sub_args),
+            json.dumps(sub_args),
+        )
+    )
+    assert res2["success"] is True
+    rec = get_principal_record("user_a")
+    assert rec is not None
+    assert rec["role"] == "member"
+    assert rec["username"] == "alice@example.com"
+    assert set(rec["owned_canaries"]) == {"canary-main-1", "canary-sub-2"}
+
+    # Verify origin resolution for main domain, exact subdomain, and nested subdomain
+    main_sess = resolve_session_for_origin(rec, "https://app.example.com/api/profile")
+    assert main_sess["matched_origin"] == "app.example.com"
+    assert main_sess["cookies"] == {"main_sid": "main-cookie-111"}
+
+    sub_sess = resolve_session_for_origin(rec, "https://sub.example.com/admin")
+    assert sub_sess["matched_origin"] == "sub.example.com"
+    assert sub_sess["cookies"] == {"sub_sid": "sub-cookie-222"}
+
+    nested_sub_sess = resolve_session_for_origin(rec, "https://api.sub.example.com/v1/items")
+    assert nested_sub_sess["matched_origin"] == "sub.example.com"
+    assert nested_sub_sess["auth_headers"] == {"Authorization": "Bearer sub-jwt"}
+
+    # Verify header overlay uses target_url to pick the subdomain session
+    overlaid = _overlay_principal_headers(
+        {"Host": "sub.example.com", "Cookie": "old=1"},
+        rec,
+        target_url="https://sub.example.com/dashboard",
+    )
+    assert overlaid["Authorization"] == "Bearer sub-jwt"
+    assert overlaid["Cookie"] == "sub_sid=sub-cookie-222"
+
+    # 3. Verify list_principals(origin=...) reports matched_origin and has_totp_secret
+    list_args = {"origin": "https://sub.example.com"}
+    listed = json.loads(
+        await list_principals.on_invoke_tool(
+            _tctx("list_principals", list_args),
+            json.dumps(list_args),
+        )
+    )
+    assert listed["success"] is True
+    assert listed["principals"][0]["has_origin_session"] is True
+    assert listed["principals"][0]["matched_origin"] == "sub.example.com"
+    assert listed["principals"][0]["has_totp_secret"] is True
+
+    # 4. Verify RFC 6238 TOTP generation via stored principal and via otpauth:// URI
+    totp_args = {"principal_name": "user_a", "timestamp": 1700000000}
+    totp_res = json.loads(
+        await generate_totp_code.on_invoke_tool(
+            _tctx("generate_totp_code", totp_args),
+            json.dumps(totp_args),
+        )
+    )
+    assert totp_res["success"] is True
+    assert len(totp_res["code"]) == 6
+    assert len(totp_res["next_code"]) == 6
+    assert totp_res["code"] != totp_res["next_code"]
+
+    uri_info = compute_totp(
+        "otpauth://totp/Example:alice@example.com?secret=JBSWY3DPEHPK3PXP&digits=6&period=30",
+        timestamp=1700000000,
+    )
+    assert uri_info["code"] == totp_res["code"]
+    assert uri_info["next_code"] == totp_res["next_code"]
+

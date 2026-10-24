@@ -151,6 +151,15 @@ JWT/OIDC failures often enable token forgery, token confusion, cross-service acc
 9. Favor minimal PoCs that clearly show cross-context acceptance and durable access
 10. When in doubt, assume verification differs per stack (mobile vs web vs gateway) and test each
 
+## Subdomain Authentication & Origin-Scoped Sessions
+
+When testing multi-subdomain architectures (`app.example.com`, `sub.example.com`, `admin.example.com`), cookies scoped with `HostOnly` or isolated session stores on the main domain will not authenticate requests to a newly discovered subdomain. Follow the 4-Tier Subdomain Auth Waterfall:
+
+1. **Origin-Scoped Vault & SSO Check**: Call `list_principals(origin="https://sub.example.com")` to check if a session is already registered for that host or parent domain. Open `https://sub.example.com/login` in `agent-browser` with existing IdP cookies to see if OIDC/SAML silent SSO mints a new subdomain session cookie.
+2. **Stored Credentials + TOTP**: If `list_principals` includes `username`/`password`, authenticate against the subdomain login endpoint. If a TOTP 2FA code is required, call `generate_totp_code(principal_name=...)` to generate a live RFC 6238 code (`code` and `next_code`).
+3. **Self-Signup**: If the subdomain exposes `/register` or `/signup`, create `user_a` and `user_b` accounts and store their sessions with `register_principal(name="user_a", role="member", origin="https://sub.example.com", cookies=..., auth_headers=...)` so main-domain sessions are preserved.
+4. **Mid-Scan JIT Cookie Handoff**: When blocked by closed registration, CAPTCHA, or hardware/SMS MFA, request a subdomain cookie/token from the operator and pause with `wait_for_user(reason=...)` (or record `open_proof_gap` + `needs_follow_up` in headless mode), then bind the returned cookie to `origin="https://sub.example.com"` via `register_principal`.
+
 ## Tooling
 
 - `jwt_tool -t <url> -rh "Authorization: Bearer <token>" -M at` runs the

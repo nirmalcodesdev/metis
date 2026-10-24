@@ -56,6 +56,7 @@ from metis.tools.output_store import bound_and_store, bound_text
 from metis.tools.primitives.tools import list_primitives, record_primitive
 from metis.tools.principals.tools import (
     evaluate_differential_access,
+    generate_totp_code,
     list_principals,
     register_principal,
     replay_across_principals,
@@ -660,6 +661,7 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     list_hypotheses,
     register_principal,
     list_principals,
+    generate_totp_code,
     evaluate_differential_access,
     replay_across_principals,
     record_primitive,
