@@ -6,14 +6,17 @@ overdraft, single-use token reuse, rate-limit bypass):
 1. Opens ``concurrency`` parallel TCP/TLS connections to the target.
 2. Sends the entire HTTP request except the final byte on every stream so all
    connections are pre-warmed and buffered at the server.
-3. Synchronizes all tasks on an ``asyncio.Barrier`` (plus optional pre-release
-   settle pause) and flushes the final byte across every stream simultaneously
-   with ``TCP_NODELAY``.
+3. Synchronizes all tasks on an ``asyncio.Barrier`` and flushes the final byte
+   across every stream simultaneously with ``TCP_NODELAY``.
+4. Supports loading a captured request from Caido (``request_id``), overlaying
+   a registered origin-scoped ``principal`` session, and falling back to
+   executing inside the Docker sandbox container when the target is container-local.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import socket
 import ssl
@@ -22,7 +25,15 @@ from collections import Counter
 from typing import Any
 from urllib.parse import urlparse
 
-from agents import function_tool
+from agents import RunContextWrapper, function_tool
+
+from metis.tools.principals.tools import (
+    _overlay_principal_headers,
+    get_principal_record,
+)
+from metis.tools.proxy import caido_api
+from metis.tools.proxy.tools import _call as _caido_call
+from metis.tools.proxy.tools import _ctx_client
 
 
 _MAX_RACE_CONCURRENCY = 40
@@ -185,12 +196,174 @@ async def execute_race_burst(
     }
 
 
+_SANDBOX_RACE_SCRIPT = """
+import asyncio, base64, json, socket, ssl, sys, time
+from collections import Counter
+
+cfg = json.loads(base64.b64decode(sys.argv[1]).decode("utf-8"))
+host, port, is_tls = cfg["host"], int(cfg["port"]), bool(cfg["is_tls"])
+raw_request = base64.b64decode(cfg["raw_b64"])
+n = int(cfg["concurrency"])
+expected_max = int(cfg["expected_max_successes"])
+timeout_s = float(cfg["timeout_seconds"])
+prefix_bytes, last_byte = raw_request[:-1], raw_request[-1:]
+
+ssl_ctx = None
+if is_tls:
+    ssl_ctx = ssl.create_default_context()
+    ssl_ctx.check_hostname = False
+    ssl_ctx.verify_mode = ssl.CERT_NONE
+
+async def main():
+    barrier = asyncio.Barrier(n)
+    releases = []
+    async def worker(wid):
+        r, w = await asyncio.wait_for(
+            asyncio.open_connection(host, port, ssl=ssl_ctx), timeout=timeout_s
+        )
+        try:
+            sock = w.get_extra_info("socket")
+            if sock is not None:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            if prefix_bytes:
+                w.write(prefix_bytes)
+                await w.drain()
+            await asyncio.wait_for(barrier.wait(), timeout=timeout_s)
+            t0 = time.perf_counter()
+            releases.append(t0)
+            w.write(last_byte)
+            await w.drain()
+            resp = await asyncio.wait_for(r.read(65536), timeout=timeout_s)
+            dt = round((time.perf_counter() - t0) * 1000.0, 2)
+            head, _, body = resp.partition(b"\\r\\n\\r\\n")
+            fline = head.split(b"\\r\\n", 1)[0].decode("iso-8859-1", errors="replace")
+            parts = fline.split(" ", 2)
+            code = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 0
+            return {
+                "worker_id": wid,
+                "status_code": code,
+                "body_length": len(body),
+                "elapsed_ms": dt,
+                "body_preview": body[:240].decode("utf-8", errors="replace"),
+            }
+        finally:
+            w.close()
+    res = await asyncio.gather(*(worker(i) for i in range(n)), return_exceptions=True)
+    comp = [x for x in res if isinstance(x, dict)]
+    errs = [str(x) for x in res if isinstance(x, BaseException)]
+    counts = Counter(x["status_code"] for x in comp if x["status_code"] > 0)
+    s2xx = sum(v for k, v in counts.items() if 200 <= k < 300)
+    spread = round((max(releases) - min(releases)) * 1000.0, 3) if len(releases) >= 2 else 0.0
+    hit = s2xx > max(1, expected_max)
+    print(json.dumps({
+        "success": True,
+        "url": cfg["url"],
+        "method": cfg["method"],
+        "concurrency": n,
+        "completed_requests": len(comp),
+        "error_count": len(errs),
+        "sync_spread_ms": spread,
+        "status_histogram": {str(k): v for k, v in sorted(counts.items())},
+        "success_2xx_count": s2xx,
+        "expected_max_successes": expected_max,
+        "race_window_hit": hit,
+        "verdict": "potential_toctou_race_confirmed" if hit else "invariant_held_or_no_2xx_excess",
+        "sample_responses": comp[:6],
+        "errors": errs[:3],
+        "executed_via": "sandbox_container",
+    }))
+
+asyncio.run(main())
+"""
+
+
+async def _execute_race_in_sandbox(
+    sandbox_session: Any,
+    *,
+    url: str,
+    method: str,
+    headers: dict[str, str] | None,
+    body: str,
+    concurrency: int,
+    expected_max_successes: int,
+    timeout_seconds: float,
+) -> dict[str, Any] | None:
+    """Fallback executor that runs the last-byte-sync burst inside the sandbox container."""
+    bounded_n = max(_MIN_RACE_CONCURRENCY, min(_MAX_RACE_CONCURRENCY, int(concurrency)))
+    host, port, is_tls, raw_request = _build_race_payload(
+        method=method,
+        url=url,
+        headers=headers,
+        body=body,
+    )
+    payload_b64 = base64.b64encode(
+        json.dumps(
+            {
+                "url": url,
+                "method": method.upper(),
+                "host": host,
+                "port": port,
+                "is_tls": is_tls,
+                "raw_b64": base64.b64encode(raw_request).decode("ascii"),
+                "concurrency": bounded_n,
+                "expected_max_successes": int(expected_max_successes),
+                "timeout_seconds": float(timeout_seconds),
+            }
+        ).encode("utf-8")
+    ).decode("ascii")
+    try:
+        exec_res = await sandbox_session.exec(
+            "python3",
+            "-c",
+            _SANDBOX_RACE_SCRIPT,
+            payload_b64,
+            timeout=max(15, int(timeout_seconds * 2) + 5),
+        )
+        if exec_res.ok():
+            stdout = exec_res.stdout.decode("utf-8", errors="replace").strip()
+            last_line = stdout.splitlines()[-1] if stdout else ""
+            parsed = json.loads(last_line)
+            if isinstance(parsed, dict):
+                return parsed
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+async def _resolve_request_from_caido(
+    ctx: RunContextWrapper,
+    request_id: str,
+) -> dict[str, Any] | None:
+    client = await _ctx_client(ctx)
+    if client is None:
+        return None
+
+    async def _fetch(caido_client: Any) -> dict[str, Any] | None:
+        orig = await caido_api.get_request_with_client(caido_client, request_id, part="request")
+        if orig is None or orig.request.raw is None:
+            return None
+        raw_str = orig.request.raw.decode("utf-8", errors="replace")
+        comp = caido_api.parse_raw_request(raw_str)
+        full_url = caido_api.full_url_from_components(orig.request, comp, {})
+        return {
+            "url": full_url,
+            "method": comp["method"],
+            "headers": comp["headers"],
+            "body": comp["body"],
+        }
+
+    return await _caido_call(client, _fetch)
+
+
 @function_tool(strict_mode=False)
 async def send_race_burst(
-    url: str,
+    ctx: RunContextWrapper,
+    url: str = "",
     method: str = "POST",
     headers: dict[str, str] | None = None,
     body: str = "",
+    request_id: str | None = None,
+    principal: str | None = None,
     concurrency: int = 15,
     expected_max_successes: int = 1,
     timeout_seconds: float = 10.0,
@@ -200,29 +373,103 @@ async def send_race_burst(
     Pre-warms ``concurrency`` parallel connections, transmits the entire HTTP request
     except the final byte on every stream, waits at a synchronization barrier, and
     releases the final byte across all streams simultaneously (`TCP_NODELAY`).
-    Use this for single-use coupons, balance transfers, gift-card redemptions,
-    rate-limited OTPs, and state-transition endpoints.
+    Can be driven directly from a ``url`` or from a captured Caido ``request_id`` and
+    optional registered ``principal`` session.
 
     Args:
-        url: Full target HTTP/HTTPS URL to test.
-        method: HTTP verb (default ``POST``).
-        headers: Optional dict of HTTP request headers (cookies, Authorization, Content-Type).
-        body: Optional request body string.
+        url: Full target HTTP/HTTPS URL to test (optional when ``request_id`` is provided).
+        method: HTTP verb (default ``POST``; overridden by ``request_id`` unless specified).
+        headers: Optional dict of HTTP request headers (merged over ``request_id`` headers).
+        body: Optional request body string (overrides ``request_id`` body when non-empty).
+        request_id: Optional Caido request ID (from ``list_requests``) to load baseline
+            URL, method, headers, and body from the proxy history.
+        principal: Optional registered principal name (from ``register_principal``) whose
+            origin-scoped ``auth_headers`` and ``cookies`` should be overlaid onto the burst.
         concurrency: Number of synchronized parallel streams (2 to 40, default 15).
         expected_max_successes: Maximum number of ``2xx`` responses expected if locking
             is properly enforced (default ``1`` for single-use operations).
         timeout_seconds: Per-stream socket timeout in seconds (default 10.0).
     """
+    resolved_url = (url or "").strip()
+    resolved_method = (method or "POST").strip().upper()
+    resolved_headers: dict[str, str] = {str(k): str(v) for k, v in (headers or {}).items()}
+    resolved_body = body or ""
+
+    if request_id and request_id.strip():
+        caido_req = await _resolve_request_from_caido(ctx, request_id.strip())
+        if caido_req is None:
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": f"Caido request '{request_id}' could not be loaded.",
+                }
+            )
+        if not resolved_url:
+            resolved_url = str(caido_req["url"])
+        if not url:
+            resolved_method = str(caido_req["method"])
+        merged_hdrs = dict(caido_req.get("headers") or {})
+        merged_hdrs.update(resolved_headers)
+        resolved_headers = merged_hdrs
+        if not resolved_body:
+            resolved_body = str(caido_req.get("body") or "")
+
+    if not resolved_url:
+        return json.dumps(
+            {
+                "success": False,
+                "error": "Provide either 'url' or a valid Caido 'request_id'.",
+            }
+        )
+
+    if principal and principal.strip():
+        principal_rec = get_principal_record(principal.strip())
+        if principal_rec is None:
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": (
+                        f"Principal '{principal}' is not registered. "
+                        "Call register_principal first."
+                    ),
+                }
+            )
+        resolved_headers = _overlay_principal_headers(
+            resolved_headers,
+            principal_rec,
+            target_url=resolved_url,
+        )
+
     try:
         outcome = await execute_race_burst(
-            url=url,
-            method=method,
-            headers=headers,
-            body=body,
+            url=resolved_url,
+            method=resolved_method,
+            headers=resolved_headers,
+            body=resolved_body,
             concurrency=concurrency,
             expected_max_successes=expected_max_successes,
             timeout_seconds=timeout_seconds,
         )
+        ctx_dict = ctx.context if isinstance(ctx.context, dict) else {}
+        sandbox_session = ctx_dict.get("sandbox_session")
+        if (
+            outcome.get("completed_requests", 0) == 0
+            and outcome.get("error_count", 0) > 0
+            and sandbox_session is not None
+            and hasattr(sandbox_session, "exec")
+        ):
+            sbx_outcome = await _execute_race_in_sandbox(
+                sandbox_session,
+                url=resolved_url,
+                method=resolved_method,
+                headers=resolved_headers,
+                body=resolved_body,
+                concurrency=concurrency,
+                expected_max_successes=expected_max_successes,
+                timeout_seconds=timeout_seconds,
+            )
+            if sbx_outcome is not None and sbx_outcome.get("completed_requests", 0) > 0:
+                outcome = sbx_outcome
         return json.dumps(outcome, ensure_ascii=False, default=str)
     except Exception as exc:  # noqa: BLE001
         return json.dumps({"success": False, "error": f"send_race_burst failed: {exc}"})

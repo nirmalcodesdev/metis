@@ -357,6 +357,14 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         agent_id = str(ctx.get("agent_id") or "default")
         raw_args = str(getattr(context, "tool_arguments", "") or "").strip()
         if not raw_args:
+            last_call = ctx.get("_last_tool_args")
+            if (
+                isinstance(last_call, tuple)
+                and len(last_call) == 2
+                and last_call[0] == tool_name
+            ):
+                raw_args = str(last_call[1] or "").strip()
+        if not raw_args:
             turn_input = getattr(context, "turn_input", None)
             if isinstance(turn_input, list):
                 for item in reversed(turn_input):

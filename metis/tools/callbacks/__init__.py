@@ -5,6 +5,7 @@ from metis.tools.callbacks.tools import (
     clear_callbacks_state,
     configure_callback_endpoint,
     ensure_callback_server,
+    hydrate_callbacks_from_disk,
     stop_callback_server,
 )
 
@@ -14,5 +15,6 @@ __all__ = [
     "clear_callbacks_state",
     "configure_callback_endpoint",
     "ensure_callback_server",
+    "hydrate_callbacks_from_disk",
     "stop_callback_server",
 ]

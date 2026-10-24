@@ -305,6 +305,10 @@ async def run_metis_scan(
     coordinator.set_budget_policy(budget_policy)
     coordinator.root_finish_tool = root_finish_tool.name
 
+    from metis.tools.callbacks.tools import (
+        hydrate_callbacks_from_disk,
+        stop_callback_server,
+    )
     from metis.tools.coverage.tools import hydrate_coverage_from_disk
     from metis.tools.hypotheses.tools import hydrate_hypotheses_from_disk
     from metis.tools.notes.tools import hydrate_notes_from_disk
@@ -320,6 +324,7 @@ async def run_metis_scan(
     hydrate_hypotheses_from_disk(state_dir)
     hydrate_principals_from_disk(state_dir)
     hydrate_primitives_from_disk(state_dir)
+    hydrate_callbacks_from_disk(state_dir)
 
     root_id: str | None = None
     if is_resume:
@@ -698,6 +703,8 @@ async def run_metis_scan(
         if mcp_registry is not None:
             with contextlib.suppress(Exception):
                 await mcp_registry.close()
+        with contextlib.suppress(Exception):
+            await stop_callback_server()
         with contextlib.suppress(Exception):
             await coordinator._maybe_snapshot()
         if cleanup_on_exit:

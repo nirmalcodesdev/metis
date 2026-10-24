@@ -9,6 +9,7 @@ import pytest
 from agents.tool_context import ToolContext
 
 from metis.agents.factory import _BASE_TOOLS, build_metis_agent
+from metis.core.agents import AgentCoordinator
 from metis.core.hooks import ReportUsageHooks
 from metis.core.inputs import build_root_task
 from metis.report.coverage import _SKILL_PHRASINGS, skill_coverage_gaps
@@ -16,6 +17,7 @@ from metis.tools.callbacks.tools import (
     check_callback_hits,
     clear_callbacks_state,
     configure_callback_endpoint,
+    hydrate_callbacks_from_disk,
     stop_callback_server,
 )
 from metis.tools.finish.tool import _coverage_summary
@@ -43,7 +45,7 @@ from metis.tools.principals.tools import (
     resolve_session_for_origin,
 )
 from metis.tools.proxy import caido_api
-from metis.tools.race.tools import execute_race_burst
+from metis.tools.race.tools import execute_race_burst, send_race_burst
 from metis.tools.validators.tools import (
     evaluate_boolean_differential,
     evaluate_canary_or_math,
@@ -485,4 +487,113 @@ async def test_subdomain_origin_scoped_principals_and_totp() -> None:
     )
     assert uri_info["code"] == totp_res["code"]
     assert uri_info["next_code"] == totp_res["next_code"]
+
+
+@pytest.mark.asyncio
+async def test_runner_and_internal_wiring_integration(tmp_path: Path) -> None:
+    clear_principals()
+    clear_callbacks_state()
+    await stop_callback_server()
+    hydrate_principals_from_disk(tmp_path)
+    hydrate_callbacks_from_disk(tmp_path)
+
+    # 1. Verify AgentCoordinator persists role metadata for respawn_subagents
+    coord = AgentCoordinator()
+    coord.set_snapshot_path(tmp_path / "agents.json")
+    await coord.register("root1", "Root Agent", parent_id=None, task="root", skills=[])
+    await coord.register(
+        "child1",
+        "SQLi Validator",
+        parent_id="root1",
+        task="validate",
+        skills=["sql_injection"],
+        role="validation",
+    )
+    snap = json.loads((tmp_path / "agents.json").read_text(encoding="utf-8"))
+    coord2 = AgentCoordinator()
+    await coord2.restore(snap)
+    assert coord2.metadata["child1"]["role"] == "validation"
+
+    # 2. Verify _with_coerced_arguments populates _last_tool_args for ReportUsageHooks
+    agent = build_metis_agent(
+        name="TestValidator",
+        is_root=False,
+        role="validation",
+        instructions_override="test",
+    )
+    reg_tool = next(t for t in agent.tools if t.name == "register_principal")
+    shared_ctx: dict[str, Any] = {"agent_id": "child1"}
+    reg_payload = {
+        "name": "race_user",
+        "role": "member",
+        "origin": "http://127.0.0.1",
+        "cookies": {"race_sid": "tok-race-999"},
+    }
+    tctx = ToolContext(
+        context=shared_ctx,
+        tool_name="register_principal",
+        tool_call_id="c-reg",
+        tool_arguments=json.dumps(reg_payload),
+    )
+    await reg_tool.on_invoke_tool(tctx, json.dumps(reg_payload))
+    assert shared_ctx.get("_last_tool_args") == ("register_principal", json.dumps(reg_payload))
+
+    # 3. Verify configure_callback_endpoint persists callbacks.json and exposes docker_gateway_url
+    cb_args = {"path": "/race-target", "response_body": "RACE_OK"}
+    cb_out = json.loads(
+        await configure_callback_endpoint.on_invoke_tool(
+            ToolContext(
+                context=shared_ctx,
+                tool_name="configure_callback_endpoint",
+                tool_call_id="c-cb",
+                tool_arguments=json.dumps(cb_args),
+            ),
+            json.dumps(cb_args),
+        )
+    )
+    assert cb_out["success"] is True
+    assert "host.docker.internal" in cb_out["docker_gateway_url"]
+    assert (tmp_path / "callbacks.json").is_file()
+
+    # 4. Verify send_race_burst overlays principal cookies and hits the callback endpoint
+    race_args = {
+        "url": cb_out["endpoint_url"],
+        "method": "POST",
+        "principal": "race_user",
+        "concurrency": 4,
+        "expected_max_successes": 1,
+    }
+    race_out = json.loads(
+        await send_race_burst.on_invoke_tool(
+            ToolContext(
+                context=shared_ctx,
+                tool_name="send_race_burst",
+                tool_call_id="c-race",
+                tool_arguments=json.dumps(race_args),
+            ),
+            json.dumps(race_args),
+        )
+    )
+    assert race_out["success"] is True
+    assert race_out["race_window_hit"] is True
+
+    # Verify callback server recorded the principal's cookie header and persisted hits to disk
+    clear_callbacks_state()
+    hydrate_callbacks_from_disk(tmp_path)
+    hits_out = json.loads(
+        await check_callback_hits.on_invoke_tool(
+            ToolContext(
+                context=shared_ctx,
+                tool_name="check_callback_hits",
+                tool_call_id="c-hits",
+                tool_arguments='{"path_filter": "/race-target"}',
+            ),
+            '{"path_filter": "/race-target"}',
+        )
+    )
+    assert hits_out["hit_count"] == 4
+    assert "race_sid=tok-race-999" in hits_out["hits"][0]["headers"].get("Cookie", "")
+
+    await stop_callback_server()
+
 

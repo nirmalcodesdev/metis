@@ -419,6 +419,7 @@ async def spawn_child_agent(
         parent_id,
         task=task,
         skills=skills,
+        role=role,
     )
 
     await _start_child_runner(
@@ -503,7 +504,14 @@ async def respawn_subagents(
                 )
 
             child_skills = list(md.get("skills") or [])
-            child_agent = factory(name=name, skills=child_skills)
+            child_role = md.get("role")
+            if isinstance(child_role, str) and child_role:
+                try:
+                    child_agent = factory(name=name, skills=child_skills, role=child_role)
+                except TypeError:
+                    child_agent = factory(name=name, skills=child_skills)
+            else:
+                child_agent = factory(name=name, skills=child_skills)
             await _start_child_runner(
                 parent_ctx=parent_ctx,
                 coordinator=coordinator,

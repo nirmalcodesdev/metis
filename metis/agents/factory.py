@@ -289,6 +289,9 @@ def _with_coerced_arguments(tool: FunctionTool) -> FunctionTool:
     nullish = tool.name.startswith(_QUERY_TOOL_PREFIXES)
 
     async def invoke(ctx: Any, raw_input: str) -> Any:
+        inner_ctx = getattr(ctx, "context", None)
+        if isinstance(inner_ctx, dict):
+            inner_ctx["_last_tool_args"] = (tool.name, raw_input)
         malformed = describe_malformed_arguments(tool.name, raw_input)
         if malformed is not None:
             logger.debug("Tool %s got malformed arguments; asking the model to re-issue", tool.name)
