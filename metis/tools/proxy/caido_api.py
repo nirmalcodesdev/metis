@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
 import json
 import os
 import time
@@ -176,6 +177,8 @@ def build_raw_request(
     url: str,
     headers: dict[str, str],
     body: str,
+    preserve_framing: bool = False,
+    raw_headers: list[list[str]] | list[tuple[str, str]] | None = None,
 ) -> tuple[ConnectionInfoInput, bytes]:
     parsed = urlparse(url)
     if not parsed.scheme or not parsed.netloc:
@@ -195,21 +198,28 @@ def build_raw_request(
         "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
     )
     # Framing headers inherited from the captured request describe the ORIGINAL
-    # body; once the body is modified for replay they are stale. We always send a
+    # body; once the body is modified for replay they are stale. By default we send a
     # plain (non-chunked) body with an explicit Content-Length, so drop any
     # inherited Content-Length AND Transfer-Encoding (case-insensitively) and
-    # recompute the length from the body actually being sent. This keeps the two
-    # framing mechanisms from conflicting (RFC 7230 3.3.3: a leftover
-    # Transfer-Encoding would make the target ignore Content-Length and try to
-    # parse the body as chunked), so the replay is never desynced.
-    final_headers = {k: v for k, v in final_headers.items() if k.lower() not in _FRAMING_HEADERS}
-    if body:
-        final_headers["Content-Length"] = str(len(body.encode("utf-8")))
+    # recompute the length from the body actually being sent. When testing HTTP
+    # Request Smuggling (CL.TE, TE.CL, TE.TE), callers set preserve_framing=True
+    # so custom Content-Length / Transfer-Encoding headers are sent verbatim.
+    if not preserve_framing:
+        final_headers = {
+            k: v for k, v in final_headers.items() if k.lower() not in _FRAMING_HEADERS
+        }
+        if body:
+            final_headers["Content-Length"] = str(len(body.encode("utf-8")))
 
     from caido_sdk_client.types import ConnectionInfoInput
 
     lines = [f"{method.upper()} {path} HTTP/1.1"]
     lines.extend(f"{k}: {v}" for k, v in final_headers.items())
+    lines.extend(
+        f"{pair[0]}: {pair[1]}"
+        for pair in raw_headers or ()
+        if isinstance(pair, list | tuple) and len(pair) == 2
+    )
     raw = ("\r\n".join(lines) + "\r\n\r\n" + body).encode("utf-8")
     return ConnectionInfoInput(host=host, port=port, is_tls=is_tls), raw
 
@@ -221,7 +231,7 @@ def parse_raw_response(raw_bytes: bytes | None) -> dict[str, Any] | None:
     """Parse a raw HTTP response into the same shape ``list_requests`` emits.
 
     Returns ``None`` when ``raw_bytes`` is missing or unparseable. On
-    success returns ``{status_code, length, headers, body, body_truncated}``
+    success returns ``{status_code, length, headers, set_cookies, body, body_truncated}``
     where ``body`` is decoded as UTF-8 (replacement chars on invalid
     bytes) and clipped at :data:`_RESPONSE_BODY_MAX_CHARS`.
     """
@@ -237,44 +247,62 @@ def parse_raw_response(raw_bytes: bytes | None) -> dict[str, Any] | None:
             return None
         status_code = int(status_parts[1])
         headers: dict[str, str] = {}
+        set_cookies: list[str] = []
         for line in lines[1:]:
             if ":" not in line:
                 continue
             k, v = line.split(":", 1)
-            headers[k.strip()] = v.strip()
+            k_clean = k.strip()
+            v_clean = v.strip()
+            if k_clean.lower() == "set-cookie":
+                set_cookies.append(v_clean)
+                prev = headers.get(k_clean)
+                headers[k_clean] = f"{prev}; {v_clean}" if prev else v_clean
+            else:
+                headers[k_clean] = v_clean
         body_text = body_bytes.decode("utf-8", errors="replace")
         body_truncated = len(body_text) > _RESPONSE_BODY_MAX_CHARS
         if body_truncated:
             body_text = body_text[:_RESPONSE_BODY_MAX_CHARS]
-        return {
+        parsed: dict[str, Any] = {
             "status_code": status_code,
             "length": len(body_bytes),
             "headers": headers,
             "body": body_text,
             "body_truncated": body_truncated,
         }
+        if set_cookies:
+            parsed["set_cookies"] = set_cookies
     except Exception:  # noqa: BLE001 - tolerate any malformed raw bytes; None signals "unparseable" to the caller.
         return None
+    else:
+        return parsed
 
 
 def parse_raw_request(raw_content: str) -> dict[str, Any]:
-    lines = raw_content.split("\n")
-    request_line = lines[0].strip().split(" ")
+    if "\r\n\r\n" in raw_content:
+        head_block, _, body = raw_content.partition("\r\n\r\n")
+        head_lines = head_block.split("\r\n")
+    elif "\n\n" in raw_content:
+        head_block, _, body = raw_content.partition("\n\n")
+        head_lines = head_block.split("\n")
+    else:
+        head_lines = raw_content.splitlines()
+        body = ""
+
+    if not head_lines:
+        raise ValueError("Invalid request line format")
+    request_line = head_lines[0].strip().split(" ")
     if len(request_line) < 2:
         raise ValueError("Invalid request line format")
     method, url_path = request_line[0], request_line[1]
 
     parsed_headers: dict[str, str] = {}
-    body_start = 0
-    for i, line in enumerate(lines[1:], 1):
-        if line.strip() == "":
-            body_start = i + 1
-            break
+    for line in head_lines[1:]:
         if ":" in line:
             key, value = line.split(":", 1)
             parsed_headers[key.strip()] = value.strip()
 
-    body = "\n".join(lines[body_start:]).strip() if body_start < len(lines) else ""
     return {"method": method, "url_path": url_path, "headers": parsed_headers, "body": body}
 
 
@@ -296,15 +324,19 @@ def apply_modifications(
     modifications: dict[str, Any],
     full_url: str,
 ) -> dict[str, Any]:
+    method = str(modifications.get("method") or components["method"]).upper()
     headers = dict(components["headers"])
     body = components["body"]
     final_url = full_url
 
     if "params" in modifications:
         parsed = urlparse(final_url)
-        existing = {k: v[0] if v else "" for k, v in parse_qs(parsed.query).items()}
+        existing: dict[str, Any] = {
+            k: v if len(v) > 1 else (v[0] if v else "")
+            for k, v in parse_qs(parsed.query, keep_blank_values=True).items()
+        }
         existing.update(modifications["params"])
-        final_url = urlunparse(parsed._replace(query=urlencode(existing)))
+        final_url = urlunparse(parsed._replace(query=urlencode(existing, doseq=True)))
     if "headers" in modifications:
         headers.update(modifications["headers"])
     if "body" in modifications:
@@ -320,10 +352,65 @@ def apply_modifications(
         headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
 
     return {
-        "method": components["method"],
+        "method": method,
         "url": final_url,
         "headers": headers,
         "body": body,
+        "preserve_framing": bool(modifications.get("preserve_framing", False)),
+        "raw_headers": modifications.get("raw_headers"),
+    }
+
+
+def compute_response_diff(
+    baseline_resp: dict[str, Any] | None,
+    replay_resp: dict[str, Any] | None,
+    modifications: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Compute a compact differential summary between baseline and replayed HTTP responses."""
+    if baseline_resp is None or replay_resp is None:
+        return None
+    base_status = int(baseline_resp.get("status_code") or 0)
+    rep_status = int(replay_resp.get("status_code") or 0)
+    base_len = int(baseline_resp.get("length") or 0)
+    rep_len = int(replay_resp.get("length") or 0)
+    base_body = str(baseline_resp.get("body") or "")
+    rep_body = str(replay_resp.get("body") or "")
+
+    similarity = (
+        1.0
+        if base_body == rep_body
+        else round(difflib.SequenceMatcher(None, base_body[:4096], rep_body[:4096]).ratio(), 4)
+    )
+
+    candidate_needles: list[str] = []
+    mods = modifications or {}
+    for field in ("params", "headers", "cookies"):
+        mapping = mods.get(field)
+        if isinstance(mapping, dict):
+            for val in mapping.values():
+                if isinstance(val, str) and len(val) >= 3:
+                    candidate_needles.append(val)
+                elif isinstance(val, list):
+                    candidate_needles.extend(
+                        str(item) for item in val if isinstance(item, str) and len(item) >= 3
+                    )
+    body_mod = mods.get("body")
+    if isinstance(body_mod, str) and 3 <= len(body_mod) <= 120:
+        candidate_needles.append(body_mod)
+
+    reflected = sorted(
+        {needle for needle in candidate_needles if needle in rep_body and needle not in base_body}
+    )
+
+    return {
+        "baseline_status_code": base_status,
+        "replay_status_code": rep_status,
+        "status_changed": base_status != rep_status,
+        "baseline_length": base_len,
+        "replay_length": rep_len,
+        "length_delta": rep_len - base_len,
+        "body_similarity_ratio": similarity,
+        "reflected_modifications": reflected,
     }
 
 
@@ -358,6 +445,7 @@ async def replay_send_raw(
         elapsed_ms = int((time.time() - started) * 1000)
         return {
             "session_id": str(session.id),
+            "request_id": None,
             "status": "ERROR",
             "error": (
                 f"Caido replay dispatch did not complete within "
@@ -369,10 +457,13 @@ async def replay_send_raw(
             "response_raw": None,
         }
     elapsed_ms = int((time.time() - started) * 1000)
+    entry_req = getattr(result.entry, "request", None)
+    entry_req_id = getattr(entry_req, "id", None) if entry_req is not None else None
     response = getattr(result.entry, "response", None)
     response_raw = getattr(response, "raw", None) if response is not None else None
     return {
         "session_id": str(session.id),
+        "request_id": str(entry_req_id) if entry_req_id is not None else None,
         "status": result.status,
         "error": result.error,
         "elapsed_ms": elapsed_ms,
@@ -480,8 +571,23 @@ async def repeat_request(
             url=modified["url"],
             headers=modified["headers"],
             body=modified["body"],
+            preserve_framing=bool(modified.get("preserve_framing", False)),
+            raw_headers=modified.get("raw_headers"),
         )
-        return await replay_send_raw(client, raw=raw, connection=connection)
+        replay = await replay_send_raw(client, raw=raw, connection=connection)
+        baseline_resp_raw = (
+            result.response.raw
+            if getattr(result, "response", None) is not None
+            else None
+        )
+        baseline_parsed = parse_raw_response(baseline_resp_raw)
+        replay_parsed = parse_raw_response(replay.get("response_raw"))
+        replay["diff_from_baseline"] = compute_response_diff(
+            baseline_parsed,
+            replay_parsed,
+            mods,
+        )
+        return replay
 
     return await call_with_client(_run)
 

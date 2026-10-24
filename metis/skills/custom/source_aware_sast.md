@@ -23,7 +23,7 @@ Run this baseline once per repository before deep narrowing:
 ART=/workspace/.source-aware
 mkdir -p "$ART"
 
-semgrep scan --config p/default --config p/golang --config p/secrets \
+semgrep scan --config p/default --config p/secrets \
   --metrics=off --json --output "$ART/semgrep.json" .
 # Build deterministic AST targets from semgrep scope (no hardcoded path guessing)
 python3 - <<'PY'
@@ -54,8 +54,11 @@ bounded = scanned[:4000]
 targets_file.write_text("".join(f"{p}\n" for p in bounded), encoding="utf-8")
 print(f"sg-targets: {len(bounded)}")
 PY
-xargs -r -n 200 sg run --pattern '$F($$$ARGS)' --json=stream < "$ART/sg-targets.txt" \
-  > "$ART/ast-grep.json" 2> "$ART/ast-grep.log" || true
+# Run targeted sink patterns (never match every function call with $F($$$ARGS))
+for pat in 'eval($$$)' 'exec($$$)' 'subprocess.$M($$$)' 'pickle.loads($$$)' 'yaml.load($$$)'; do
+  xargs -r -n 200 sg run --pattern "$pat" --json=stream < "$ART/sg-targets.txt" \
+    >> "$ART/ast-grep.json" 2>> "$ART/ast-grep.log" || true
+done
 gitleaks detect --source . --report-format json --report-path "$ART/gitleaks.json" || true
 trufflehog filesystem --no-update --json --no-verification . > "$ART/trufflehog.json" || true
 # Keep trivy focused on vuln/misconfig (secrets already covered above) and increase timeout for large repos
@@ -83,8 +86,8 @@ If diff scope is active, restrict to changed files first, then expand only when 
 Use `sg` for structure-aware code hunting:
 
 ```bash
-# Ruleless structural pass over deterministic target list (no sgconfig.yml required)
-xargs -r -n 200 sg run --pattern '$F($$$ARGS)' --json=stream \
+# Target specific dangerous sinks rather than matching every call expression
+xargs -r -n 200 sg run --pattern 'eval($$$)' --json=stream \
   < /workspace/.source-aware/sg-targets.txt \
   > /workspace/.source-aware/ast-grep.json 2> /workspace/.source-aware/ast-grep.log || true
 ```

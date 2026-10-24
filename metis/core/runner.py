@@ -306,7 +306,10 @@ async def run_metis_scan(
     coordinator.root_finish_tool = root_finish_tool.name
 
     from metis.tools.coverage.tools import hydrate_coverage_from_disk
+    from metis.tools.hypotheses.tools import hydrate_hypotheses_from_disk
     from metis.tools.notes.tools import hydrate_notes_from_disk
+    from metis.tools.primitives.tools import hydrate_primitives_from_disk
+    from metis.tools.principals.tools import hydrate_principals_from_disk
     from metis.tools.threat_model.tools import hydrate_threat_models_from_disk
     from metis.tools.todo.tools import hydrate_todos_from_disk
 
@@ -314,6 +317,9 @@ async def run_metis_scan(
     hydrate_notes_from_disk(state_dir)
     hydrate_coverage_from_disk(state_dir)
     hydrate_threat_models_from_disk(state_dir)
+    hydrate_hypotheses_from_disk(state_dir)
+    hydrate_principals_from_disk(state_dir)
+    hydrate_primitives_from_disk(state_dir)
 
     root_id: str | None = None
     if is_resume:
@@ -425,7 +431,9 @@ async def run_metis_scan(
             max_turns=max_turns,
             interactive=interactive,
             budget_policy=budget_policy,
-            record_tool_timings=settings.telemetry.run_record_timings,
+            record_tool_timings=bool(
+                getattr(getattr(settings, "telemetry", None), "run_record_timings", False)
+            ),
         )
         coordinator.set_budget_limit_setter(hooks.set_max_budget_usd)
         if interactive and budget_policy != "pause":

@@ -142,10 +142,21 @@ When `TypeNameHandling` != `None`.
 
 1. **Find sinks** — Locate decode/unmarshal calls on user-influenced data
 2. **Confirm format** — Magic bytes, error stack traces, framework fingerprint
-3. **Safe oracle** — DNS/HTTP OAST callback or sleep/ping before full RCE PoC
+3. **Safe oracle** — Use `configure_callback_endpoint` + `check_callback_hits` or `verify_canary_or_math` / `verify_timing_differential` for non-destructive confirmation before attempting full gadget chains
 4. **Gadget selection** — Match classpath/runtime version to available chains
 5. **Minimal PoC** — Demonstrate code execution or critical logic bypass with least destructive command
 6. **Session/cookie focus** — Deserialize server-side session stores (Java, PHP) early
+
+### Zero-Dependency Canary Generators
+
+When external generator JARs are unavailable, construct benign diagnostic probes directly in Python:
+
+- **Java Native Serialization (`URLDNS` DNS/HTTP Canary)**:
+  Java `HashMap<URL, Integer>` triggers `URL.hashCode()` during `readObject()` on every JDK without requiring third-party libraries. Point the URL at a local callback listener (`configure_callback_endpoint`) and verify via `check_callback_hits`.
+- **Python `pickle` / `PyYAML` Diagnostic Canary**:
+  Generate a base64-encoded `pickle.dumps` or YAML tag that evaluates a high-entropy mathematical expression or issues a callback to `configure_callback_endpoint`, and verify with `verify_canary_or_math` or `check_callback_hits`.
+- **PHP `unserialize()` Property Canary**:
+  Construct `O:<len>:"<ClassName>":<prop_count>:{...}` matching classes discovered in the repository that implement `__destruct()`, `__wakeup()`, or `__toString()`.
 
 ## Validation
 

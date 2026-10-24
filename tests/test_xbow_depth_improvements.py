@@ -1,0 +1,371 @@
+"""Tests for XBOW-depth architectural improvements across Phases 1-6."""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from agents.tool_context import ToolContext
+
+from metis.agents.factory import _BASE_TOOLS, build_metis_agent
+from metis.core.hooks import ReportUsageHooks
+from metis.core.inputs import build_root_task
+from metis.report.coverage import _SKILL_PHRASINGS, skill_coverage_gaps
+from metis.tools.callbacks.tools import (
+    check_callback_hits,
+    clear_callbacks_state,
+    configure_callback_endpoint,
+    stop_callback_server,
+)
+from metis.tools.finish.tool import _coverage_summary
+from metis.tools.hypotheses.tools import (
+    clear_hypotheses,
+    get_unresolved_hypotheses,
+    hydrate_hypotheses_from_disk,
+)
+from metis.tools.load_skill.tool import load_skill
+from metis.tools.primitives.tools import (
+    clear_primitives,
+    hydrate_primitives_from_disk,
+    list_primitives,
+    record_primitive,
+)
+from metis.tools.principals.tools import (
+    clear_principals,
+    hydrate_principals_from_disk,
+    register_principal,
+)
+from metis.tools.proxy import caido_api
+from metis.tools.race.tools import execute_race_burst
+from metis.tools.validators.tools import (
+    evaluate_boolean_differential,
+    evaluate_canary_or_math,
+    evaluate_timing_differential,
+    normalize_dynamic_response,
+)
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def test_phase1_all_new_tools_wired_into_base_tools() -> None:
+    tool_names = {tool.name for tool in _BASE_TOOLS}
+    expected = {
+        "create_hypothesis",
+        "update_hypothesis",
+        "list_hypotheses",
+        "register_principal",
+        "list_principals",
+        "evaluate_differential_access",
+        "replay_across_principals",
+        "record_primitive",
+        "list_primitives",
+        "verify_boolean_differential",
+        "verify_timing_differential",
+        "verify_canary_or_math",
+        "send_race_burst",
+        "configure_callback_endpoint",
+        "check_callback_hits",
+    }
+    assert expected.issubset(tool_names)
+
+    coordinator_agent = build_metis_agent(
+        name="Root Coordinator",
+        is_root=True,
+        role="coordinator",
+        instructions_override="test",
+    )
+    coord_tools = {t.name for t in coordinator_agent.tools}
+    assert "replay_across_principals" not in coord_tools
+    assert "send_race_burst" not in coord_tools
+    assert "create_hypothesis" in coord_tools
+
+
+@pytest.mark.asyncio
+async def test_phase1_state_persistence_and_preflight_seeding(tmp_path: Path) -> None:
+    clear_hypotheses()
+    clear_principals()
+    clear_primitives()
+
+    hydrate_hypotheses_from_disk(tmp_path)
+    hydrate_principals_from_disk(tmp_path)
+    hydrate_primitives_from_disk(tmp_path)
+
+    src_dir = tmp_path / "repo"
+    src_dir.mkdir()
+    (src_dir / "app.py").write_text(
+        "from flask import Flask\napp = Flask(__name__)\n"
+        "@app.route('/api/run')\ndef run_cmd(x):\n    return eval(x)\n",
+        encoding="utf-8",
+    )
+
+    task = build_root_task(
+        {
+            "targets": [
+                {
+                    "type": "local_code",
+                    "details": {"target_path": str(src_dir), "workspace_subdir": "repo"},
+                }
+            ]
+        }
+    )
+    assert "app.py:5" in task
+    assert "CWE-94" in task
+    unresolved = get_unresolved_hypotheses()
+    assert len(unresolved) >= 1
+    assert (tmp_path / "hypotheses.json").is_file()
+
+    summary = _coverage_summary({})
+    assert "unresolved_hypotheses" in summary
+
+    def _tctx(tool_name: str, args: dict[str, Any], ctx_dict: dict[str, Any]) -> ToolContext[Any]:
+        raw = json.dumps(args)
+        return ToolContext(
+            context=ctx_dict,
+            tool_name=tool_name,
+            tool_call_id="call-1",
+            tool_arguments=raw,
+        )
+
+    cdict = {"agent_id": "agent1"}
+    reg_args = {
+        "name": "alice",
+        "role": "user",
+        "headers": {"Authorization": "Bearer tok-a"},
+        "cookies": {"sid": "s1"},
+    }
+    await register_principal.on_invoke_tool(
+        _tctx("register_principal", reg_args, cdict),
+        json.dumps(reg_args),
+    )
+    prim_args = {
+        "primitive_type": "leaked_uuid",
+        "source_surface": "GET /api/public/feed",
+        "value": "b3d2ef00-1111-4222-8333-444455556666",
+        "description": "Leaked owner UUID in public feed item",
+    }
+    await record_primitive.on_invoke_tool(
+        _tctx("record_primitive", prim_args, cdict),
+        json.dumps(prim_args),
+    )
+    assert (tmp_path / "principals.json").is_file()
+    assert (tmp_path / "primitives.json").is_file()
+
+    # Re-hydrate from disk after clearing in-memory state
+    clear_hypotheses()
+    clear_principals()
+    clear_primitives()
+    hydrate_hypotheses_from_disk(tmp_path)
+    hydrate_principals_from_disk(tmp_path)
+    hydrate_primitives_from_disk(tmp_path)
+
+    assert len(get_unresolved_hypotheses()) >= 1
+    prims_out = json.loads(
+        await list_primitives.on_invoke_tool(_tctx("list_primitives", {}, cdict), "{}")
+    )
+    assert prims_out["total_count"] == 1
+    assert prims_out["primitives"][0]["chain_suggestions"]
+
+
+def test_phase1_stall_hook_reads_turn_input_fallback() -> None:
+    hooks = ReportUsageHooks(model="gpt-5", max_budget_usd=10.0)
+
+    class _DummyCtx:
+        def __init__(self) -> None:
+            self.context = {"agent_id": "a1"}
+            self.turn_input = [{"name": "repeat_request", "arguments": '{"request_id":"1"}'}]
+
+    dummy = _DummyCtx()
+    for _ in range(3):
+        hooks._record_tool_fingerprint(dummy, "repeat_request", '{"status":200}')  # type: ignore[arg-type]
+
+    items: list[Any] = []
+    hooks._maybe_warn_stall(dummy, items)  # type: ignore[arg-type]
+    assert len(items) == 1
+    assert "STALL WARNING" in items[0]["content"]
+
+
+def test_phase2_caido_proxy_upgrades() -> None:
+    raw_req = (
+        "POST /api/transfer?flag=1 HTTP/1.1\r\n"
+        "Host: bank.example.com\r\n"
+        "Content-Type: application/x-www-form-urlencoded\r\n"
+        "\r\n"
+        "  leading_ws_preserved=1  "
+    )
+    parsed = caido_api.parse_raw_request(raw_req)
+    assert parsed["body"] == "  leading_ws_preserved=1  "
+
+    mods = {
+        "method": "PUT",
+        "params": {"role": ["user", "admin"]},
+        "preserve_framing": True,
+        "raw_headers": [("Transfer-Encoding", "chunked"), ("Transfer-Encoding", "identity")],
+    }
+    modified = caido_api.apply_modifications(
+        parsed,
+        mods,
+        "https://bank.example.com/api/transfer?flag=1",
+    )
+    assert modified["method"] == "PUT"
+    assert "role=user&role=admin" in modified["url"]
+
+    _, raw_bytes = caido_api.build_raw_request(
+        method=modified["method"],
+        url=modified["url"],
+        headers=modified["headers"],
+        body=modified["body"],
+        preserve_framing=modified["preserve_framing"],
+        raw_headers=modified["raw_headers"],
+    )
+    raw_str = raw_bytes.decode("utf-8")
+    assert raw_str.startswith("PUT /api/transfer?flag=1&role=user&role=admin HTTP/1.1\r\n")
+    assert raw_str.count("Transfer-Encoding:") == 2
+
+    raw_resp = (
+        b"HTTP/1.1 200 OK\r\n"
+        b"Set-Cookie: a=1; Path=/\r\n"
+        b"Set-Cookie: b=2; HttpOnly\r\n"
+        b"Content-Type: text/html\r\n"
+        b"\r\n"
+        b"<html>Hello canary123</html>"
+    )
+    resp_parsed = caido_api.parse_raw_response(raw_resp)
+    assert resp_parsed is not None
+    assert len(resp_parsed["set_cookies"]) == 2
+
+    baseline_parsed = caido_api.parse_raw_response(
+        b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\n\r\n<html>Denied</html>"
+    )
+    diff = caido_api.compute_response_diff(
+        baseline_parsed,
+        resp_parsed,
+        {"params": {"q": "canary123"}},
+    )
+    assert diff is not None
+    assert diff["status_changed"] is True
+    assert "canary123" in diff["reflected_modifications"]
+
+
+def test_phase3_boolean_timing_and_canary_oracles() -> None:
+    norm_a = normalize_dynamic_response(
+        '{"req_id":"550e8400-e29b-41d4-a716-446655440000","ts":"2026-10-24T12:00:00Z","items":[1,2]}'
+    )
+    norm_b = normalize_dynamic_response(
+        '{"req_id":"11111111-2222-4333-8444-555555555555","ts":"2026-10-24T12:00:05Z","items":[1,2]}'
+    )
+    assert norm_a == norm_b
+
+    bool_res = evaluate_boolean_differential(
+        baseline_status=200,
+        baseline_body='{"id":"550e8400-e29b-41d4-a716-446655440000","items":["admin","bob","charlie","david","eve"],"total":5,"status":"found_matching_records"}',
+        true_status=200,
+        true_body='{"id":"11111111-2222-4333-8444-555555555555","items":["admin","bob","charlie","david","eve"],"total":5,"status":"found_matching_records"}',
+        false_status=200,
+        false_body='{"id":"33333333-4444-4555-8666-777777777777","error":"no_records"}',
+    )
+    assert bool_res["is_verified"] is True
+
+    timing_res = evaluate_timing_differential(
+        control_samples_ms=[15.0, 18.0, 16.5],
+        injected_samples_ms=[4012.0, 4025.0, 4018.0],
+        expected_delay_ms=4000.0,
+    )
+    assert timing_res["is_verified"] is True
+    assert timing_res["metrics"]["z_score"] >= 3.0
+
+    noisy_timing = evaluate_timing_differential(
+        control_samples_ms=[50.0, 4100.0, 120.0],
+        injected_samples_ms=[4000.0, 4050.0, 4100.0],
+        expected_delay_ms=4000.0,
+    )
+    assert noisy_timing["is_verified"] is False
+
+    math_res = evaluate_canary_or_math(
+        baseline_body="Result: 91823*84729",
+        probe_body=f"Result: {91823 * 84729}",
+        operand_a=91823,
+        operand_b=84729,
+    )
+    assert math_res["is_verified"] is True
+
+
+@pytest.mark.asyncio
+async def test_phase4_race_burst_and_callback_listener() -> None:
+    clear_callbacks_state()
+    await stop_callback_server()
+    cfg_args = {
+        "path": "/evil.dtd",
+        "response_body": '<!ENTITY % file SYSTEM "file:///etc/hostname">',
+        "content_type": "application/xml-dtd",
+    }
+    cfg_raw = await configure_callback_endpoint.on_invoke_tool(
+        ToolContext(
+            context={},
+            tool_name="configure_callback_endpoint",
+            tool_call_id="c1",
+            tool_arguments=json.dumps(cfg_args),
+        ),
+        json.dumps(cfg_args),
+    )
+    cfg = json.loads(cfg_raw)
+    assert cfg["success"] is True
+
+    # Hit the local callback server via async race burst
+    burst = await execute_race_burst(
+        url=cfg["endpoint_url"],
+        method="GET",
+        concurrency=5,
+        expected_max_successes=1,
+    )
+    assert burst["success"] is True
+    assert burst["concurrency"] == 5
+    assert burst["status_histogram"].get("200") == 5
+    assert burst["race_window_hit"] is True
+
+    hit_args = {"path_filter": "/evil.dtd"}
+    hits_raw = await check_callback_hits.on_invoke_tool(
+        ToolContext(
+            context={},
+            tool_name="check_callback_hits",
+            tool_call_id="c2",
+            tool_arguments=json.dumps(hit_args),
+        ),
+        json.dumps(hit_args),
+    )
+    hits = json.loads(hits_raw)
+    assert hits["hit_count"] == 5
+    assert hits["hits"][0]["path"] == "/evil.dtd"
+    clear_callbacks_state()
+    await stop_callback_server()
+
+
+@pytest.mark.asyncio
+async def test_phase5_load_skill_tracks_coverage_and_all_skills_mapped() -> None:
+    assert "cors_misconfiguration" in _SKILL_PHRASINGS
+    assert "ldap_xpath_injection" in _SKILL_PHRASINGS
+    assert "crypto_timing_oracles" in _SKILL_PHRASINGS
+
+    class _DummyCoord:
+        def __init__(self) -> None:
+            self.metadata: dict[str, dict[str, Any]] = {"a1": {"skills": []}}
+
+    coord = _DummyCoord()
+    skill_args = {"skills": ["cors_misconfiguration"]}
+    tctx = ToolContext(
+        context={"coordinator": coord, "agent_id": "a1"},
+        tool_name="load_skill",
+        tool_call_id="c3",
+        tool_arguments=json.dumps(skill_args),
+    )
+    out = await load_skill.on_invoke_tool(tctx, json.dumps(skill_args))
+    assert "CORS Misconfiguration" in out
+    assert "cors_misconfiguration" in coord.metadata["a1"]["skills"]
+
+    gaps = skill_coverage_gaps(
+        [],
+        [{"agent_id": "a1", "agent_name": "Scout", "skills": coord.metadata["a1"]["skills"]}],
+    )
+    assert any(g["risk_area"] == "cors misconfiguration" for g in gaps)

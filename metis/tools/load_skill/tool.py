@@ -32,5 +32,14 @@ async def load_skill(ctx: RunContextWrapper, skills: list[str]) -> str:
     contents = load_skills(requested, supports_images=context.get("supports_images", True))
     if not contents:
         return "load_skill: no content loaded for requested skills."
+    coordinator = context.get("coordinator")
+    agent_id = context.get("agent_id")
+    if coordinator is not None and isinstance(agent_id, str) and hasattr(coordinator, "metadata"):
+        meta = coordinator.metadata.setdefault(agent_id, {})
+        existing = list(meta.get("skills") or [])
+        for name in contents:
+            if name not in existing:
+                existing.append(name)
+        meta["skills"] = existing
     sections = [f"## Skill: {name}\n\n{body}" for name, body in contents.items()]
     return "\n\n---\n\n".join(sections)

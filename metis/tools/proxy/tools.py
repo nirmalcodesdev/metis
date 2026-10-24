@@ -434,9 +434,12 @@ async def repeat_request(
         request_id: ID of the original request (from ``list_requests``).
         modifications: Patch dict. Recognized keys:
 
+            - ``method`` — override the HTTP verb (e.g. ``POST``, ``PUT``, ``DELETE``).
             - ``url`` — replace the URL.
-            - ``params`` — dict of query-string keys to add/update.
+            - ``params`` — dict of query-string keys to add/update (supports list values for HPP).
             - ``headers`` — dict of headers to add/update.
+            - ``raw_headers`` — list of ``(name, value)`` tuples appended verbatim.
+            - ``preserve_framing`` — if ``True``, do not recalculate ``Content-Length`` or strip TE.
             - ``body`` — replace the body string entirely.
             - ``cookies`` — dict of cookies to add/update.
     """
@@ -459,8 +462,23 @@ async def repeat_request(
             url=modified["url"],
             headers=modified["headers"],
             body=modified["body"],
+            preserve_framing=bool(modified.get("preserve_framing", False)),
+            raw_headers=modified.get("raw_headers"),
         )
-        return await caido_api.replay_send_raw(client, raw=raw, connection=connection)
+        replay = await caido_api.replay_send_raw(client, raw=raw, connection=connection)
+        baseline_resp_raw = (
+            result.response.raw
+            if getattr(result, "response", None) is not None
+            else None
+        )
+        baseline_parsed = caido_api.parse_raw_response(baseline_resp_raw)
+        replay_parsed = caido_api.parse_raw_response(replay.get("response_raw"))
+        replay["diff_from_baseline"] = caido_api.compute_response_diff(
+            baseline_parsed,
+            replay_parsed,
+            mods,
+        )
+        return replay
 
     try:
         replay = await _call(client, _do)
@@ -481,9 +499,12 @@ def _format_replay_tool_result(replay: dict[str, Any]) -> str:
         "success": replay["status"] == "DONE",
         "status": replay["status"],
         "session_id": replay["session_id"],
+        "request_id": replay.get("request_id"),
         "elapsed_ms": replay["elapsed_ms"],
         "response": response,
     }
+    if replay.get("diff_from_baseline") is not None:
+        payload["diff_from_baseline"] = replay["diff_from_baseline"]
     if replay.get("error"):
         payload["error"] = replay["error"]
     return json.dumps(payload, ensure_ascii=False, default=str)

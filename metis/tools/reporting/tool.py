@@ -529,6 +529,8 @@ _UPDATE_TEXT_FIELDS = (
 
 def _collect_update_changes(  # noqa: PLR0912, PLR0915
     fields: dict[str, Any],
+    *,
+    workspace_root: Path | str | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """Validate the fields a revision replaces and return them with any errors."""
     errors: list[str] = []
@@ -578,7 +580,7 @@ def _collect_update_changes(  # noqa: PLR0912, PLR0915
     raw_locations = fields.get("code_locations")
     locations = _normalize_code_locations(raw_locations)
     if locations:
-        errors.extend(_validate_code_locations(locations))
+        errors.extend(_validate_code_locations(locations, workspace_root=workspace_root))
         errors.extend(_validate_fix_verification(locations, changes.get("fix_verification")))
         changes["code_locations"] = locations
     elif raw_locations:
@@ -939,6 +941,7 @@ async def _do_create(
     fix_pr_body: str | None = None,
     agent_id: str | None = None,
     agent_name: str | None = None,
+    workspace_root: Path | str | None = None,
 ) -> dict[str, Any]:
     errors: list[str] = _validate_required_text(
         {
@@ -975,7 +978,7 @@ async def _do_create(
 
     parsed_locations = _normalize_code_locations(code_locations)
     if parsed_locations:
-        errors.extend(_validate_code_locations(parsed_locations))
+        errors.extend(_validate_code_locations(parsed_locations, workspace_root=workspace_root))
     errors.extend(_validate_fix_verification(parsed_locations, fix_verification))
     cve, cwe, identifier_errors = _validate_identifiers(cve, cwe)
     errors.extend(identifier_errors)
@@ -1584,6 +1587,9 @@ async def create_vulnerability_report(
         )
 
     agent_id, agent_name = _caller_identity(ctx)
+    workspace_root = (
+        ctx.context.get("workspace_root") if isinstance(ctx.context, dict) else None
+    )
 
     result = await _do_create(
         title=title,
@@ -1612,6 +1618,7 @@ async def create_vulnerability_report(
         fix_pr_body=fix_pr_body,
         agent_id=agent_id,
         agent_name=agent_name,
+        workspace_root=workspace_root,
     )
     hygiene_warning = _report_hygiene_warnings(
         impact=impact,

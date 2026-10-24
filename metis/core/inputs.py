@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import logging
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from agents.model_settings import ModelSettings
@@ -21,6 +23,11 @@ from metis.config.models import (
     routes_through_litellm,
 )
 from metis.core.sessions import scrub_images_from_items
+from metis.recon.preflight import format_preflight_summary, index_workspace
+from metis.tools.hypotheses.tools import seed_hypothesis_from_preflight
+
+
+logger = logging.getLogger(__name__)
 
 
 if TYPE_CHECKING:
@@ -185,9 +192,52 @@ def build_root_task(scan_config: dict[str, Any]) -> str:
     parts.extend(_render_diff_scope(diff_scope))
 
     task = " ".join(parts)
+    preflight_sections = _render_preflight_index(targets)
+    if preflight_sections:
+        task = f"{task}\n\n{preflight_sections}" if task else preflight_sections
     if user_instructions:
         task = f"{task}\n\nSpecial instructions: {user_instructions}"
     return task
+
+
+def _render_preflight_index(targets: list[dict[str, Any]]) -> str:
+    """Run deterministic preflight route/sink indexing on local code targets and seed hypotheses."""
+    summaries: list[str] = []
+    for target in targets:
+        ttype = target.get("type")
+        details = target.get("details") or {}
+        candidate_path = (
+            details.get("target_path")
+            if ttype == "local_code"
+            else details.get("cloned_repo_path")
+            if ttype == "repository"
+            else None
+        )
+        if not candidate_path:
+            continue
+        root = Path(str(candidate_path))
+        if not root.is_dir():
+            continue
+        try:
+            index = index_workspace(root)
+        except Exception:  # noqa: BLE001
+            logger.debug("Preflight indexing skipped for %s", root, exc_info=True)
+            continue
+        if not index.routes and not index.sinks:
+            continue
+        for sink in index.sinks[:15]:
+            seed_hypothesis_from_preflight(
+                title=f"Potential {sink.category} at {sink.file}:{sink.line}",
+                surface=f"{sink.file}:{sink.line}",
+                cwe=sink.category,
+                falsification_test=(
+                    f"Verify whether untrusted input reaches `{sink.snippet}` at "
+                    f"{sink.file}:{sink.line} without sanitization or authorization guards"
+                ),
+                priority_score=80,
+            )
+        summaries.append(format_preflight_summary(index))
+    return "\n\n".join(summaries)
 
 
 def build_scope_context(scan_config: dict[str, Any]) -> dict[str, Any]:

@@ -2,17 +2,24 @@
 
 Tracks explicit vulnerability hypotheses from initial formulation through testing
 to a terminal disposition (``confirmed``, ``ruled_out``, or ``open_proof_gap``).
+Mirrored to ``{state_dir}/hypotheses.json`` for scan resume and coverage auditing.
 """
 
 from __future__ import annotations
 
 import json
+import logging
+import tempfile
+import threading
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from agents import function_tool
 
+
+logger = logging.getLogger(__name__)
 
 VALID_HYPOTHESIS_STATUSES: frozenset[str] = frozenset(
     {
@@ -25,25 +32,145 @@ VALID_HYPOTHESIS_STATUSES: frozenset[str] = frozenset(
 )
 
 _hypotheses_storage: dict[str, dict[str, Any]] = {}
+_hypotheses_lock = threading.RLock()
+_hypotheses_path: Path | None = None
 
 
 def clear_hypotheses() -> None:
     """Clear all stored hypotheses."""
-    _hypotheses_storage.clear()
+    with _hypotheses_lock:
+        _hypotheses_storage.clear()
+
+
+def hydrate_hypotheses_from_disk(state_dir: Path) -> None:
+    """Point the hypothesis ledger at ``state_dir/hypotheses.json`` and load existing entries."""
+    global _hypotheses_path  # noqa: PLW0603
+    _hypotheses_path = state_dir / "hypotheses.json"
+    with _hypotheses_lock:
+        _hypotheses_storage.clear()
+        if not _hypotheses_path.exists():
+            return
+        try:
+            data = json.loads(_hypotheses_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            logger.exception(
+                "hypotheses.json at %s is unreadable; starting with empty ledger",
+                _hypotheses_path,
+            )
+            return
+        if not isinstance(data, dict):
+            return
+        _hypotheses_storage.update(
+            {
+                hid: entry
+                for hid, entry in data.items()
+                if isinstance(hid, str) and isinstance(entry, dict)
+            }
+        )
+        logger.info(
+            "hypotheses hydrated from %s (%d entr(ies))",
+            _hypotheses_path,
+            len(_hypotheses_storage),
+        )
+
+
+def _persist_locked() -> None:
+    """Mirror the hypothesis ledger to disk. Callers must hold ``_hypotheses_lock``."""
+    path = _hypotheses_path
+    if path is None:
+        return
+    try:
+        payload = json.dumps(_hypotheses_storage, ensure_ascii=False, default=str)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=str(path.parent),
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp.write(payload)
+            tmp_path = Path(tmp.name)
+        tmp_path.replace(path)
+    except OSError:
+        logger.exception("hypotheses persist to %s failed", path)
 
 
 def get_hypotheses_snapshot() -> dict[str, dict[str, Any]]:
     """Return a deep-enough copy of the hypothesis ledger for persistence."""
-    return {k: dict(v) for k, v in _hypotheses_storage.items()}
+    with _hypotheses_lock:
+        return {k: dict(v) for k, v in _hypotheses_storage.items()}
 
 
 def restore_hypotheses_snapshot(snapshot: dict[str, dict[str, Any]] | None) -> None:
     """Restore the hypothesis ledger from a saved snapshot."""
-    _hypotheses_storage.clear()
-    if snapshot and isinstance(snapshot, dict):
-        for k, v in snapshot.items():
-            if isinstance(v, dict):
-                _hypotheses_storage[str(k)] = dict(v)
+    with _hypotheses_lock:
+        _hypotheses_storage.clear()
+        if snapshot and isinstance(snapshot, dict):
+            for k, v in snapshot.items():
+                if isinstance(v, dict):
+                    _hypotheses_storage[str(k)] = dict(v)
+        _persist_locked()
+
+
+def get_unresolved_hypotheses() -> list[dict[str, Any]]:
+    """Return hypotheses still in ``open``, ``testing``, or ``open_proof_gap`` state."""
+    with _hypotheses_lock:
+        items = [
+            dict(h)
+            for h in _hypotheses_storage.values()
+            if h.get("status") in {"open", "testing", "open_proof_gap"}
+        ]
+    items.sort(key=lambda h: (-int(h.get("priority_score") or 0), str(h.get("id") or "")))
+    return items
+
+
+def seed_hypothesis_from_preflight(
+    *,
+    title: str,
+    surface: str,
+    cwe: str,
+    falsification_test: str,
+    priority_score: int = 70,
+    preconditions: str | None = None,
+) -> str | None:
+    """Idempotently seed a hypothesis from preflight indexing if not already present."""
+    title_clean = (title or "").strip()
+    surface_clean = (surface or "").strip()
+    cwe_clean = (cwe or "").strip().upper() or "UNSPECIFIED"
+    falsification_clean = (falsification_test or "").strip()
+    if not title_clean or not surface_clean or not falsification_clean:
+        return None
+
+    with _hypotheses_lock:
+        for existing in _hypotheses_storage.values():
+            if (
+                existing.get("surface") == surface_clean
+                and existing.get("cwe") == cwe_clean
+                and existing.get("title") == title_clean
+            ):
+                return str(existing.get("id"))
+
+        hyp_id = f"hyp-{uuid.uuid4().hex[:6]}"
+        now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+        record: dict[str, Any] = {
+            "id": hyp_id,
+            "title": title_clean,
+            "surface": surface_clean,
+            "cwe": cwe_clean,
+            "priority_score": max(1, min(100, int(priority_score))),
+            "preconditions": (preconditions or "").strip() or None,
+            "falsification_test": falsification_clean,
+            "status": "open",
+            "evidence": None,
+            "http_exchange_ids": [],
+            "created_at": now,
+            "updated_at": now,
+        }
+        _hypotheses_storage[hyp_id] = record
+        _persist_locked()
+        return hyp_id
 
 
 @function_tool
@@ -97,7 +224,9 @@ def create_hypothesis(
         "created_at": now,
         "updated_at": now,
     }
-    _hypotheses_storage[hyp_id] = record
+    with _hypotheses_lock:
+        _hypotheses_storage[hyp_id] = record
+        _persist_locked()
     return json.dumps({"success": True, "hypothesis_id": hyp_id, "hypothesis": record})
 
 
@@ -121,9 +250,6 @@ def update_hypothesis(
         priority_score: Optional updated priority score between 1 and 100.
     """
     hid = (hypothesis_id or "").strip()
-    if hid not in _hypotheses_storage:
-        return json.dumps({"success": False, "error": f"Hypothesis '{hid}' not found"})
-
     norm_status = (status or "").strip().lower()
     if norm_status not in VALID_HYPOTHESIS_STATUSES:
         valid = sorted(VALID_HYPOTHESIS_STATUSES)
@@ -139,17 +265,25 @@ def update_hypothesis(
             }
         )
 
-    record = _hypotheses_storage[hid]
-    record["status"] = norm_status
-    if evidence is not None and evidence.strip():
-        record["evidence"] = evidence.strip()
-    if http_exchange_ids is not None:
-        record["http_exchange_ids"] = [str(x).strip() for x in http_exchange_ids if str(x).strip()]
-    if priority_score is not None:
-        record["priority_score"] = max(1, min(100, int(priority_score)))
-    record["updated_at"] = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+    with _hypotheses_lock:
+        if hid not in _hypotheses_storage:
+            return json.dumps({"success": False, "error": f"Hypothesis '{hid}' not found"})
 
-    return json.dumps({"success": True, "hypothesis_id": hid, "hypothesis": record})
+        record = _hypotheses_storage[hid]
+        record["status"] = norm_status
+        if evidence is not None and evidence.strip():
+            record["evidence"] = evidence.strip()
+        if http_exchange_ids is not None:
+            record["http_exchange_ids"] = [
+                str(x).strip() for x in http_exchange_ids if str(x).strip()
+            ]
+        if priority_score is not None:
+            record["priority_score"] = max(1, min(100, int(priority_score)))
+        record["updated_at"] = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+        _persist_locked()
+        snapshot = dict(record)
+
+    return json.dumps({"success": True, "hypothesis_id": hid, "hypothesis": snapshot})
 
 
 @function_tool
@@ -164,7 +298,8 @@ def list_hypotheses(
             ``ruled_out``, or ``open_proof_gap``).
         surface_filter: Optional case-insensitive substring to filter by target surface.
     """
-    items = list(_hypotheses_storage.values())
+    with _hypotheses_lock:
+        items = [dict(h) for h in _hypotheses_storage.values()]
     if status and status.strip():
         target_status = status.strip().lower()
         items = [h for h in items if h.get("status") == target_status]

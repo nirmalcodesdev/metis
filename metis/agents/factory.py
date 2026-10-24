@@ -28,8 +28,14 @@ from metis.tools.agents_graph.tools import (
     view_agent_graph,
     wait_for_agents,
 )
+from metis.tools.callbacks.tools import check_callback_hits, configure_callback_endpoint
 from metis.tools.coverage.tools import list_coverage, record_coverage, update_coverage
 from metis.tools.finish.tool import finish_scan
+from metis.tools.hypotheses.tools import (
+    create_hypothesis,
+    list_hypotheses,
+    update_hypothesis,
+)
 from metis.tools.load_skill.tool import load_skill
 from metis.tools.mcp import (
     call_mcp,
@@ -47,6 +53,13 @@ from metis.tools.notes.tools import (
 )
 from metis.tools.nullish import is_nullish
 from metis.tools.output_store import bound_and_store, bound_text
+from metis.tools.primitives.tools import list_primitives, record_primitive
+from metis.tools.principals.tools import (
+    evaluate_differential_access,
+    list_principals,
+    register_principal,
+    replay_across_principals,
+)
 from metis.tools.proxy.tools import (
     list_requests,
     list_sitemap,
@@ -55,6 +68,7 @@ from metis.tools.proxy.tools import (
     view_request,
     view_sitemap_entry,
 )
+from metis.tools.race.tools import send_race_burst
 from metis.tools.reporting.tool import (
     create_dependency_report,
     create_vulnerability_report,
@@ -76,6 +90,11 @@ from metis.tools.todo.tools import (
     mark_todo_done,
     mark_todo_pending,
     update_todo,
+)
+from metis.tools.validators.tools import (
+    verify_boolean_differential,
+    verify_canary_or_math,
+    verify_timing_differential,
 )
 from metis.tools.wait_for_user.tool import wait_for_user
 from metis.tools.web_search.tool import web_get_contents, web_search
@@ -636,6 +655,21 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     record_coverage,
     update_coverage,
     list_coverage,
+    create_hypothesis,
+    update_hypothesis,
+    list_hypotheses,
+    register_principal,
+    list_principals,
+    evaluate_differential_access,
+    replay_across_principals,
+    record_primitive,
+    list_primitives,
+    verify_boolean_differential,
+    verify_timing_differential,
+    verify_canary_or_math,
+    send_race_burst,
+    configure_callback_endpoint,
+    check_callback_hits,
     get_threat_model,
     save_threat_model,
     amend_threat_model,
@@ -723,6 +757,8 @@ _COORDINATOR_EXCLUDED_TOOLS: frozenset[str] = frozenset(
         "update_vulnerability_report",
         "delete_vulnerability_report",
         "repeat_request",
+        "replay_across_principals",
+        "send_race_burst",
     }
 )
 

@@ -356,6 +356,13 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         ctx = context.context if isinstance(context.context, dict) else {}
         agent_id = str(ctx.get("agent_id") or "default")
         raw_args = str(getattr(context, "tool_arguments", "") or "").strip()
+        if not raw_args:
+            turn_input = getattr(context, "turn_input", None)
+            if isinstance(turn_input, list):
+                for item in reversed(turn_input):
+                    if isinstance(item, dict) and item.get("name") == tool_name:
+                        raw_args = str(item.get("arguments") or "").strip()
+                        break
         res_preview = str(result or "").strip()[:200]
         fingerprint = f"{raw_args}::{res_preview}"
 

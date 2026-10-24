@@ -399,13 +399,20 @@ async def spawn_child_agent(
     parent_history: list[Any],
     event_sink: StreamEventSink | None = None,
     hooks: RunHooks[dict[str, Any]] | None = None,
+    role: str | None = None,
 ) -> dict[str, Any]:
     parent_id = parent_ctx.get("agent_id")
     if not isinstance(parent_id, str):
         raise TypeError("Parent agent_id missing from context")
 
     child_id = uuid.uuid4().hex[:8]
-    child_agent = factory(name=name, skills=skills)
+    if role is not None:
+        try:
+            child_agent = factory(name=name, skills=skills, role=role)
+        except TypeError:
+            child_agent = factory(name=name, skills=skills)
+    else:
+        child_agent = factory(name=name, skills=skills)
     await coordinator.register(
         child_id,
         name,

@@ -81,13 +81,21 @@ echo "Caido is up — host bootstraps the guest token + project via the Python S
 
 echo "Configuring system-wide proxy settings..."
 
+# Alias target.local to 127.0.0.1 so local targets started inside the sandbox
+# can be proxied through Caido when desired, while exempting Caido's own port
+# from NO_PROXY recursion.
+if ! grep -q "target.local" /etc/hosts 2>/dev/null; then
+  echo "127.0.0.1 target.local" | sudo tee -a /etc/hosts >/dev/null 2>&1 || true
+fi
+
 cat << EOF | sudo tee /etc/profile.d/proxy.sh
 export http_proxy=http://127.0.0.1:${CAIDO_PORT}
 export https_proxy=http://127.0.0.1:${CAIDO_PORT}
 export HTTP_PROXY=http://127.0.0.1:${CAIDO_PORT}
 export HTTPS_PROXY=http://127.0.0.1:${CAIDO_PORT}
 export ALL_PROXY=http://127.0.0.1:${CAIDO_PORT}
-export NO_PROXY=localhost,127.0.0.1
+export NO_PROXY=127.0.0.1:${CAIDO_PORT},localhost:${CAIDO_PORT}
+export no_proxy=127.0.0.1:${CAIDO_PORT},localhost:${CAIDO_PORT}
 export REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
 export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 EOF
@@ -98,7 +106,8 @@ https_proxy=http://127.0.0.1:${CAIDO_PORT}
 HTTP_PROXY=http://127.0.0.1:${CAIDO_PORT}
 HTTPS_PROXY=http://127.0.0.1:${CAIDO_PORT}
 ALL_PROXY=http://127.0.0.1:${CAIDO_PORT}
-NO_PROXY=localhost,127.0.0.1
+NO_PROXY=127.0.0.1:${CAIDO_PORT},localhost:${CAIDO_PORT}
+no_proxy=127.0.0.1:${CAIDO_PORT},localhost:${CAIDO_PORT}
 EOF
 
 cat << EOF | sudo tee /etc/wgetrc

@@ -56,6 +56,7 @@ Improper file path handling and dynamic inclusion enable sensitive file disclosu
 - Normalization tests: `..../`, `..\\`, `././`, trailing dot/double dot segments; repeated decoding
 - Absolute path acceptance: `/etc/passwd`, `C:\Windows\System32\drivers\etc\hosts`
 - Server mismatch: `/static/..;/../etc/passwd` ("..;"), encoded slashes (`%2F`), double-decoding via upstream
+- **Client Normalization Caution**: Standard HTTP clients (`curl`, browsers, `requests`) collapse `../` segments in URL paths before sending the request. Always pass `--path-as-is` when testing URL-path traversal with `curl` (e.g. `curl --path-as-is "https://target/static/../../etc/passwd"`), or use Caido `repeat_request` / `verify_canary_or_math(expected_file_signature="etc_passwd", ...)` which transmits raw request paths without client-side dot-segment normalization.
 
 ## Detection Channels
 

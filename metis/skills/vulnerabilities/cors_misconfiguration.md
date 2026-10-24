@@ -1,0 +1,42 @@
+---
+name: cors_misconfiguration
+description: Cross-Origin Resource Sharing (CORS) trust-boundary evaluation, credentialed origin reflection, and cross-origin data exposure verification
+---
+
+# CORS Misconfiguration
+
+Cross-Origin Resource Sharing (CORS) vulnerabilities occur when an application dynamically reflects or overly broadens `Access-Control-Allow-Origin` (ACAO) on authenticated or sensitive endpoints — particularly alongside `Access-Control-Allow-Credentials: true` — allowing an untrusted origin to read confidential responses across origin boundaries.
+
+## Attack Surface & High-Value Targets
+
+Focus on endpoints that return sensitive user or tenant data using ambient credentials (cookies, client certificates, or cached session state):
+- User profile, API key, or session token endpoints (`/api/me`, `/api/v1/token`, `/graphql`)
+- Account settings, billing, and export routes
+- Internal SSO/OAuth metadata or token exchange endpoints
+
+> **Critical Calibration**: `Access-Control-Allow-Origin: *` **without** `Access-Control-Allow-Credentials: true` on public, unauthenticated resources is standard behavior and not a vulnerability unless the endpoint resides on an internal network reachable via browser pivot. Moreover, browsers reject `ACAO: *` combined with `ACAC: true`. A high-impact finding requires **concrete origin reflection or trust-list bypass** on a sensitive resource.
+
+## Systematic Verification Matrix
+
+Use `repeat_request` on captured authenticated requests in Caido, injecting `Origin` headers to test how the server's origin validator parses trust boundaries:
+
+1. **Arbitrary Origin Reflection**:
+   - `Origin: https://attacker.example`
+   - Check if `diff_from_baseline` shows `Access-Control-Allow-Origin: https://attacker.example` and `Access-Control-Allow-Credentials: true`.
+2. **Prefix / Suffix Regex Bypass**:
+   - `Origin: https://<target-domain>.attacker.example` (missing anchored `$` in regex)
+   - `Origin: https://evil<target-domain>` (missing anchored `^` or dot boundary)
+   - `Origin: https://sub.<target-domain>` (unescaped `.` matching any character, e.g. `https://subXtarget.com`)
+3. **Null Origin Trust**:
+   - `Origin: null`
+   - Sandboxed `iframe` elements (`<iframe sandbox="allow-scripts" srcdoc="...">`) emit `Origin: null`, making `ACAO: null` + `ACAC: true` exploitable from any third-party page.
+4. **Subdomain Trust + Chain Primitives**:
+   - If the server only trusts `*.target.com`, check `list_primitives` for any `xss`, `open_redirect`, or `subdomain_takeover` primitive on a sibling subdomain, and record the CORS reflection via `record_primitive(primitive_type="cors_reflection", ...)`.
+5. **Pre-flight & Cache Poisoning Interaction**:
+   - Inspect whether `Vary: Origin` is present. If `ACAO` reflects the `Origin` header without `Vary: Origin` on a cacheable response, test whether a cached response can cause cross-origin denial of service or cache poisoning.
+
+## Evidence & Reporting Bar
+
+- Capture both the baseline request and the `Origin`-modified replay in Caido (`http_exchange_ids`).
+- Verify that the response body actually contains sensitive, user-specific data when requested with ambient credentials (or explain why the authentication mechanism is browser-ambient such as `SameSite=None` cookies).
+- State the exact `Access-Control-Allow-Origin` and `Access-Control-Allow-Credentials` headers returned and verify whether `SameSite` cookie restrictions affect cross-origin delivery.

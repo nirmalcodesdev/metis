@@ -95,10 +95,12 @@ def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:
     """
     from metis.report.coverage import agents_from_graph, skill_coverage_gaps
     from metis.tools.coverage.tools import get_coverage_entries, outcome_counts
+    from metis.tools.hypotheses.tools import get_unresolved_hypotheses
 
+    unresolved_hyps = get_unresolved_hypotheses()
     entries = get_coverage_entries()
     if not entries:
-        return {
+        base_summary: dict[str, Any] = {
             "coverage_recorded": 0,
             "coverage_warning": (
                 "No coverage was recorded for this scan. The report cannot show which "
@@ -106,12 +108,41 @@ def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:
                 "record_coverage during testing so future scans can report negative space."
             ),
         }
+        if unresolved_hyps:
+            base_summary["unresolved_hypotheses"] = [
+                {
+                    "id": h.get("id", ""),
+                    "surface": h.get("surface", ""),
+                    "vuln_class": h.get("vuln_class", ""),
+                    "status": h.get("status", ""),
+                }
+                for h in unresolved_hyps
+            ]
+            base_summary["hypothesis_warning"] = (
+                f"{len(unresolved_hyps)} hypothesis(es) remain unresolved (proposed/testing). "
+                "Confirm, refute, or mark them inconclusive before closing out."
+            )
+        return base_summary
 
     counts = outcome_counts()
     summary: dict[str, Any] = {
         "coverage_recorded": len(entries),
         "coverage_outcomes": counts,
     }
+    if unresolved_hyps:
+        summary["unresolved_hypotheses"] = [
+            {
+                "id": h.get("id", ""),
+                "surface": h.get("surface", ""),
+                "vuln_class": h.get("vuln_class", ""),
+                "status": h.get("status", ""),
+            }
+            for h in unresolved_hyps
+        ]
+        summary["hypothesis_warning"] = (
+            f"{len(unresolved_hyps)} hypothesis(es) remain unresolved (proposed/testing). "
+            "Confirm, refute, or mark them inconclusive before closing out."
+        )
     unresolved = [e for e in entries if e.get("outcome") == "needs_follow_up"]
     if unresolved:
         summary["coverage_warning"] = (

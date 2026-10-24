@@ -1,0 +1,444 @@
+"""Deterministic, non-AI vulnerability verification oracles (XBOW-style validators).
+
+Provides mathematical, statistical, and structural verification tools so agents
+can prove boolean-blind differentials, time-based side channels, SSTI/RCE math or
+canary evaluation, and LFI/XXE/SSRF ground-truth file signatures without relying
+on subjective LLM judgment.
+"""
+
+from __future__ import annotations
+
+import difflib
+import json
+import math
+import re
+import secrets
+from typing import Any
+
+from agents import function_tool
+
+
+_DYNAMIC_TOKEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    # UUIDv4 / standard UUIDs
+    (
+        re.compile(
+            r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
+        ),
+        "<UUID>",
+    ),
+    # ISO-8601 timestamps
+    (
+        re.compile(
+            r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b"
+        ),
+        "<TIMESTAMP>",
+    ),
+    # 10-digit or 13-digit Unix epoch timestamps
+    (re.compile(r"\b1[6-9]\d{8}(?:\d{3})?\b"), "<EPOCH>"),
+    # Long hex nonces / CSRF tokens / session hashes (>= 24 hex chars)
+    (re.compile(r"\b[0-9a-fA-F]{24,128}\b"), "<HEX_TOKEN>"),
+)
+
+_GROUND_TRUTH_SIGNATURES: dict[str, tuple[re.Pattern[str], ...]] = {
+    "etc_passwd": (
+        re.compile(r"root:[x*!]:0:0:[^:\r\n]*:/[^:\r\n]*:/[^\r\n]+"),
+        re.compile(r"(?:nobody|daemon|bin|sys):[x*!]:\d+:\d+:"),
+    ),
+    "win_ini": (
+        re.compile(r"\[(?:fonts|extensions|mci extensions)\]", re.IGNORECASE),
+        re.compile(r"for 16-bit app support", re.IGNORECASE),
+    ),
+    "proc_self_environ": (
+        re.compile(r"(?:PATH|HOME|HOSTNAME|USER|PWD)=[^\x00\r\n]+"),
+    ),
+    "cloud_metadata": (
+        re.compile(
+            r"(?:ami-id|instance-id|iam/security-credentials|computeMetadata|Metadata-Flavor|"
+            r"AccessKeyId|SecretAccessKey|Token)"
+        ),
+    ),
+    "private_key": (
+        re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"),
+    ),
+}
+
+
+def normalize_dynamic_response(body: str) -> str:
+    """Strip volatile nonces, UUIDs, and timestamps from an HTTP response body."""
+    normalized = body or ""
+    for pattern, placeholder in _DYNAMIC_TOKEN_PATTERNS:
+        normalized = pattern.sub(placeholder, normalized)
+    return normalized.strip()
+
+
+def _text_similarity(a: str, b: str) -> float:
+    if a == b:
+        return 1.0
+    if not a or not b:
+        return 0.0
+    return round(difflib.SequenceMatcher(None, a, b).ratio(), 4)
+
+
+def evaluate_boolean_differential(
+    *,
+    baseline_status: int,
+    baseline_body: str,
+    true_status: int,
+    true_body: str,
+    false_status: int,
+    false_body: str,
+    injected_true_token: str | None = None,
+    injected_false_token: str | None = None,
+) -> dict[str, Any]:
+    """Deterministically evaluate a 3-way boolean truth-table probe (Baseline vs True vs False)."""
+    norm_base = normalize_dynamic_response(baseline_body)
+    norm_true = normalize_dynamic_response(true_body)
+    norm_false = normalize_dynamic_response(false_body)
+
+    # Remove reflected payload substrings so mere input reflection doesn't skew similarity
+    if injected_true_token and injected_true_token.strip():
+        norm_true = norm_true.replace(injected_true_token.strip(), "")
+    if injected_false_token and injected_false_token.strip():
+        norm_false = norm_false.replace(injected_false_token.strip(), "")
+
+    sim_base_true = _text_similarity(norm_base, norm_true)
+    sim_base_false = _text_similarity(norm_base, norm_false)
+    sim_true_false = _text_similarity(norm_true, norm_false)
+
+    status_matches_true = baseline_status == true_status
+    status_differs_false = true_status != false_status
+
+    # True condition must align with baseline, while False condition must diverge
+    body_diverges = (
+        sim_base_true >= 0.85
+        and sim_true_false <= 0.78
+        and (sim_base_true - sim_base_false) >= 0.15
+    )
+    status_diverges = status_matches_true and status_differs_false and sim_base_true >= 0.70
+
+    is_verified = bool(status_matches_true and (body_diverges or status_diverges))
+
+    if is_verified:
+        verdict = "verified_boolean_differential"
+        reason = (
+            f"3-way boolean oracle confirmed: Baseline ({baseline_status}) and "
+            f"True ({true_status}) align (similarity={sim_base_true:.2f}), while "
+            f"False ({false_status}) diverges (true_vs_false={sim_true_false:.2f}, "
+            f"base_vs_false={sim_base_false:.2f})."
+        )
+    elif sim_true_false > 0.92 and true_status == false_status:
+        verdict = "rejected_no_differential"
+        reason = (
+            f"True and False probes returned nearly identical responses "
+            f"(status={true_status}, similarity={sim_true_false:.2f})."
+        )
+    else:
+        verdict = "inconclusive_noisy_channel"
+        reason = (
+            f"True condition did not cleanly match baseline or separate from False "
+            f"(sim_base_true={sim_base_true:.2f}, sim_base_false={sim_base_false:.2f}, "
+            f"sim_true_false={sim_true_false:.2f})."
+        )
+
+    return {
+        "verdict": verdict,
+        "is_verified": is_verified,
+        "reason": reason,
+        "metrics": {
+            "baseline_status": baseline_status,
+            "true_status": true_status,
+            "false_status": false_status,
+            "similarity_baseline_vs_true": sim_base_true,
+            "similarity_baseline_vs_false": sim_base_false,
+            "similarity_true_vs_false": sim_true_false,
+            "normalized_lengths": {
+                "baseline": len(norm_base),
+                "true": len(norm_true),
+                "false": len(norm_false),
+            },
+        },
+    }
+
+
+def evaluate_timing_differential(
+    *,
+    control_samples_ms: list[float],
+    injected_samples_ms: list[float],
+    expected_delay_ms: float,
+) -> dict[str, Any]:
+    """Statistically evaluate interleaved latency samples for time-based blind injection."""
+    controls = [float(x) for x in control_samples_ms if float(x) >= 0]
+    injected = [float(x) for x in injected_samples_ms if float(x) >= 0]
+    delay = max(100.0, float(expected_delay_ms))
+
+    if len(controls) < 3 or len(injected) < 3:
+        return {
+            "verdict": "insufficient_samples",
+            "is_verified": False,
+            "reason": (
+                f"At least 3 control and 3 injected latency samples are required for "
+                f"statistical validation (got {len(controls)} control, {len(injected)} injected)."
+            ),
+        }
+
+    mean_c = sum(controls) / len(controls)
+    mean_i = sum(injected) / len(injected)
+    var_c = sum((x - mean_c) ** 2 for x in controls) / max(1, len(controls) - 1)
+    var_i = sum((x - mean_i) ** 2 for x in injected) / max(1, len(injected) - 1)
+    std_c = math.sqrt(var_c)
+    std_i = math.sqrt(var_i)
+
+    min_i = min(injected)
+    max_c = max(controls)
+    delta_mean = mean_i - mean_c
+    z_score = delta_mean / max(std_c, 15.0)
+
+    # Strict non-overlapping distribution check + expected delay proportionality
+    non_overlapping = min_i >= (max_c + 0.60 * delay)
+    proportional_mean = delta_mean >= (0.75 * delay)
+    low_control_jitter = std_c <= (0.35 * delay)
+    is_verified = bool(
+        non_overlapping and proportional_mean and low_control_jitter and z_score >= 3.0
+    )
+
+    if is_verified:
+        verdict = "verified_timing_differential"
+        reason = (
+            f"Time-based side channel confirmed across {len(controls)} control and {len(injected)} "
+            f"injected trials: control={mean_c:.1f}ms (±{std_c:.1f}ms, max={max_c:.1f}ms) vs "
+            f"injected={mean_i:.1f}ms (±{std_i:.1f}ms, min={min_i:.1f}ms), "
+            f"delta={delta_mean:.1f}ms (z={z_score:.1f})."
+        )
+    else:
+        verdict = "rejected_timing_noise"
+        reason = (
+            f"Latency distribution failed strict separation for expected delay {delay:.0f}ms: "
+            f"control max={max_c:.1f}ms (mean={mean_c:.1f}±{std_c:.1f}ms) vs "
+            f"injected min={min_i:.1f}ms (mean={mean_i:.1f}±{std_i:.1f}ms)."
+        )
+
+    return {
+        "verdict": verdict,
+        "is_verified": is_verified,
+        "reason": reason,
+        "metrics": {
+            "control_mean_ms": round(mean_c, 2),
+            "control_std_ms": round(std_c, 2),
+            "control_max_ms": round(max_c, 2),
+            "injected_mean_ms": round(mean_i, 2),
+            "injected_std_ms": round(std_i, 2),
+            "injected_min_ms": round(min_i, 2),
+            "delta_mean_ms": round(delta_mean, 2),
+            "z_score": round(z_score, 2),
+            "expected_delay_ms": round(delay, 2),
+        },
+    }
+
+
+def evaluate_canary_or_math(  # noqa: PLR0911
+    *,
+    probe_body: str,
+    baseline_body: str = "",
+    operand_a: int | None = None,
+    operand_b: int | None = None,
+    expected_canary: str | None = None,
+    signature_type: str | None = None,
+) -> dict[str, Any]:
+    """Deterministically verify SSTI math evaluation, RCE canary output, or file signatures."""
+    probe = probe_body or ""
+    base = baseline_body or ""
+
+    if operand_a is not None and operand_b is not None:
+        product_str = str(int(operand_a) * int(operand_b))
+        raw_expr = f"{int(operand_a)}*{int(operand_b)}"
+        in_probe = product_str in probe
+        in_base = product_str in base
+        if in_probe and not in_base:
+            return {
+                "verdict": "verified_math_evaluation",
+                "is_verified": True,
+                "reason": (
+                    f"Server evaluated expression {operand_a} * {operand_b} -> {product_str} "
+                    "(present in probe response and absent from baseline)."
+                ),
+                "matched_artifact": product_str,
+            }
+        echo_note = (
+            f" (raw expression '{raw_expr}' was echoed un-evaluated)."
+            if raw_expr in probe
+            else "."
+        )
+        return {
+            "verdict": "rejected_math_not_evaluated",
+            "is_verified": False,
+            "reason": (
+                f"Expected evaluated product '{product_str}' was "
+                f"{'already in baseline' if in_base else 'not found in probe response'}"
+                + echo_note
+            ),
+            "matched_artifact": None,
+        }
+
+    if expected_canary and expected_canary.strip():
+        canary = expected_canary.strip()
+        if canary in probe and canary not in base:
+            return {
+                "verdict": "verified_canary_execution",
+                "is_verified": True,
+                "reason": (
+                    f"Expected canary '{canary}' appeared in probe response "
+                    "and was absent from baseline."
+                ),
+                "matched_artifact": canary,
+            }
+        state_note = "already present in baseline" if canary in base else "not found in probe"
+        return {
+            "verdict": "rejected_canary_missing",
+            "is_verified": False,
+            "reason": f"Canary '{canary}' was {state_note}.",
+            "matched_artifact": None,
+        }
+
+    if signature_type and signature_type.strip():
+        sig_key = signature_type.strip().lower()
+        patterns = _GROUND_TRUTH_SIGNATURES.get(sig_key)
+        if not patterns:
+            valid_sigs = sorted(_GROUND_TRUTH_SIGNATURES)
+            return {
+                "verdict": "invalid_signature_type",
+                "is_verified": False,
+                "reason": f"Unknown signature_type '{signature_type}'. Valid types: {valid_sigs}",
+                "matched_artifact": None,
+            }
+        for pat in patterns:
+            match = pat.search(probe)
+            if match and not pat.search(base):
+                return {
+                    "verdict": "verified_ground_truth_signature",
+                    "is_verified": True,
+                    "reason": f"Matched ground-truth '{sig_key}' signature: {match.group(0)!r}",
+                    "matched_artifact": match.group(0),
+                }
+        return {
+            "verdict": "rejected_signature_missing",
+            "is_verified": False,
+            "reason": f"Probe response did not match ground-truth signature '{sig_key}'.",
+            "matched_artifact": None,
+        }
+
+    # If called with no specific target, generate a fresh high-entropy probe pair for the agent
+    rand_a = secrets.randbelow(80_000) + 19_000
+    rand_b = secrets.randbelow(80_000) + 19_000
+    fresh_canary = f"metis_{secrets.token_hex(6)}"
+    return {
+        "verdict": "generated_verification_challenge",
+        "is_verified": False,
+        "reason": "Generated fresh high-entropy math operands and canary token.",
+        "challenge": {
+            "operand_a": rand_a,
+            "operand_b": rand_b,
+            "expected_product": rand_a * rand_b,
+            "canary": fresh_canary,
+        },
+    }
+
+
+@function_tool(strict_mode=False)
+def verify_boolean_differential(
+    baseline_status: int,
+    baseline_body: str,
+    true_status: int,
+    true_body: str,
+    false_status: int,
+    false_body: str,
+    injected_true_token: str | None = None,
+    injected_false_token: str | None = None,
+) -> str:
+    """Deterministically verify a 3-way boolean-blind differential (SQLi, NoSQLi, LDAP, XPath).
+
+    Strips dynamic tokens (UUIDs, timestamps, hex nonces) and verifies that the
+    True-condition response matches the Baseline response while the False-condition
+    response diverges significantly.
+
+    Args:
+        baseline_status: HTTP status code of the unmodified baseline request.
+        baseline_body: Response body of the unmodified baseline request.
+        true_status: HTTP status code of the True-condition payload (e.g. ``AND 1=1``).
+        true_body: Response body of the True-condition payload.
+        false_status: HTTP status code of the False-condition payload (e.g. ``AND 1=2``).
+        false_body: Response body of the False-condition payload.
+        injected_true_token: Optional raw True payload string to strip before comparison.
+        injected_false_token: Optional raw False payload string to strip before comparison.
+    """
+    result = evaluate_boolean_differential(
+        baseline_status=int(baseline_status),
+        baseline_body=baseline_body or "",
+        true_status=int(true_status),
+        true_body=true_body or "",
+        false_status=int(false_status),
+        false_body=false_body or "",
+        injected_true_token=injected_true_token,
+        injected_false_token=injected_false_token,
+    )
+    return json.dumps({"success": True, **result})
+
+
+@function_tool(strict_mode=False)
+def verify_timing_differential(
+    control_samples_ms: list[float],
+    injected_samples_ms: list[float],
+    expected_delay_ms: float = 3000.0,
+) -> str:
+    """Deterministically verify a time-based blind injection using interleaved latency samples.
+
+    Checks that at least 3 control (``sleep(0)``) and 3 injected (``sleep(T)``)
+    samples exhibit non-overlapping latency distributions, low control jitter,
+    and a mean delta proportional to ``expected_delay_ms`` with >= 3-sigma separation.
+
+    Args:
+        control_samples_ms: Response times in ms for control/baseline requests (at least 3).
+        injected_samples_ms: Response times in ms for delay-injected requests (at least 3).
+        expected_delay_ms: Target delay injected by the payload in ms (e.g. ``3000``).
+    """
+    result = evaluate_timing_differential(
+        control_samples_ms=control_samples_ms or [],
+        injected_samples_ms=injected_samples_ms or [],
+        expected_delay_ms=float(expected_delay_ms),
+    )
+    return json.dumps({"success": True, **result})
+
+
+@function_tool(strict_mode=False)
+def verify_canary_or_math(
+    probe_body: str,
+    baseline_body: str = "",
+    operand_a: int | None = None,
+    operand_b: int | None = None,
+    expected_canary: str | None = None,
+    signature_type: str | None = None,
+) -> str:
+    """Deterministically verify SSTI math evaluation, RCE canary output, or file signatures.
+
+    Pass ``operand_a`` and ``operand_b`` to verify SSTI/RCE arithmetic evaluation,
+    ``expected_canary`` to verify command/reflection output, or ``signature_type``
+    (``etc_passwd``, ``win_ini``, ``proc_self_environ``, ``cloud_metadata``, ``private_key``)
+    to verify file/metadata disclosure. Omit all three to generate a fresh challenge.
+
+    Args:
+        probe_body: Response body from the exploit probe (or ``""`` to generate a challenge).
+        baseline_body: Response body from the benign baseline request.
+        operand_a: First integer operand for SSTI/RCE multiplication proof (e.g. ``94817``).
+        operand_b: Second integer operand for SSTI/RCE multiplication proof (e.g. ``83719``).
+        expected_canary: High-entropy canary string expected in ``probe_body``.
+        signature_type: Ground-truth signature to match (``etc_passwd``, ``win_ini``,
+            ``proc_self_environ``, ``cloud_metadata``, or ``private_key``).
+    """
+    result = evaluate_canary_or_math(
+        probe_body=probe_body,
+        baseline_body=baseline_body,
+        operand_a=operand_a,
+        operand_b=operand_b,
+        expected_canary=expected_canary,
+        signature_type=signature_type,
+    )
+    return json.dumps({"success": True, **result})

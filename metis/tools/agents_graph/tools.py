@@ -498,6 +498,7 @@ async def create_agent(
     task: str,
     inherit_context: bool = True,
     skills: list[str] | None = None,
+    role: str | None = None,
 ) -> str:
     """Spawn a specialist child agent to run in parallel.
 
@@ -543,6 +544,9 @@ async def create_agent(
             when starting a clean-slate task.
         skills: List of skill names (e.g. ``["xss", "sql_injection"]``).
             Max 5; prefer 1-3.
+        role: Optional role enforcement profile for the child agent
+            (``discovery``, ``validation``, ``reporting``, ``coordinator``,
+            ``general``, or ``auto``).
     """
     inner = _ctx(ctx)
     coordinator = coordinator_from_context(inner)
@@ -575,14 +579,17 @@ async def create_agent(
         )
 
     parent_history = list(ctx.turn_input) if inherit_context and ctx.turn_input else []
+    spawn_kwargs: dict[str, Any] = {
+        "parent_ctx": inner,
+        "name": name,
+        "task": task,
+        "skills": skill_list,
+        "parent_history": parent_history,
+    }
+    if role is not None:
+        spawn_kwargs["role"] = role
     try:
-        result = await spawner(
-            parent_ctx=inner,
-            name=name,
-            task=task,
-            skills=skill_list,
-            parent_history=parent_history,
-        )
+        result = await spawner(**spawn_kwargs)
     except Exception as e:
         logger.exception("create_agent: scan runner failed to spawn child '%s'", name)
         return json.dumps(

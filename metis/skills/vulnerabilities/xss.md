@@ -204,6 +204,8 @@ Keep a compact set tuned per context:
 ## Minimum Proof
 
 - The payload actually executing in the victim-reachable context — show the rendered result (the alert, the DOM change, the collected value), not just the reflection in the response source
+- **Headless Browser Verification (`agent-browser`)**: Headless Chromium auto-dismisses `alert()`/`confirm()`/`prompt()` dialogs, so `alert(1)` leaves no visible DOM change in `agent-browser` snapshots. When verifying XSS in `agent-browser`, use a DOM-observable side effect such as `document.title='METIS_XSS_CONFIRMED'` or `window.__metis_xss=1`, or install a pre-navigation hook (`window.alert = (m) => { document.body.setAttribute('data-xss-alert', String(m)); };`) and inspect the rendered attribute or console output.
+- **Client-Side Path Traversal (CSPT) → DOM/Stored XSS**: Check whether client-side JavaScript reads a URL parameter/path segment and interpolates it into an API `fetch()`/`axios()` path (`fetch('/api/items/' + id)`). If `id` accepts `../`, record a `cspt_sink` via `record_primitive` and test whether chaining it with an open redirect or user-controlled JSON endpoint feeds attacker-controlled data into a DOM sink.
 - For stored XSS: the payload rendering on the page another user visits, as that user would see it
 - For DOM XSS: the sink firing with attacker-controlled input — show the final DOM or state, not only the source/sink pair in code
 - For impact beyond execution (session theft, keylogging): the collection endpoint receiving the data
