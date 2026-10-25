@@ -6,6 +6,7 @@ import asyncio
 import difflib
 import json
 import os
+import secrets
 import time
 import urllib.request
 from typing import TYPE_CHECKING, Any, Literal
@@ -319,6 +320,68 @@ def full_url_from_components(
     return f"{scheme}://{host_header}{components['url_path']}"
 
 
+def _transmute_request_zone(
+    method: str,
+    final_url: str,
+    headers: dict[str, str],
+    body: str,
+    transmute_type: str,
+    charset: str | None = None,
+    extra_params: dict[str, Any] | None = None,
+) -> tuple[str, str, dict[str, str], str]:
+    """Convert request parameters between ARGS (query string), JSON, and Multipart Form Data."""
+    parsed = urlparse(final_url)
+    all_params: dict[str, Any] = {
+        k: v if len(v) > 1 else (v[0] if v else "")
+        for k, v in parse_qs(parsed.query, keep_blank_values=True).items()
+    }
+    if extra_params:
+        all_params.update(extra_params)
+    clean_url = urlunparse(parsed._replace(query=""))
+
+    new_method = "POST" if method == "GET" else method
+    new_headers = dict(headers)
+    new_body = body
+
+    if transmute_type == "json":
+        json_payload = dict(all_params)
+        if new_body:
+            try:
+                existing = json.loads(new_body)
+                if isinstance(existing, dict):
+                    existing.update(json_payload)
+                    json_payload = existing
+            except (json.JSONDecodeError, TypeError, ValueError):
+                pass
+        new_body = json.dumps(json_payload)
+        ct = f"application/json; charset={charset}" if charset else "application/json"
+        new_headers["Content-Type"] = ct
+
+    elif transmute_type == "multipart":
+        boundary = f"----MetisFormBoundary{secrets.token_hex(8)}"
+        parts: list[str] = []
+        for k, v in all_params.items():
+            parts.append(
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{k}"\r\n\r\n'
+                f"{v}\r\n"
+            )
+        parts.append(f"--{boundary}--\r\n")
+        new_body = "".join(parts)
+        new_headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
+
+    elif transmute_type == "form":
+        new_body = urlencode(all_params, doseq=True)
+        ct = (
+            f"application/x-www-form-urlencoded; charset={charset}"
+            if charset
+            else "application/x-www-form-urlencoded"
+        )
+        new_headers["Content-Type"] = ct
+
+    return new_method, clean_url, new_headers, new_body
+
+
 def apply_modifications(
     components: dict[str, Any],
     modifications: dict[str, Any],
@@ -329,7 +392,18 @@ def apply_modifications(
     body = components["body"]
     final_url = full_url
 
-    if "params" in modifications:
+    transmute = modifications.get("transmute_zone")
+    if transmute in ("json", "multipart", "form"):
+        method, final_url, headers, body = _transmute_request_zone(
+            method=method,
+            final_url=final_url,
+            headers=headers,
+            body=body,
+            transmute_type=transmute,
+            charset=modifications.get("charset"),
+            extra_params=modifications.get("params"),
+        )
+    elif "params" in modifications:
         parsed = urlparse(final_url)
         existing: dict[str, Any] = {
             k: v if len(v) > 1 else (v[0] if v else "")
@@ -337,6 +411,7 @@ def apply_modifications(
         }
         existing.update(modifications["params"])
         final_url = urlunparse(parsed._replace(query=urlencode(existing, doseq=True)))
+
     if "headers" in modifications:
         headers.update(modifications["headers"])
     if "body" in modifications:

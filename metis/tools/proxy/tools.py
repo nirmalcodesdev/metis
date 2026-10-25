@@ -18,7 +18,7 @@ from caido_sdk_client import BaseError
 
 from metis.runtime.caido_handle import CaidoBootstrapHandle
 from metis.tools.nullish import clean_optional
-from metis.tools.proxy import caido_api
+from metis.tools.proxy import caido_api, evasion
 
 
 logger = logging.getLogger(__name__)
@@ -443,6 +443,10 @@ async def repeat_request(
             - ``preserve_framing`` — if ``True``, do not recalculate ``Content-Length`` or strip TE.
             - ``body`` — replace the body string entirely.
             - ``cookies`` — dict of cookies to add/update.
+            - ``transmute_zone`` — convert parameter zone (``"json"``, ``"multipart"``, or
+              ``"form"``) to transmute query parameters into a POST body for WAF evasion.
+            - ``charset`` — optional charset override (e.g. ``"utf-8"``, ``"ibm500"``) for
+              Content-Type header encoding evasion.
     """
     client = await _ctx_client(ctx)
     if client is None:
@@ -889,3 +893,40 @@ async def extract_endpoints_from_js(
         )
     except Exception as exc:  # noqa: BLE001
         return _err("extract_endpoints_from_js", exc)
+
+
+@function_tool(strict_mode=False)
+def generate_waf_evasion_variants(
+    payload: str,
+    vulnerability_type: str = "sqli",
+    target_waf: str | None = None,
+) -> str:
+    """Generate high-probability WAF evasion payload variants using encoding and syntax.
+
+    Transforms blocked security test payloads using real-world WAF evasion methods
+    (comment slicing, double-URL encoding, alternate syntax, decimal/hex IPs,
+    IFS substitutions, event handlers without script tags).
+
+    Args:
+        payload: The original payload string that was blocked or needs evasion variants.
+        vulnerability_type: Type of vulnerability (e.g. ``sqli``, ``rce``, ``ssrf``,
+            ``xss``, ``path_traversal``).
+        target_waf: Optional detected WAF provider name (e.g. ``Cloudflare``, ``AWS WAF``,
+            ``Akamai``) to prioritize specific evasion techniques.
+    """
+    variants = evasion.generate_variants(
+        payload=payload,
+        vulnerability_type=vulnerability_type,
+        target_waf=target_waf,
+    )
+    return json.dumps(
+        {
+            "success": True,
+            "vulnerability_type": vulnerability_type,
+            "original_payload": payload,
+            "total_variants": len(variants),
+            "variants": variants,
+        },
+        ensure_ascii=False,
+        default=str,
+    )

@@ -70,6 +70,7 @@ from metis.tools.principals.tools import (
 )
 from metis.tools.proxy.tools import (
     extract_endpoints_from_js,
+    generate_waf_evasion_variants,
     list_requests,
     list_sitemap,
     repeat_request,
@@ -702,6 +703,7 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     view_request,
     repeat_request,
     extract_endpoints_from_js,
+    generate_waf_evasion_variants,
     list_sitemap,
     view_sitemap_entry,
     scope_rules,

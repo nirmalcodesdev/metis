@@ -38,10 +38,15 @@ from metis.tools.principals.tools import (
     get_principal_record,
     register_principal,
 )
-from metis.tools.proxy.caido_api import compute_response_diff, detect_waf_block
+from metis.tools.proxy.caido_api import (
+    apply_modifications,
+    compute_response_diff,
+    detect_waf_block,
+)
 from metis.tools.proxy.tools import (
     _format_replay_tool_result,
     extract_endpoints_from_js,
+    generate_waf_evasion_variants,
 )
 from metis.tools.validators.tools import (
     evaluate_boolean_differential,
@@ -144,6 +149,105 @@ def test_format_replay_tool_result_surfaces_waf() -> None:
     formatted = json.loads(_format_replay_tool_result(replay))
     assert formatted["blocked_by_waf"] is True
     assert "waf_detection" in formatted
+
+
+@pytest.mark.asyncio
+async def test_generate_waf_evasion_variants_sqli() -> None:
+    payload = "' UNION SELECT username, password FROM users--"
+    res = await _invoke(
+        generate_waf_evasion_variants,
+        {"payload": payload, "vulnerability_type": "sqli"},
+    )
+    assert res["success"] is True
+    assert res["total_variants"] >= 4
+    techs = [v["technique"] for v in res["variants"]]
+    assert "comment_slicing" in techs
+    assert "double_url_encoding" in techs
+    assert "line_break_whitespace" in techs
+
+
+@pytest.mark.asyncio
+async def test_generate_waf_evasion_variants_rce() -> None:
+    payload = "cat /etc/passwd"
+    res = await _invoke(
+        generate_waf_evasion_variants,
+        {"payload": payload, "vulnerability_type": "rce"},
+    )
+    assert res["success"] is True
+    techs = [v["technique"] for v in res["variants"]]
+    assert "ifs_space_replacement" in techs
+    assert "brace_expansion" in techs
+    assert "base64_pipeline" in techs
+
+
+@pytest.mark.asyncio
+async def test_generate_waf_evasion_variants_ssrf() -> None:
+    payload = "http://169.254.169.254/latest/meta-data/"
+    res = await _invoke(
+        generate_waf_evasion_variants,
+        {"payload": payload, "vulnerability_type": "ssrf"},
+    )
+    assert res["success"] is True
+    techs = [v["technique"] for v in res["variants"]]
+    assert "decimal_ip" in techs
+    assert "hex_ip" in techs
+    assert "dns_rebinding_wildcard" in techs
+    dec_variant = next(v for v in res["variants"] if v["technique"] == "decimal_ip")
+    assert "2852039166" in dec_variant["payload"]
+
+
+@pytest.mark.asyncio
+async def test_generate_waf_evasion_variants_xss() -> None:
+    payload = "<script>alert(1)</script>"
+    res = await _invoke(
+        generate_waf_evasion_variants,
+        {"payload": payload, "vulnerability_type": "xss"},
+    )
+    assert res["success"] is True
+    techs = [v["technique"] for v in res["variants"]]
+    assert "svg_event_handler" in techs
+    assert "unicode_escaped_tag" in techs
+
+
+def test_apply_modifications_transmute_zone_json() -> None:
+    components = {
+        "method": "GET",
+        "url_path": "/api/users?user=admin&role=auditor",
+        "headers": {"Host": "target.test"},
+        "body": "",
+    }
+    mods = {"transmute_zone": "json"}
+    modified = apply_modifications(
+        components,
+        mods,
+        full_url="https://target.test/api/users?user=admin&role=auditor",
+    )
+    assert modified["method"] == "POST"
+    assert modified["url"] == "https://target.test/api/users"
+    assert "application/json" in modified["headers"]["Content-Type"]
+    parsed = json.loads(modified["body"])
+    assert parsed["user"] == "admin"
+    assert parsed["role"] == "auditor"
+
+
+def test_apply_modifications_transmute_zone_multipart() -> None:
+    components = {
+        "method": "GET",
+        "url_path": "/search?q=test_query",
+        "headers": {"Host": "target.test"},
+        "body": "",
+    }
+    mods = {"transmute_zone": "multipart"}
+    modified = apply_modifications(
+        components,
+        mods,
+        full_url="https://target.test/search?q=test_query",
+    )
+    assert modified["method"] == "POST"
+    assert modified["url"] == "https://target.test/search"
+    assert "multipart/form-data; boundary=" in modified["headers"]["Content-Type"]
+    assert 'name="q"' in modified["body"]
+    assert "test_query" in modified["body"]
 
 
 # =========================================================================
