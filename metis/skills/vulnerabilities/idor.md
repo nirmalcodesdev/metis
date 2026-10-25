@@ -81,7 +81,11 @@ references:
    - Do NOT attempt to launch subagents (leaf specialists cannot spawn subagents).
    - If autonomous registration is open, register `user_a` and `user_b` directly via HTTP or
      `agent-browser` and record them with `register_principal`.
-   - If registration is closed, report the open proof gap to the Root Coordinator.
+   - If registration is closed or blocked (CAPTCHA, bot protection, invite-only, SMS/email OTP):
+     STOP AND ASK THE USER! In interactive mode, write out the requirement in plain text to the user
+     and call `wait_for_user(reason="Need 2 test accounts or session cookies for IDOR testing")`,
+     or message the root coordinator. The user is ready to supply accounts or cookies.
+   - Once the user provides credentials, save them via `register_principal` and proceed.
 
 ### Step 2: Establish Resource Ownership
 1. As `user_a` (Owner), create or retrieve a private object:

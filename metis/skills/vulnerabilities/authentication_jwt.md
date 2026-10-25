@@ -51,9 +51,12 @@ When onboarding or testing across multiple subdomains (`app.target.com`, `admin.
    - Register `user_a` (Role: Member) $\rightarrow$ Call `register_principal(name="user_a", ...)`
    - Register `user_b` (Role: Member) $\rightarrow$ Call `register_principal(name="user_b", ...)`
    These two principals provide the baseline required for privilege separation testing.
-4. **Tier 4 - JIT Operator Session Handoff**:
-   If blocked by CAPTCHA, bot protection, or hardware tokens, request an active session cookie or
-   token from the operator using `wait_for_user(reason=...)` and bind it via `register_principal`.
+4. **Tier 4 - JIT Operator Session Handoff (Ask the User)**:
+   If blocked by CAPTCHA, bot protection, invite-only gates, or hardware tokens, do NOT guess or
+   silently give up. Stop and ask the user! State what is needed clearly in plain text, then call
+   `wait_for_user(reason="Need session cookie or credentials for <endpoint>")` (or message the
+   root coordinator to prompt the user). The user is actively available and will provide the cookie,
+   token, or credentials. Once provided, bind the session via `register_principal(..., origin=...)`.
 
 ---
 

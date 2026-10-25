@@ -15,12 +15,13 @@ def _ctx(ctx: RunContextWrapper) -> dict[str, Any]:
 
 
 @function_tool
-async def wait_for_user(ctx: RunContextWrapper) -> str:
+async def wait_for_user(ctx: RunContextWrapper, reason: str | None = None) -> str:
     """Hand control to the user and wait for their reply.
 
-    This is the ONLY way to yield to the user. It carries no text: everything
-    you write as plain text is already shown to the user, so write your reply
-    first, as plain text, then call this to stop and wait. Never restate in
+    This is the ONLY way to yield to the user. Call this whenever you or any
+    subagent need any requirement, credential, 2FA code, CAPTCHA solution,
+    or clarification from the user. Write your question/requirement first, as
+    plain text, then call this tool to stop and wait. Never restate in
     any form what you have already written.
 
     Call it when you have nothing to do until the user replies — you answered
@@ -39,6 +40,10 @@ async def wait_for_user(ctx: RunContextWrapper) -> str:
       use ``wait_for_agents``.
     - **Ending the engagement** — use ``finish_scan`` (root) or
       ``agent_finish`` (subagent). Those are terminal; this is a pause.
+
+    Args:
+        reason: Optional brief description or reminder of what is needed from
+            the user (e.g. credentials, 2FA code, CAPTCHA solution).
     """
     inner = _ctx(ctx)
     coordinator = coordinator_from_context(inner)
@@ -56,9 +61,12 @@ async def wait_for_user(ctx: RunContextWrapper) -> str:
         return json.dumps(
             {
                 "success": False,
+                "wait_outcome": "headless_skipped",
                 "error": (
                     "No user is attached to an autonomous run. Keep working, and call "
-                    "finish_scan (root) or agent_finish (subagent) when the task is done."
+                    "finish_scan (root) or agent_finish (subagent) when the task is done. "
+                    "Record an open_proof_gap and needs_follow_up coverage entry for the "
+                    "missing requirement so the operator can supply it on resume."
                 ),
             },
             ensure_ascii=False,
@@ -91,12 +99,15 @@ async def wait_for_user(ctx: RunContextWrapper) -> str:
         )
 
     await coordinator.park_waiting(me, wait_kind="user")
+    res: dict[str, Any] = {
+        "success": True,
+        "wait_outcome": "waiting",
+        "note": "Parked until the user responds.",
+    }
+    if reason:
+        res["reason"] = reason
     return json.dumps(
-        {
-            "success": True,
-            "wait_outcome": "waiting",
-            "note": "Parked until the user responds.",
-        },
+        res,
         ensure_ascii=False,
         default=str,
     )
