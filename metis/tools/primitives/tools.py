@@ -77,14 +77,16 @@ _CHAIN_SUGGESTIONS: dict[str, list[str]] = {
 }
 
 _primitives_storage: dict[str, dict[str, Any]] = {}
+_primitive_links: dict[str, list[dict[str, Any]]] = {}
 _primitives_lock = threading.RLock()
 _primitives_path: Path | None = None
 
 
 def clear_primitives() -> None:
-    """Clear all stored primitives."""
+    """Clear all stored primitives and links."""
     with _primitives_lock:
         _primitives_storage.clear()
+        _primitive_links.clear()
 
 
 def hydrate_primitives_from_disk(state_dir: Path) -> None:
@@ -93,6 +95,7 @@ def hydrate_primitives_from_disk(state_dir: Path) -> None:
     _primitives_path = state_dir / "primitives.json"
     with _primitives_lock:
         _primitives_storage.clear()
+        _primitive_links.clear()
         if not _primitives_path.exists():
             return
         try:
@@ -105,13 +108,24 @@ def hydrate_primitives_from_disk(state_dir: Path) -> None:
             return
         if not isinstance(data, dict):
             return
-        _primitives_storage.update(
-            {
-                pid: entry
-                for pid, entry in data.items()
-                if isinstance(pid, str) and isinstance(entry, dict)
-            }
-        )
+        raw_prims = data.get("primitives", data)
+        if isinstance(raw_prims, dict):
+            _primitives_storage.update(
+                {
+                    pid: entry
+                    for pid, entry in raw_prims.items()
+                    if isinstance(pid, str) and isinstance(entry, dict)
+                }
+            )
+        raw_links = data.get("links", {})
+        if isinstance(raw_links, dict):
+            _primitive_links.update(
+                {
+                    lid: list(entries)
+                    for lid, entries in raw_links.items()
+                    if isinstance(lid, str) and isinstance(entries, list)
+                }
+            )
         logger.info(
             "primitives hydrated from %s (%d entr(ies))",
             _primitives_path,
@@ -125,7 +139,11 @@ def _persist_locked() -> None:
     if path is None:
         return
     try:
-        payload = json.dumps(_primitives_storage, ensure_ascii=False, default=str)
+        payload = json.dumps(
+            {"primitives": _primitives_storage, "links": _primitive_links},
+            ensure_ascii=False,
+            default=str,
+        )
         path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
             mode="w",
@@ -258,5 +276,344 @@ def list_primitives(
             "success": True,
             "total_count": len(items),
             "primitives": items,
+        }
+    )
+
+
+def _build_chain_candidate(
+    *,
+    chain_type: str,
+    title: str,
+    target_severity: str,
+    primitives: list[dict[str, Any]],
+    steps: list[str],
+    verification_oracle: str,
+    recommended_skills: list[str],
+) -> dict[str, Any]:
+    return {
+        "chain_id": f"chain-{uuid.uuid4().hex[:6]}",
+        "chain_type": chain_type,
+        "title": title,
+        "target_severity": target_severity,
+        "primitives_involved": [p["id"] for p in primitives],
+        "primitives_summary": [
+            f"[{p['id']}] {p['primitive_type']}: {p['value']} at {p['source_surface']}"
+            for p in primitives
+        ],
+        "execution_steps": steps,
+        "verification_oracle": verification_oracle,
+        "recommended_skills": recommended_skills,
+    }
+
+
+def _synthesize_redirect_chains(
+    redirects: list[dict[str, Any]],
+    ssrf_sinks: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    chains: list[dict[str, Any]] = []
+    for red in redirects:
+        red_url = red.get("value", "")
+        for ssrf in ssrf_sinks:
+            ssrf_target = ssrf.get("source_surface", "")
+            chains.append(
+                _build_chain_candidate(
+                    chain_type="open_redirect_to_ssrf_bypass",
+                    title="Open Redirect -> SSRF Bypass (Cloud Metadata / Internal Pivot)",
+                    target_severity="critical",
+                    primitives=[red, ssrf],
+                    steps=[
+                        f"1. Target SSRF sink at '{ssrf_target}' validates domain allowlist.",
+                        f"2. Feed open redirect '{red_url}' pointing to "
+                        "'http://169.254.169.254/latest/meta-data/' into SSRF sink.",
+                        "3. Server validates initial domain, follows HTTP 302 redirect internally, "
+                        "and bypasses egress allowlist.",
+                        "4. Inspect reflected response or OOB callback for cloud IAM credentials.",
+                    ],
+                    verification_oracle=(
+                        "Response reflects cloud metadata tokens or internal service response."
+                    ),
+                    recommended_skills=["attack_chaining", "ssrf", "open_redirect"],
+                )
+            )
+        chains.append(
+            _build_chain_candidate(
+                chain_type="open_redirect_to_oauth_token_theft",
+                title="Open Redirect -> OAuth/OIDC Code Theft (Account Takeover)",
+                target_severity="critical",
+                primitives=[red],
+                steps=[
+                    f"1. Target OAuth authorization endpoint using redirect '{red_url}'.",
+                    "2. Construct OAuth authorize request setting redirect_uri to the open "
+                    "redirect URL with attacker callback destination.",
+                    "3. Induce auth; server validates domain prefix and redirects "
+                    "code to attacker.",
+                ],
+                verification_oracle=(
+                    "Authorization code or token delivered to attacker callback listener."
+                ),
+                recommended_skills=["attack_chaining", "open_redirect", "authentication_jwt"],
+            )
+        )
+    return chains
+
+
+def _synthesize_uuid_and_secret_chains(
+    uuids: list[dict[str, Any]],
+    secrets: list[dict[str, Any]],
+    files: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    chains: list[dict[str, Any]] = [
+        _build_chain_candidate(
+            chain_type="leaked_uuid_to_idor_exploitation",
+            title="Leaked UUID/Identifier -> IDOR/BOLA Data Access & Privilege Escalation",
+            target_severity="high",
+            primitives=[uid],
+            steps=[
+                f"1. Extract victim/tenant UUID '{uid.get('value')}' from "
+                f"'{uid.get('source_surface')}'.",
+                "2. Authenticate as a different user (user_a or unprivileged principal).",
+                f"3. Probe object endpoints (/api/orders/{uid.get('value')}, "
+                f"/api/users/{uid.get('value')}/profile) replacing ID with victim UUID.",
+                "4. Verify unauthorized cross-tenant data access or modification.",
+            ],
+            verification_oracle=(
+                "Endpoint returns 200 OK with victim private data instead of 401/403/404."
+            ),
+            recommended_skills=[
+                "attack_chaining",
+                "idor",
+                "broken_function_level_authorization",
+            ],
+        )
+        for uid in uuids
+    ]
+    chains.extend(
+        _build_chain_candidate(
+            chain_type="lfi_to_secret_recovery_and_rce",
+            title="Arbitrary File Read (LFI) -> Secret Key Recovery & RCE/Admin ATO",
+            target_severity="critical",
+            primitives=[fil],
+            steps=[
+                f"1. Exploit file read primitive at '{fil.get('source_surface')}' to read "
+                "configuration files (/proc/self/environ, .env, settings.py, appsettings.json).",
+                "2. Extract framework SECRET_KEY, database credentials, or JWT signing keys.",
+                "3. Forge administrator session cookie or sign serialized payload.",
+                "4. Send forged token to admin endpoints to gain RCE or administrative takeover.",
+            ],
+            verification_oracle=(
+                "Administrative endpoints accept forged signature; or code execution verified."
+            ),
+            recommended_skills=["attack_chaining", "path_traversal_lfi_rfi", "rce"],
+        )
+        for fil in files
+    )
+    chains.extend(
+        _build_chain_candidate(
+            chain_type="leaked_secret_to_session_forgery",
+            title="Leaked Secret/API Key -> Session Forgery & Elevated Access",
+            target_severity="critical",
+            primitives=[sec],
+            steps=[
+                f"1. Acquire leaked secret key from '{sec.get('source_surface')}'.",
+                "2. Sign administrative session cookie or JWT token using recovered secret.",
+                "3. Send request to privileged API endpoints with forged token.",
+            ],
+            verification_oracle=(
+                "Privileged API accepts forged token and returns administrative data."
+            ),
+            recommended_skills=["attack_chaining", "authentication_jwt"],
+        )
+        for sec in secrets
+    )
+    return chains
+
+
+def _synthesize_misc_chains(
+    cors: list[dict[str, Any]],
+    mass: list[dict[str, Any]],
+    cspt: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    chains: list[dict[str, Any]] = [
+        _build_chain_candidate(
+            chain_type="cors_to_sensitive_data_exfiltration",
+            title="CORS Origin Reflection -> Cross-Origin Sensitive Data Exfiltration",
+            target_severity="high",
+            primitives=[c],
+            steps=[
+                f"1. Verify CORS reflection with ACAC: true at '{c.get('source_surface')}'.",
+                "2. Host cross-origin HTML page with JavaScript issuing fetch() with "
+                "credentials: 'include'.",
+                "3. Exfiltrate private JSON/user data to attacker origin.",
+            ],
+            verification_oracle=(
+                "Cross-origin browser fetch reads authenticated response body."
+            ),
+            recommended_skills=["attack_chaining", "cors_misconfiguration"],
+        )
+        for c in cors
+    ]
+    chains.extend(
+        _build_chain_candidate(
+            chain_type="mass_assignment_to_privilege_escalation",
+            title="Mass Assignment Parameter Injection -> Vertical Privilege Escalation",
+            target_severity="critical",
+            primitives=[m],
+            steps=[
+                f"1. Inject hidden property '{m.get('value')}' into user registration or "
+                "profile update payload.",
+                "2. Submit state mutation with elevated value (e.g. true or 'admin').",
+                "3. Verify user account gains administrative role.",
+            ],
+            verification_oracle=(
+                "User profile updates role to admin or gains access to admin dashboards."
+            ),
+            recommended_skills=["attack_chaining", "mass_assignment"],
+        )
+        for m in mass
+    )
+    chains.extend(
+        _build_chain_candidate(
+            chain_type="cspt_to_csrf_bypass",
+            title="Client-Side Path Traversal (CSPT) -> CSRF Protection Bypass",
+            target_severity="high",
+            primitives=[cs],
+            steps=[
+                f"1. Leverage CSPT sink at '{cs.get('source_surface')}'.",
+                "2. Inject traversal (../../api/admin/action) into browser fetch destination.",
+                "3. Browser sends first-party authenticated request, executing state change "
+                "without CSRF token.",
+            ],
+            verification_oracle=(
+                "State-changing action executed by victim browser with ambient cookies."
+            ),
+            recommended_skills=["attack_chaining", "csrf", "browser_security"],
+        )
+        for cs in cspt
+    )
+    return chains
+
+
+@function_tool(strict_mode=False)
+def synthesize_attack_chains(
+    focus_primitive_id: str | None = None,
+) -> str:
+    """Analyze all recorded primitives and findings to synthesize multi-step exploit chains.
+
+    Implements the XBOW-style attack chaining engine. Scans the primitive blackboard
+    and existing vulnerability reports to find combinable building blocks, producing
+    actionable, step-by-step blueprints for high/critical exploit chains.
+
+    Args:
+        focus_primitive_id: Optional ID of a specific primitive to find chains for.
+            If omitted, analyzes all recorded primitives.
+    """
+    with _primitives_lock:
+        items = [dict(p) for p in _primitives_storage.values()]
+
+    if focus_primitive_id and focus_primitive_id.strip():
+        f_id = focus_primitive_id.strip()
+        items = [p for p in items if p.get("id") == f_id]
+        if not items:
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": f"Primitive '{focus_primitive_id}' not found on blackboard",
+                }
+            )
+
+    by_type: dict[str, list[dict[str, Any]]] = {}
+    for p in items:
+        ptype = str(p.get("primitive_type", "other"))
+        by_type.setdefault(ptype, []).append(p)
+
+    chains: list[dict[str, Any]] = []
+    chains.extend(
+        _synthesize_redirect_chains(
+            by_type.get("open_redirect", []),
+            by_type.get("ssrf_sink", []),
+        )
+    )
+    chains.extend(
+        _synthesize_uuid_and_secret_chains(
+            by_type.get("leaked_uuid", []),
+            by_type.get("leaked_secret", []),
+            by_type.get("file_read_primitive", []),
+        )
+    )
+    chains.extend(
+        _synthesize_misc_chains(
+            by_type.get("cors_reflection", []),
+            by_type.get("mass_assignment_field", []),
+            by_type.get("cspt_sink", []),
+        )
+    )
+
+    sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+    chains.sort(
+        key=lambda c: (
+            sev_order.get(c.get("target_severity", "medium"), 9),
+            c.get("title", ""),
+        )
+    )
+
+    return json.dumps(
+        {
+            "success": True,
+            "total_primitives_analyzed": len(items),
+            "total_chains_synthesized": len(chains),
+            "chains": chains,
+            "orchestration_guidance": (
+                "Deploy an Attack Chaining Specialist subagent (role='validation', "
+                "skills=['attack_chaining']) to execute and verify these multi-step chains. "
+                "Report confirmed chains via create_vulnerability_report."
+            ),
+        }
+    )
+
+
+@function_tool(strict_mode=False)
+def link_primitive_to_vulnerability(
+    primitive_id: str,
+    vulnerability_id: str,
+    role: str = "contributing_component",
+) -> str:
+    """Link an exploit primitive from the blackboard to a confirmed vulnerability report.
+
+    Provides auditability and provenance for multi-step attack chains, recording
+    which low-severity primitives enabled the final high-impact finding.
+
+    Args:
+        primitive_id: The ID of the primitive (e.g. ``prim-123456``).
+        vulnerability_id: The ID of the filed vulnerability report (e.g. ``vuln-0001``).
+        role: Relationship of the primitive to the finding (e.g. ``source_trigger``,
+            ``allowlist_bypass``, ``attacker_acquisition_credential``, ``pivot_stepping_stone``).
+    """
+    pid = (primitive_id or "").strip()
+    vid = (vulnerability_id or "").strip()
+    r = (role or "contributing_component").strip()
+
+    with _primitives_lock:
+        if pid not in _primitives_storage:
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": f"Primitive '{primitive_id}' does not exist on blackboard",
+                }
+            )
+        entry = {
+            "primitive_id": pid,
+            "vulnerability_id": vid,
+            "role": r,
+            "linked_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        }
+        _primitive_links.setdefault(pid, []).append(entry)
+        _primitive_links.setdefault(vid, []).append(entry)
+        _persist_locked()
+
+    return json.dumps(
+        {
+            "success": True,
+            "message": f"Primitive '{pid}' successfully linked to report '{vid}' with role '{r}'",
+            "link": entry,
         }
     )

@@ -53,7 +53,12 @@ from metis.tools.notes.tools import (
 )
 from metis.tools.nullish import is_nullish
 from metis.tools.output_store import bound_and_store, bound_text
-from metis.tools.primitives.tools import list_primitives, record_primitive
+from metis.tools.primitives.tools import (
+    link_primitive_to_vulnerability,
+    list_primitives,
+    record_primitive,
+    synthesize_attack_chains,
+)
 from metis.tools.principals.tools import (
     evaluate_differential_access,
     generate_totp_code,
@@ -669,6 +674,8 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     replay_across_principals,
     record_primitive,
     list_primitives,
+    synthesize_attack_chains,
+    link_primitive_to_vulnerability,
     verify_boolean_differential,
     verify_timing_differential,
     verify_canary_or_math,
