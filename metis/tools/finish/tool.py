@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from typing import Any
 
 from agents import RunContextWrapper, function_tool
@@ -13,6 +14,168 @@ from metis.core.agents import coordinator_from_context
 
 
 logger = logging.getLogger(__name__)
+
+_CORE_HIGH_IMPACT_CLASSES: dict[str, dict[str, Any]] = {
+    "idor": {
+        "display_name": (
+            "IDOR/BOLA (Insecure Direct Object Reference / Broken Object Level Authorization)"
+        ),
+        "cwe_numbers": frozenset({"639", "284", "285", "862", "863"}),
+        "keywords": (
+            "idor",
+            "bola",
+            "bfla",
+            "object level",
+            "direct object",
+            "authorization bypass",
+            "broken authorization",
+            "privilege escalation",
+            "access control",
+        ),
+    },
+    "xss": {
+        "display_name": "XSS (Cross-Site Scripting - Reflected, Stored, DOM)",
+        "cwe_numbers": frozenset({"79", "80", "83", "87"}),
+        "keywords": (
+            "xss",
+            "cross-site scripting",
+            "cross site scripting",
+            "stored xss",
+            "reflected xss",
+            "dom xss",
+            "script injection",
+        ),
+    },
+    "rce": {
+        "display_name": (
+            "RCE (Remote Code Execution / Command Injection / SSTI / Deserialization)"
+        ),
+        "cwe_numbers": frozenset({"78", "94", "95", "1336", "502"}),
+        "keywords": (
+            "rce",
+            "remote code execution",
+            "command injection",
+            "code injection",
+            "ssti",
+            "template injection",
+            "deserialization",
+        ),
+    },
+}
+
+
+def _matches_target_class(item: dict[str, Any], target_class: str) -> bool:
+    spec = _CORE_HIGH_IMPACT_CLASSES.get(target_class)
+    if not spec:
+        return False
+
+    cwe_val = str(item.get("cwe") or "")
+    cwe_nums = set(re.findall(r"\d+", cwe_val))
+    if cwe_nums & spec["cwe_numbers"]:
+        return True
+
+    finding_class = str(item.get("finding_class") or "").strip().lower()
+    if finding_class and any(kw in finding_class for kw in spec["keywords"]):
+        return True
+
+    text_corpus = " ".join(
+        str(item.get(field) or "").lower()
+        for field in ("title", "description", "technical_analysis", "target", "poc_description")
+    )
+    for kw in spec["keywords"]:
+        if len(kw) <= 4:
+            if re.search(rf"\b{re.escape(kw)}\b", text_corpus):
+                return True
+        elif kw in text_corpus:
+            return True
+
+    return False
+
+
+def _is_target_covered_or_ruled_out(target_class: str) -> bool:
+    spec = _CORE_HIGH_IMPACT_CLASSES.get(target_class)
+    if not spec:
+        return False
+
+    try:
+        from metis.tools.hypotheses.tools import get_hypotheses_snapshot
+
+        hyps = get_hypotheses_snapshot()
+        for hyp in hyps.values():
+            if hyp.get("status") in {"ruled_out", "refuted"} and _matches_target_class(
+                hyp, target_class
+            ):
+                return True
+    except (ImportError, AttributeError):
+        pass
+
+    try:
+        from metis.tools.coverage.tools import get_coverage_entries
+
+        entries = get_coverage_entries()
+        for entry in entries:
+            if entry.get("outcome") in {"no_issue_found", "ruled_out", "not_applicable"}:
+                cwe_val = str(entry.get("cwe") or "")
+                cwe_nums = set(re.findall(r"\d+", cwe_val))
+                if cwe_nums & spec["cwe_numbers"]:
+                    return True
+                text = f"{entry.get('risk_area', '')} {entry.get('surface', '')}".lower()
+                for kw in spec["keywords"]:
+                    if len(kw) <= 4:
+                        if re.search(rf"\b{re.escape(kw)}\b", text):
+                            return True
+                    elif kw in text:
+                        return True
+    except (ImportError, AttributeError):
+        pass
+
+    return False
+
+
+def _check_mandatory_high_impact_targets(
+    report_state: Any,
+    agent_graph: dict[str, Any],
+    *,
+    force: bool = False,
+    is_budget_stopped: bool = False,
+) -> str | None:
+    if force or is_budget_stopped or report_state is None:
+        return None
+
+    vulns = getattr(report_state, "vulnerability_reports", [])
+    agent_names = agent_graph.get("names", {})
+    if not vulns and len(agent_names) <= 1:
+        return None
+
+    severities = {str(v.get("severity", "")).lower().strip() for v in vulns}
+    has_high_or_critical = bool(severities & {"critical", "high"})
+
+    found_targets = {
+        cls_key
+        for cls_key in _CORE_HIGH_IMPACT_CLASSES
+        if any(_matches_target_class(v, cls_key) for v in vulns)
+    }
+
+    missing_targets: list[str] = []
+    for cls_key, spec in _CORE_HIGH_IMPACT_CLASSES.items():
+        if cls_key not in found_targets and not _is_target_covered_or_ruled_out(cls_key):
+            missing_targets.append(str(spec["display_name"]))
+
+    if missing_targets and not has_high_or_critical:
+        names_str = "; ".join(missing_targets)
+        return (
+            "MANDATORY_TARGETS_INCOMPLETE: Cannot finalize scan. The findings so far only "
+            "consist of Low/Medium/Info issues. Metis mandates thorough investigation and testing "
+            "for primary high-impact targets (1. IDOR/BOLA, 2. XSS, 3. RCE) before finishing. "
+            f"Missing target investigations: [{names_str}]. You MUST NOT stop with only "
+            "low/medium/info findings! Deploy specialized subagents to vigorously test these "
+            "attack surfaces. If these surfaces have been exhaustively tested and proven absent "
+            "on this target, record explicit coverage (record_coverage with "
+            "outcome='no_issue_found' or 'ruled_out') or resolve hypotheses ruling them out. "
+            "If you have verified all surfaces, you may call finish_scan with force=True."
+        )
+
+    return None
 
 
 def _do_finish(
@@ -23,6 +186,8 @@ def _do_finish(
     technical_analysis: str,
     recommendations: str,
     agent_graph: dict[str, Any],
+    force: bool = False,
+    is_budget_stopped: bool = False,
 ) -> dict[str, Any]:
     if parent_id is not None:
         return {
@@ -57,6 +222,20 @@ def _do_finish(
                 "message": "Scan completed (not persisted)",
                 "warning": "Results could not be persisted - report state unavailable",
             }
+
+        gate_error = _check_mandatory_high_impact_targets(
+            report_state,
+            agent_graph,
+            force=force,
+            is_budget_stopped=is_budget_stopped,
+        )
+        if gate_error is not None:
+            return {
+                "success": False,
+                "scan_completed": False,
+                "error": gate_error,
+            }
+
         report_state.update_scan_final_fields(
             executive_summary=executive_summary.strip(),
             methodology=methodology.strip(),
@@ -68,19 +247,19 @@ def _do_finish(
     except (ImportError, AttributeError) as e:
         logger.exception("finish_scan persistence failed")
         return {"success": False, "error": f"Failed to complete scan: {e!s}"}
-    else:
-        logger.info(
-            "finish_scan: completed scan with %d vulnerability report(s)",
-            vuln_count,
-        )
-        result: dict[str, Any] = {
-            "success": True,
-            "scan_completed": True,
-            "message": "Scan completed successfully",
-            "vulnerabilities_found": vuln_count,
-        }
-        result.update(coverage_summary)
-        return result
+
+    logger.info(
+        "finish_scan: completed scan with %d vulnerability report(s)",
+        vuln_count,
+    )
+    result: dict[str, Any] = {
+        "success": True,
+        "scan_completed": True,
+        "message": "Scan completed successfully",
+        "vulnerabilities_found": vuln_count,
+    }
+    result.update(coverage_summary)
+    return result
 
 
 def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:
@@ -173,6 +352,7 @@ async def finish_scan(
     methodology: str,
     technical_analysis: str,
     recommendations: str,
+    force: bool = False,
 ) -> str:
     """Finalize the scan — persist the customer-facing report.
 
@@ -236,6 +416,15 @@ async def finish_scan(
        surface has no entry at all, dispatch an agent to cover it or
        record it as ``needs_follow_up`` before finishing. The response
        from this tool reports coverage counts and any unresolved rows.
+    6. **Mandatory high-impact targets gate.** A scan that only produces
+       Low, Medium, or Informational findings (such as missing headers,
+       TLS ciphers, or cookie flags) is considered incomplete. You MUST
+       NOT finish without actively investigating and seeking findings
+       for the primary targets: (1) IDOR/BOLA, (2) XSS, and (3) RCE. If
+       these attack surfaces have been thoroughly tested and proven
+       absent, record coverage or hypotheses ruling them out before
+       finishing, or provide force=True if all targets have been
+       verified.
 
     **Calling this multiple times overwrites the previous report.**
     Make the single call comprehensive.
@@ -338,11 +527,16 @@ async def finish_scan(
         methodology: Frameworks, scope, and approach.
         technical_analysis: Consolidated findings + systemic themes.
         recommendations: Prioritized, actionable remediation.
+        force: Bypass the mandatory high-impact targets gate (IDOR/BOLA, XSS, RCE)
+            if testing was exhaustively completed or surfaces are genuinely absent.
     """
     inner = ctx.context if isinstance(ctx.context, dict) else {}
     coordinator = coordinator_from_context(inner)
     me = inner.get("agent_id")
     parent_id = inner.get("parent_id")
+    is_budget_stopped = bool(
+        coordinator is not None and (coordinator.reserve_stopped or coordinator.budget_stopped)
+    )
     if coordinator is not None and parent_id is None and me is not None:
         active_agents = await coordinator.active_agents_except(me)
         if active_agents and coordinator.reserve_stopped:
@@ -373,6 +567,8 @@ async def finish_scan(
         technical_analysis=technical_analysis,
         recommendations=recommendations,
         agent_graph=await coordinator.snapshot() if coordinator is not None else {},
+        force=force,
+        is_budget_stopped=is_budget_stopped,
     )
     if (
         result.get("success")
