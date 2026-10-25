@@ -88,6 +88,14 @@ func (m Model) updateMain(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if key.String() == "enter" && m.focus == focusInput {
+			if m.enterIsPaste {
+				// One of the newlines inside pasted text on Windows, not a
+				// send: the composer's keymap deliberately does not insert
+				// on plain enter, so add the line break here.
+				m.input.InsertString("\n")
+				m.resizeViewport()
+				return m, nil
+			}
 			value := strings.TrimSpace(m.input.Value())
 			m.input.SetValue("")
 			m.resizeViewport()

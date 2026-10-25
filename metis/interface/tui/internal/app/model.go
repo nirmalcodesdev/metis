@@ -89,6 +89,8 @@ const (
 type Model struct {
 	client                 *Client
 	width, height          int
+	lastKeyAt              time.Time
+	enterIsPaste           bool
 	snapshot               protocol.Snapshot
 	windowTitle            string
 	input                  textarea.Model
@@ -195,6 +197,12 @@ const (
 // newChatInput builds the multi-line chat composer. Enter submits (handled by
 // the update loop before the textarea sees it); Shift/Alt+Enter and Ctrl+J
 // insert a newline.
+// pasteEnterGap is the maximum gap between two key records that is still
+// treated as one paste burst. Windows console input delivers a paste as
+// individual key records within a few milliseconds of each other, while no
+// human types two keys that close together.
+const pasteEnterGap = 20 * time.Millisecond
+
 func newChatInput() textarea.Model {
 	input := textarea.New()
 	input.ShowLineNumbers = false
@@ -407,6 +415,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.showSplash = false
 			return m, nil
 		}
+		// Windows console input delivers a paste as one key record per
+		// character, so a pasted newline arrives as Enter a few milliseconds
+		// after the previous key. Measure the gap before dispatching so the
+		// composer can insert instead of submit.
+		now := time.Now()
+		m.enterIsPaste = !m.lastKeyAt.IsZero() && now.Sub(m.lastKeyAt) < pasteEnterGap
+		m.lastKeyAt = now
 		if m.modal != modalNone {
 			return m.updateModal(msg)
 		}
