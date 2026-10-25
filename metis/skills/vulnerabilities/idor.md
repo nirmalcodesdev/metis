@@ -170,7 +170,13 @@ query IDOR {
 ## Testing Methodology
 
 1. **Build matrix** - Subject × Object × Action matrix (who can do what to which resource)
-2. **Obtain principals** - At least two: owner and non-owner (plus admin/staff if applicable)
+2. **Obtain principals** - At least two: owner and non-owner (`user_a` and `user_b`).
+   - Query `list_principals()`. The Root Coordinator onboards these credentials during Phase 1.5 before dispatching this specialist.
+   - If credentials are registered, use `replay_across_principals` with stored credentials.
+   - If credentials are not present in `list_principals()`:
+     - Do NOT attempt to spawn child agents or subagents (workers do not spawn subagents).
+     - If the target allows autonomous self-registration, register `user_a` and `user_b` directly in your own turn using `agent-browser` or HTTP requests, and record them via `register_principal`.
+     - Otherwise, finish with `agent_finish(open_items=["No authenticated principals in vault for IDOR testing on target..."])` or report back to the Root Coordinator.
 3. **Collect IDs** - Capture at least one valid object ID per principal from list/search/export endpoints
 4. **Cross-channel testing** - Exercise every action (R/W/D/Export) while swapping IDs, tokens, tenants
 5. **Transport variation** - Test across web, mobile, API, GraphQL, WebSocket, gRPC

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import uuid
 from collections import Counter
 from datetime import UTC, datetime
@@ -12,11 +13,12 @@ from typing import Any, Literal, get_args
 
 from agents import RunContextWrapper, function_tool
 
-from metis.core.agents import ACTIVE_STATUSES, Status, coordinator_from_context
+from metis.core.agents import ACTIVE_STATUSES, AgentCoordinator, Status, coordinator_from_context
 from metis.core.execution import notify_parent_on_terminal
 from metis.core.hooks import LLM_TURN_KEY
 from metis.report.state import get_global_report_state
 from metis.skills import validate_requested_skills
+from metis.tools.principals.tools import count_authenticated_principals
 
 
 logger = logging.getLogger(__name__)
@@ -491,6 +493,64 @@ async def wait_for_agents(  # noqa: PLR0911
     )
 
 
+def _check_spawn_permissions_and_gates(
+    *,
+    coordinator: AgentCoordinator,
+    parent_id: str,
+    parent_ctx: dict[str, Any],
+    name: str,
+    task: str,
+    skills: list[str],
+) -> str | None:
+    """Validate orchestration role permissions and authentication gates before spawning.
+
+    Returns an error message string if spawning is prohibited, or None if valid.
+    """
+    is_parent_root = coordinator.parent_of.get(parent_id) is None
+    parent_meta = coordinator.metadata.get(parent_id) or {}
+    parent_role = parent_meta.get("role") or parent_ctx.get("role")
+    if not is_parent_root and parent_role != "coordinator":
+        return (
+            f"PERMISSION_DENIED: Specialist subagent '{parent_id}' cannot spawn child agents. "
+            "Only the Root Coordinator can spawn subagents. Workers must accomplish their tasks "
+            "directly using their own tools, or report back to the coordinator."
+        )
+
+    # Authentication Gate: Prevent premature IDOR/BOLA/authorization subagent spawns
+    # when 0 authenticated principals are registered in the Principal Vault.
+    is_access_control = bool(
+        (skills and any(s in {"idor", "broken_function_level_authorization"} for s in skills))
+        or re.search(
+            r"\b(idor|bola|bfla|horizontal privilege escalation|broken object level auth)\b",
+            f"{name} {task}",
+            re.IGNORECASE,
+        )
+    )
+
+    if is_access_control:
+        allow_unauth = bool(
+            re.search(
+                r"\b(unauthenticated|unauth|anonymous|public|allow_unauth|"
+                r"source code|static|code review|sast)\b",
+                task,
+                re.IGNORECASE,
+            )
+        )
+        if not allow_unauth and count_authenticated_principals() == 0:
+            return (
+                f"AUTHENTICATION_GATE_REQUIRED: Cannot spawn access control specialist '{name}' "
+                "because 0 authenticated principals are registered in the Principal Vault. "
+                "IDOR and authorization testing strictly require authenticated accounts "
+                "('user_a', 'user_b') to test cross-account authorization boundaries. As Root "
+                "Coordinator, you must first execute Phase 1.5: spawn an Auth/Registration agent "
+                "to onboard 'user_a' and 'user_b' (or perform Tier 3 autonomous self-signup), "
+                "call wait_for_agents until it completes, verify with list_principals(), and "
+                "only then spawn this specialist."
+            )
+
+    return None
+
+
 @function_tool(timeout=120)
 async def create_agent(
     ctx: RunContextWrapper,
@@ -574,6 +634,21 @@ async def create_agent(
     if skill_error:
         return json.dumps(
             {"success": False, "error": skill_error, "agent_id": None},
+            ensure_ascii=False,
+            default=str,
+        )
+
+    gate_error = _check_spawn_permissions_and_gates(
+        coordinator=coordinator,
+        parent_id=parent_id,
+        parent_ctx=inner,
+        name=name,
+        task=task,
+        skills=skill_list,
+    )
+    if gate_error:
+        return json.dumps(
+            {"success": False, "error": gate_error, "agent_id": None},
             ensure_ascii=False,
             default=str,
         )

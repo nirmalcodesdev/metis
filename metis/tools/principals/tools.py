@@ -311,6 +311,35 @@ def restore_principals_snapshot(snapshot: dict[str, dict[str, Any]] | None) -> N
         _persist_locked()
 
 
+def count_authenticated_principals(origin: str | None = None) -> int:
+    """Return the number of principals with active authentication credentials or sessions."""
+    origin_host = normalize_origin_host(origin)
+    count = 0
+    with _principals_lock:
+        for rec in _principals_storage.values():
+            headers = rec.get("auth_headers") or {}
+            cookies = rec.get("cookies") or {}
+            origins = rec.get("sessions_by_origin") or {}
+            username = str(rec.get("username") or "").strip()
+            password = str(rec.get("password") or "").strip()
+
+            has_direct_creds = bool(headers or cookies or (username and password))
+            if origin_host:
+                has_origin_creds = origin_host in origins and bool(
+                    origins[origin_host].get("auth_headers") or origins[origin_host].get("cookies")
+                )
+                if has_origin_creds or has_direct_creds:
+                    count += 1
+            elif has_direct_creds or bool(origins):
+                count += 1
+    return count
+
+
+def has_authenticated_principals(min_count: int = 1, origin: str | None = None) -> bool:
+    """Return True if at least min_count authenticated principals exist."""
+    return count_authenticated_principals(origin=origin) >= min_count
+
+
 def _is_empty_collection_body(body: str) -> bool:
     """Detect silent authorization filtering (e.g. ``[]``, ``{"data": []}``, ``null``)."""
     stripped = (body or "").strip()

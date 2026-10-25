@@ -771,6 +771,15 @@ _DISCOVERY_EXCLUDED_TOOLS: frozenset[str] = frozenset(
     {
         "create_vulnerability_report",
         "create_dependency_report",
+        "create_agent",
+        "stop_agent",
+    }
+)
+
+_VALIDATION_EXCLUDED_TOOLS: frozenset[str] = frozenset(
+    {
+        "create_agent",
+        "stop_agent",
     }
 )
 
@@ -815,7 +824,7 @@ def _filter_tools_for_role(
     report_tool_name: str,
 ) -> list[Tool]:
     """Filter base tools according to the agent's assigned role."""
-    if role is None or role in {"general", "validation"}:
+    if role is None or role == "general":
         return list(tools)
     if role == "coordinator":
         excluded = _COORDINATOR_EXCLUDED_TOOLS | {report_tool_name}
@@ -823,6 +832,8 @@ def _filter_tools_for_role(
     if role == "discovery":
         excluded = _DISCOVERY_EXCLUDED_TOOLS | {report_tool_name}
         return [t for t in tools if t.name not in excluded]
+    if role == "validation":
+        return [t for t in tools if t.name not in _VALIDATION_EXCLUDED_TOOLS]
     if role == "reporting":
         return [t for t in tools if t.name not in _REPORTING_EXCLUDED_TOOLS]
     return list(tools)
@@ -892,6 +903,10 @@ def build_metis_agent(
     if is_root:
         tools: list[Tool] = [*base_tools, *agent_tools, finish_tool]
     else:
+        # Specialist subagents must not spawn subagents unless role="coordinator"
+        if resolved_role != "coordinator":
+            base_tools = [t for t in base_tools if t.name not in {"create_agent", "stop_agent"}]
+            agent_tools = [t for t in agent_tools if t.name not in {"create_agent", "stop_agent"}]
         tools = [*base_tools, *agent_tools, agent_finish]
     _ensure_unique_tool_names(tools)
     tools = [
