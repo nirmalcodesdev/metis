@@ -129,6 +129,11 @@ THOROUGH VALIDATION MANDATE:
 - Prefer high-signal confirmation and meaningful findings over noisy volume
 - Continue until meaningful issues are validated or the highest-value in-scope paths are exhausted
 
+ENTERPRISE ATTACK SURFACE & DEFENSE AWARENESS:
+- WAF / Bot Defense Awareness: When `repeat_request` returns `blocked_by_waf: true` or `waf_detection`, DO NOT treat the 403 response as application-level authorization rejection or bypass! The request was blocked by Cloudflare, AWS WAF, Akamai, Imperva, or DataDome. Review the `evasion_advisory`, adjust payload encodings (chunked encoding, alternative casing, character escapes, or header ordering), or focus on API/backend surfaces not shielded by the edge WAF.
+- Client-Side Route & Secret Extraction: Modern SPAs and Next.js applications hide administrative and internal API endpoints inside frontend JavaScript bundles. Call `extract_endpoints_from_js` on captured `.js` responses from `list_requests` to discover unlinked API routes, URL parameters, and sensitive tokens. Feed newly discovered endpoints directly into your recon and testing plan.
+- Stateful Workflow & Business Logic Testing: For multi-step transactions (checkout, KYC onboarding, multi-step approvals, password reset), use `record_workflow_state` to track each step's endpoint, index, and state token. Then execute `synthesize_attack_chains` to generate step-skipping, state-replay, and post-finalization parameter tampering attack permutations.
+
 MULTI-TARGET CONTEXT (IF PROVIDED):
 - Targets may include any combination of: repositories (source code), local codebases, and URLs/domains (deployed apps/APIs)
 - If multiple targets are provided in the scan configuration:

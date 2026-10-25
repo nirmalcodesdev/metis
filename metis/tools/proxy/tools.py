@@ -8,6 +8,7 @@ import functools
 import json
 import logging
 import re
+import urllib.parse
 from dataclasses import is_dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -505,6 +506,19 @@ def _format_replay_tool_result(replay: dict[str, Any]) -> str:
     }
     if replay.get("diff_from_baseline") is not None:
         payload["diff_from_baseline"] = replay["diff_from_baseline"]
+        waf_diff = replay["diff_from_baseline"].get("waf_detection")
+        if waf_diff:
+            payload["blocked_by_waf"] = True
+            payload["waf_detection"] = waf_diff
+    elif response:
+        waf = caido_api.detect_waf_block(
+            int(response.get("status_code") or 0),
+            response.get("headers"),
+            str(response.get("body") or ""),
+        )
+        if waf:
+            payload["blocked_by_waf"] = True
+            payload["waf_detection"] = waf
     if replay.get("error"):
         payload["error"] = replay["error"]
     return json.dumps(payload, ensure_ascii=False, default=str)
@@ -720,3 +734,158 @@ async def scope_rules(
         )
     except Exception as exc:  # noqa: BLE001
         return _err("scope_rules", exc)
+
+
+_STATIC_EXTENSIONS = (
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".svg",
+    ".webp",
+    ".ico",
+    ".woff",
+    ".woff2",
+    ".ttf",
+    ".eot",
+    ".css",
+    ".map",
+)
+
+_ENDPOINT_PATTERNS = [
+    re.compile(
+        r"""(?:"|'|`)(/(?:api|v[0-9]+|rest|graphql|auth|users|admin|internal|webhook|v1|v2|v3|oauth|public)[a-zA-Z0-9_\-./?=&%#]*)["'`]"""
+    ),
+    re.compile(
+        r"""(?:"|'|`)(/(?:[a-zA-Z0-9_\-]+/){1,}[a-zA-Z0-9_\-]+(?:\.[a-zA-Z0-9]+)?)["'`]"""
+    ),
+    re.compile(
+        r"""(?:path|page|url|endpoint|route)\s*[:=]\s*["'`](/[a-zA-Z0-9_\-./?=&%#]*)["'`]"""
+    ),
+]
+
+_SECRET_PATTERN = re.compile(
+    r"""(?:api[_-]?key|secret|token|bearer|access[_-]?token|auth[_-]?token)\s*[:=]\s*['"]([a-zA-Z0-9_\-./+=]{16,})['"]""",
+    re.IGNORECASE,
+)
+
+_PARAM_PATTERNS = [
+    re.compile(r"""[?&]([a-zA-Z0-9_\-]{2,32})="""),
+    re.compile(
+        r"""\b(?:searchParams|params|url|query|req|request|\w+)\.get\(['"]([a-zA-Z0-9_\-]{2,32})['"]\)"""
+    ),
+]
+
+
+def _scan_js_endpoints(content: str, base_url: str | None) -> list[str]:
+    discovered: set[str] = set()
+    for pattern in _ENDPOINT_PATTERNS:
+        for match in pattern.finditer(content):
+            ep = match.group(1).strip().rstrip(".,;)}]'\"`")
+            if ep.startswith("//") or not ep.startswith("/"):
+                continue
+            if any(ep.lower().endswith(ext) for ext in _STATIC_EXTENSIONS):
+                continue
+            if len(ep) < 3 or len(ep) > 200:
+                continue
+            if base_url:
+                ep = urllib.parse.urljoin(base_url, ep)
+            discovered.add(ep)
+    return sorted(discovered)[:200]
+
+
+def _scan_js_params(content: str) -> list[str]:
+    discovered: set[str] = set()
+    for pattern in _PARAM_PATTERNS:
+        for match in pattern.finditer(content):
+            p = match.group(1).strip()
+            if 2 <= len(p) <= 32:
+                discovered.add(p)
+    return sorted(discovered)[:100]
+
+
+def _scan_js_secrets(content: str) -> list[dict[str, Any]]:
+    secrets: list[dict[str, Any]] = []
+    ignored = ("undefined", "null", "bearer", "example", "placeholder", "xxx")
+    for match in _SECRET_PATTERN.finditer(content):
+        val = match.group(1).strip()
+        val_lower = val.lower()
+        if any(ign in val_lower for ign in ignored):
+            continue
+        masked = f"{val[:4]}...{val[-4:]}" if len(val) >= 8 else "***"
+        secrets.append({"type": "token_or_secret", "masked_preview": masked, "length": len(val)})
+        if len(secrets) >= 10:
+            break
+    return secrets
+
+
+@function_tool(timeout=60)
+async def extract_endpoints_from_js(
+    ctx: RunContextWrapper,
+    request_id: str | None = None,
+    js_content: str | None = None,
+    base_url: str | None = None,
+) -> str:
+    """Extract hidden API endpoints, routes, parameters, and secrets from JavaScript.
+
+    Parses client-side JavaScript (e.g. Next.js chunks, React bundles, Webpack packs)
+    to discover hidden attack surfaces: REST routes, internal GraphQL endpoints,
+    admin paths, URL parameters, and sensitive credentials/tokens.
+
+    Args:
+        request_id: Optional ID of a captured HTTP response from ``list_requests``
+            containing JavaScript.
+        js_content: Optional raw JavaScript string to analyze directly without
+            fetching a captured response.
+        base_url: Optional base URL (e.g. "https://target.com") used to resolve
+            relative paths to full URLs.
+    """
+    try:
+        content = js_content
+        if not content and request_id:
+            client = await _ctx_client(ctx)
+            if client is None:
+                return _no_client()
+            result = await _call(
+                client,
+                lambda client: caido_api.get_request_with_client(
+                    client, request_id, part="response"
+                ),
+            )
+            if result is None or result.response is None or result.response.raw is None:
+                return json.dumps(
+                    {"success": False, "error": f"Response {request_id} not found or empty"},
+                    ensure_ascii=False,
+                    default=str,
+                )
+            resp = caido_api.parse_raw_response(result.response.raw)
+            content = resp.get("body") or result.response.raw.decode("utf-8", errors="replace")
+
+        if not content or not content.strip():
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": "Either request_id or non-empty js_content must be provided",
+                },
+                ensure_ascii=False,
+                default=str,
+            )
+
+        endpoints = _scan_js_endpoints(content, base_url)
+        params = _scan_js_params(content)
+        secrets = _scan_js_secrets(content)
+
+        return json.dumps(
+            {
+                "success": True,
+                "total_endpoints": len(endpoints),
+                "endpoints": endpoints,
+                "total_parameters": len(params),
+                "parameters": params,
+                "potential_secrets": secrets,
+            },
+            ensure_ascii=False,
+            default=str,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _err("extract_endpoints_from_js", exc)

@@ -554,6 +554,7 @@ def register_principal(
     name: str,
     role: str | None = None,
     tenant_id: str | None = None,
+    csrf_token: str | None = None,
     origin: str | None = None,
     auth_headers: dict[str, str] | None = None,
     cookies: dict[str, str] | None = None,
@@ -574,6 +575,7 @@ def register_principal(
         role: Privilege level or role of the account (e.g. ``member``, ``admin``).
             Optional when updating an already-registered principal.
         tenant_id: Optional organization or tenant identifier this principal belongs to.
+        csrf_token: Optional anti-CSRF token to substitute during state-changing replays.
         origin: Optional hostname or URL (e.g. ``https://sub.example.com``) to scope
             ``auth_headers`` and ``cookies`` to a specific domain/subdomain.
         auth_headers: Optional HTTP auth headers map (e.g. ``{"Authorization": "Bearer ..."}``).
@@ -611,6 +613,7 @@ def register_principal(
             "name": key,
             "role": role_clean,
             "tenant_id": (tenant_id or "").strip() or existing.get("tenant_id"),
+            "csrf_token": (csrf_token or "").strip() or existing.get("csrf_token"),
             "username": (username or "").strip() or existing.get("username"),
             "password": password if password is not None else existing.get("password"),
             "totp_secret": (totp_secret or "").strip() or existing.get("totp_secret"),
@@ -804,6 +807,61 @@ def _overlay_principal_headers(
     return stripped
 
 
+def _substitute_csrf_in_body(body: str, target_csrf: str) -> str:
+    """Replace anti-CSRF tokens inside JSON or form bodies."""
+    try:
+        parsed_body = json.loads(body)
+        if isinstance(parsed_body, dict):
+            updated = False
+            for csrf_key in ("csrf_token", "csrfToken", "_csrf", "authenticity_token", "token"):
+                if csrf_key in parsed_body:
+                    parsed_body[csrf_key] = target_csrf
+                    updated = True
+            if updated:
+                return json.dumps(parsed_body)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        pass
+
+    result = body
+    for csrf_key in ("csrf_token", "csrfToken", "_csrf", "authenticity_token"):
+        pattern = rf"({csrf_key}=)([^&]+)"
+        if re.search(pattern, result, re.IGNORECASE):
+            result = re.sub(pattern, rf"\g<1>{target_csrf}", result, flags=re.IGNORECASE)
+    return result
+
+
+def _substitute_principal_tokens(
+    headers: dict[str, str],
+    body: str | None,
+    source_rec: dict[str, Any] | None,
+    target_rec: dict[str, Any] | None,
+) -> tuple[dict[str, str], str | None]:
+    """Substitute anti-CSRF tokens and tenant IDs when pivoting to another principal."""
+    if target_rec is None:
+        return headers, body
+
+    new_headers = dict(headers)
+    new_body = body
+
+    target_csrf = str(target_rec.get("csrf_token") or "").strip()
+    if target_csrf:
+        for h in list(new_headers.keys()):
+            if h.lower() in ("x-csrf-token", "x-xsrf-token", "csrf-token", "x-csrf", "x-csrftoken"):
+                new_headers[h] = target_csrf
+
+        if new_body:
+            new_body = _substitute_csrf_in_body(new_body, target_csrf)
+
+    target_tenant = str(target_rec.get("tenant_id") or "").strip()
+    source_tenant = str((source_rec or {}).get("tenant_id") or "").strip()
+    if target_tenant and source_tenant and target_tenant != source_tenant:
+        for h in list(new_headers.keys()):
+            if h.lower() in ("x-tenant-id", "x-tenant", "x-org-id", "x-organization-id"):
+                new_headers[h] = target_tenant
+
+    return new_headers, new_body
+
+
 @function_tool
 async def replay_across_principals(
     ctx: RunContextWrapper,
@@ -865,11 +923,14 @@ async def replay_across_principals(
 
         async def _send_for(rec: dict[str, Any] | None) -> dict[str, Any]:
             hdrs = _overlay_principal_headers(components["headers"], rec, target_url=full_url)
+            body = components["body"]
+            if rec is not None and rec.get("name") != owner_rec.get("name"):
+                hdrs, body = _substitute_principal_tokens(hdrs, body, owner_rec, rec)
             conn, raw_bytes = caido_api.build_raw_request(
                 method=components["method"],
                 url=full_url,
                 headers=hdrs,
-                body=components["body"],
+                body=body,
             )
             replay_res = await caido_api.replay_send_raw(
                 caido_client, raw=raw_bytes, connection=conn

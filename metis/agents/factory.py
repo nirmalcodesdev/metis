@@ -56,7 +56,9 @@ from metis.tools.output_store import bound_and_store, bound_text
 from metis.tools.primitives.tools import (
     link_primitive_to_vulnerability,
     list_primitives,
+    list_workflow_states,
     record_primitive,
+    record_workflow_state,
     synthesize_attack_chains,
 )
 from metis.tools.principals.tools import (
@@ -67,6 +69,7 @@ from metis.tools.principals.tools import (
     replay_across_principals,
 )
 from metis.tools.proxy.tools import (
+    extract_endpoints_from_js,
     list_requests,
     list_sitemap,
     repeat_request,
@@ -676,6 +679,8 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     list_primitives,
     synthesize_attack_chains,
     link_primitive_to_vulnerability,
+    record_workflow_state,
+    list_workflow_states,
     verify_boolean_differential,
     verify_timing_differential,
     verify_canary_or_math,
@@ -696,6 +701,7 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     list_requests,
     view_request,
     repeat_request,
+    extract_endpoints_from_js,
     list_sitemap,
     view_sitemap_entry,
     scope_rules,

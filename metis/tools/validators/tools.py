@@ -62,13 +62,72 @@ _GROUND_TRUTH_SIGNATURES: dict[str, tuple[re.Pattern[str], ...]] = {
     ),
 }
 
+_VOLATILE_JSON_KEYS: frozenset[str] = frozenset(
+    {
+        "csrf",
+        "csrf_token",
+        "csrftoken",
+        "_csrf",
+        "authenticity_token",
+        "token",
+        "nonce",
+        "timestamp",
+        "time",
+        "ts",
+        "updated_at",
+        "created_at",
+        "request_id",
+        "trace_id",
+        "span_id",
+        "elapsed_ms",
+        "duration",
+    }
+)
+
+_HTML_NONCE_PATTERN = re.compile(r"""\snonce=["'][^"']+["']""", re.IGNORECASE)
+_HTML_CSRF_INPUT_PATTERN = re.compile(
+    r"""<input[^>]+name=["'](?:csrf_token|_csrf|authenticity_token)["'][^>]*>""",
+    re.IGNORECASE,
+)
+
+
+def _mask_json_ast(data: Any) -> Any:
+    if isinstance(data, dict):
+        masked: dict[str, Any] = {}
+        for k in sorted(data.keys()):
+            k_lower = str(k).lower()
+            if any(
+                vkey == k_lower or k_lower.endswith(f"_{vkey}") for vkey in _VOLATILE_JSON_KEYS
+            ):
+                masked[k] = "<VOLATILE_KEY>"
+            else:
+                masked[k] = _mask_json_ast(data[k])
+        return masked
+    if isinstance(data, list):
+        return [_mask_json_ast(item) for item in data]
+    return data
+
 
 def normalize_dynamic_response(body: str) -> str:
-    """Strip volatile nonces, UUIDs, and timestamps from an HTTP response body."""
-    normalized = body or ""
+    """Strip volatile nonces, UUIDs, timestamps, and order discrepancies from response body."""
+    raw = (body or "").strip()
+    if not raw:
+        return ""
+
+    if raw.startswith(("{", "[")):
+        try:
+            parsed = json.loads(raw)
+            canonical = _mask_json_ast(parsed)
+            raw = json.dumps(canonical, sort_keys=True, ensure_ascii=False)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            pass
+
+    raw = _HTML_NONCE_PATTERN.sub("", raw)
+    raw = _HTML_CSRF_INPUT_PATTERN.sub("<CSRF_INPUT>", raw)
+
     for pattern, placeholder in _DYNAMIC_TOKEN_PATTERNS:
-        normalized = pattern.sub(placeholder, normalized)
-    return normalized.strip()
+        raw = pattern.sub(placeholder, raw)
+    return raw.strip()
 
 
 def _text_similarity(a: str, b: str) -> float:

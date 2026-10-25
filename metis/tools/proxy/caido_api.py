@@ -361,6 +361,98 @@ def apply_modifications(
     }
 
 
+def detect_waf_block(
+    status_code: int,
+    headers: dict[str, Any] | None = None,
+    body: str | None = None,
+) -> dict[str, Any] | None:
+    """Classify whether an HTTP response was blocked by a WAF or bot defense product."""
+    if status_code not in (403, 406, 429, 503):
+        return None
+    headers_lower = {str(k).lower(): str(v).lower() for k, v in (headers or {}).items()}
+    body_str = (body or "")[:8192].lower()
+
+    waf_name = None
+    waf_reason = None
+    evasion_advice = None
+
+    # Cloudflare
+    if "cf-ray" in headers_lower or "cloudflare" in headers_lower.get("server", ""):
+        cf_patterns = (
+            "attention required! | cloudflare",
+            "error code: 1020",
+            "cf-browser-verification",
+            "challenge-platform",
+            "cloudflare ray id",
+        )
+        if any(sig in body_str for sig in cf_patterns):
+            waf_name = "Cloudflare WAF / Bot Management"
+            waf_reason = "Cloudflare challenge or security block triggered."
+            evasion_advice = (
+                "Avoid automated User-Agents, reduce concurrency, or inspect origin IP routing."
+            )
+    # AWS WAF
+    if not waf_name and (
+        "x-amzn-errortype" in headers_lower
+        or ("request blocked" in body_str and "aws waf" in body_str)
+    ):
+        waf_name = "AWS WAF"
+        waf_reason = "AWS WAF WebACL rule blocked request body or headers."
+        evasion_advice = (
+            "Test chunked encoding, parameter pollution, case variation, or alternate encodings."
+        )
+    # Akamai
+    if (
+        not waf_name
+        and (
+            "akamai" in headers_lower.get("server", "")
+            or "x-akamai-transformed" in headers_lower
+            or "reference&#32;&#35;" in body_str
+            or "reference #" in body_str
+        )
+        and ("access denied" in body_str or status_code == 403)
+    ):
+        waf_name = "Akamai App & API Protector / Kona"
+        waf_reason = "Akamai Kona / Web Application Protector denied access with reference ID."
+        evasion_advice = "Check path normalization, URL encoding variations, and header order."
+    # Imperva / Incapsula
+    if not waf_name and (
+        "x-iinfo" in headers_lower
+        or "incapsula" in headers_lower.get("x-cdn", "")
+        or "incapsula incident id" in body_str
+    ):
+        waf_name = "Imperva / Incapsula"
+        waf_reason = "Imperva rule triggered with incident code."
+        evasion_advice = (
+            "Inspect blocked keywords, test payload chunking or unicode escape variations."
+        )
+    # DataDome
+    if not waf_name and (
+        "x-datadome" in headers_lower
+        or "datadome" in body_str
+        or "captcha-delivery.com" in body_str
+    ):
+        waf_name = "DataDome Bot Protection"
+        waf_reason = "DataDome classified request as automated bot activity."
+        evasion_advice = "Coordinate headless browser emulation or slow request rate."
+    # F5 ASM
+    if not waf_name and (
+        "the requested url was rejected. please consult with your administrator" in body_str
+    ):
+        waf_name = "F5 BIG-IP ASM"
+        waf_reason = "F5 BIG-IP Application Security Manager block page."
+        evasion_advice = "Inspect support ID, avoid null bytes, test parameter tampering."
+
+    if waf_name:
+        return {
+            "blocked_by_waf": True,
+            "waf_provider": waf_name,
+            "reason": waf_reason,
+            "evasion_advisory": evasion_advice,
+        }
+    return None
+
+
 def compute_response_diff(
     baseline_resp: dict[str, Any] | None,
     replay_resp: dict[str, Any] | None,
@@ -402,7 +494,7 @@ def compute_response_diff(
         {needle for needle in candidate_needles if needle in rep_body and needle not in base_body}
     )
 
-    return {
+    diff: dict[str, Any] = {
         "baseline_status_code": base_status,
         "replay_status_code": rep_status,
         "status_changed": base_status != rep_status,
@@ -412,6 +504,12 @@ def compute_response_diff(
         "body_similarity_ratio": similarity,
         "reflected_modifications": reflected,
     }
+
+    waf = detect_waf_block(rep_status, replay_resp.get("headers"), rep_body)
+    if waf:
+        diff["waf_detection"] = waf
+
+    return diff
 
 
 _REPLAY_SEND_TIMEOUT_SECONDS = 30.0

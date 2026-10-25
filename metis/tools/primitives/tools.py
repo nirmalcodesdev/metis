@@ -78,15 +78,17 @@ _CHAIN_SUGGESTIONS: dict[str, list[str]] = {
 
 _primitives_storage: dict[str, dict[str, Any]] = {}
 _primitive_links: dict[str, list[dict[str, Any]]] = {}
+_workflow_states: dict[str, list[dict[str, Any]]] = {}
 _primitives_lock = threading.RLock()
 _primitives_path: Path | None = None
 
 
 def clear_primitives() -> None:
-    """Clear all stored primitives and links."""
+    """Clear all stored primitives, links, and workflow states."""
     with _primitives_lock:
         _primitives_storage.clear()
         _primitive_links.clear()
+        _workflow_states.clear()
 
 
 def hydrate_primitives_from_disk(state_dir: Path) -> None:
@@ -96,6 +98,7 @@ def hydrate_primitives_from_disk(state_dir: Path) -> None:
     with _primitives_lock:
         _primitives_storage.clear()
         _primitive_links.clear()
+        _workflow_states.clear()
         if not _primitives_path.exists():
             return
         try:
@@ -126,10 +129,20 @@ def hydrate_primitives_from_disk(state_dir: Path) -> None:
                     if isinstance(lid, str) and isinstance(entries, list)
                 }
             )
+        raw_wf = data.get("workflow_states", {})
+        if isinstance(raw_wf, dict):
+            _workflow_states.update(
+                {
+                    k: list(v)
+                    for k, v in raw_wf.items()
+                    if isinstance(k, str) and isinstance(v, list)
+                }
+            )
         logger.info(
-            "primitives hydrated from %s (%d entr(ies))",
+            "primitives hydrated from %s (%d entr(ies), %d workflow(s))",
             _primitives_path,
             len(_primitives_storage),
+            len(_workflow_states),
         )
 
 
@@ -140,7 +153,11 @@ def _persist_locked() -> None:
         return
     try:
         payload = json.dumps(
-            {"primitives": _primitives_storage, "links": _primitive_links},
+            {
+                "primitives": _primitives_storage,
+                "links": _primitive_links,
+                "workflow_states": _workflow_states,
+            },
             ensure_ascii=False,
             default=str,
         )
@@ -493,6 +510,64 @@ def _synthesize_misc_chains(
     return chains
 
 
+def _synthesize_workflow_chains(
+    workflows: dict[str, list[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    chains: list[dict[str, Any]] = []
+    for wf_name, raw_steps in workflows.items():
+        if len(raw_steps) < 2:
+            continue
+        sorted_steps = sorted(raw_steps, key=lambda s: int(s.get("step_index", 0)))
+        first_step = sorted_steps[0]
+        last_step = sorted_steps[-1]
+        step_names = " -> ".join(
+            str(s.get("step_name", s.get("step_index"))) for s in sorted_steps
+        )
+        chains.append(
+            _build_chain_candidate(
+                chain_type="workflow_step_skipping_bypass",
+                title=f"Workflow Step Skipping: {wf_name} ({step_names})",
+                target_severity="high",
+                primitives=[],
+                steps=[
+                    f"1. Start multi-step workflow '{wf_name}' at step 1 "
+                    f"({first_step.get('step_name')}) via {first_step.get('method')} "
+                    f"{first_step.get('endpoint')}.",
+                    f"2. Skip intermediate verification/payment steps and replay the terminal step "
+                    f"({last_step.get('step_name')}) directly via {last_step.get('method')} "
+                    f"{last_step.get('endpoint')}.",
+                    "3. Inspect whether server completes state transition or fulfillment "
+                    "without validating prior steps.",
+                ],
+                verification_oracle=(
+                    "Terminal workflow state accepted or processed without prerequisite completion."
+                ),
+                recommended_skills=["attack_chaining", "business_logic"],
+            )
+        )
+        chains.append(
+            _build_chain_candidate(
+                chain_type="workflow_post_validation_tampering",
+                title=f"Workflow Post-Validation Parameter Tampering: {wf_name}",
+                target_severity="high",
+                primitives=[],
+                steps=[
+                    f"1. Progress workflow '{wf_name}' through validation "
+                    "up to final confirmation.",
+                    "2. Replay an earlier step's mutation request (e.g. price, quantity, discount) "
+                    "before final commit.",
+                    "3. Complete finalization to verify if transaction commits "
+                    "with tampered state.",
+                ],
+                verification_oracle=(
+                    "Transaction finalizes with mutated attributes rather than validated snapshot."
+                ),
+                recommended_skills=["attack_chaining", "business_logic"],
+            )
+        )
+    return chains
+
+
 @function_tool(strict_mode=False)
 def synthesize_attack_chains(
     focus_primitive_id: str | None = None,
@@ -509,6 +584,7 @@ def synthesize_attack_chains(
     """
     with _primitives_lock:
         items = [dict(p) for p in _primitives_storage.values()]
+        workflows_snapshot = {k: list(v) for k, v in _workflow_states.items()}
 
     if focus_primitive_id and focus_primitive_id.strip():
         f_id = focus_primitive_id.strip()
@@ -547,6 +623,7 @@ def synthesize_attack_chains(
             by_type.get("cspt_sink", []),
         )
     )
+    chains.extend(_synthesize_workflow_chains(workflows_snapshot))
 
     sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
     chains.sort(
@@ -617,3 +694,84 @@ def link_primitive_to_vulnerability(
             "link": entry,
         }
     )
+
+
+@function_tool(strict_mode=False)
+def record_workflow_state(
+    workflow_name: str,
+    step_index: int,
+    step_name: str,
+    endpoint: str,
+    method: str = "POST",
+    required_params: dict[str, Any] | None = None,
+    state_token: str | None = None,
+    notes: str | None = None,
+) -> str:
+    """Record a step in a multi-step business workflow or transaction state machine.
+
+    Enables testing of business logic flaws, step-skipping, and transaction tampering
+    across multi-step processes (e.g. checkout, password reset, KYC onboarding, approvals).
+
+    Args:
+        workflow_name: Identifier for the overall business workflow (e.g. ``checkout``,
+            ``kyc_verification``).
+        step_index: Sequential 1-based index of this step in the normal business flow.
+        step_name: Descriptive name of the step (e.g. ``select_items``, ``enter_payment``,
+            ``confirm_order``).
+        endpoint: API route or URL path executed in this step (e.g. ``/api/v1/checkout/confirm``).
+        method: HTTP method used for this step (e.g. ``POST``, ``PUT``, ``GET``).
+        required_params: Dict of key parameters or payload attributes submitted at this step.
+        state_token: Optional state identifier, transaction UUID, or signed state ticket observed.
+        notes: Optional context regarding state transition conditions or validation rules.
+    """
+    wf = (workflow_name or "").strip()
+    if not wf:
+        return json.dumps({"success": False, "error": "workflow_name cannot be empty"})
+
+    step_entry = {
+        "step_index": int(step_index),
+        "step_name": (step_name or "").strip(),
+        "endpoint": (endpoint or "").strip(),
+        "method": (method or "POST").upper().strip(),
+        "required_params": required_params or {},
+        "state_token": state_token,
+        "notes": notes,
+        "recorded_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
+    }
+    with _primitives_lock:
+        existing = _workflow_states.setdefault(wf, [])
+        updated = False
+        for idx, entry in enumerate(existing):
+            if entry.get("step_index") == step_entry["step_index"]:
+                existing[idx] = step_entry
+                updated = True
+                break
+        if not updated:
+            existing.append(step_entry)
+        existing.sort(key=lambda s: int(s.get("step_index", 0)))
+        _persist_locked()
+
+    return json.dumps(
+        {
+            "success": True,
+            "workflow_name": wf,
+            "step": step_entry,
+            "total_steps": len(_workflow_states[wf]),
+        }
+    )
+
+
+@function_tool(strict_mode=False)
+def list_workflow_states(
+    workflow_name: str | None = None,
+) -> str:
+    """List recorded multi-step business workflows and their sequenced state transitions.
+
+    Args:
+        workflow_name: Optional workflow name to filter by. If omitted, returns all workflows.
+    """
+    with _primitives_lock:
+        if workflow_name and workflow_name.strip():
+            wf = workflow_name.strip()
+            return json.dumps({wf: _workflow_states.get(wf, [])})
+        return json.dumps(_workflow_states)
