@@ -198,7 +198,7 @@ const (
 func newChatInput() textarea.Model {
 	input := textarea.New()
 	input.ShowLineNumbers = false
-	input.CharLimit = 5000
+	input.CharLimit = 0
 	input.MaxHeight = maxInputLines
 	input.SetHeight(1)
 	input.KeyMap.InsertNewline = key.NewBinding(
