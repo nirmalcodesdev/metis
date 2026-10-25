@@ -464,7 +464,11 @@ def detect_waf_block(
             waf_name = "Cloudflare WAF / Bot Management"
             waf_reason = "Cloudflare challenge or security block triggered."
             evasion_advice = (
-                "Avoid automated User-Agents, reduce concurrency, or inspect origin IP routing."
+                "Cloudflare edge block detected. 1) Call discover_origin_ip to find backend IP, "
+                "2) Call harvest_browser_telemetry_cookies to solve cf_clearance challenge, "
+                "3) If Turnstile is present call wait_for_user, "
+                "4) Use repeat_request(transmute_zone='multipart') or "
+                "generate_waf_evasion_variants."
             )
     # AWS WAF
     if not waf_name and (
@@ -489,7 +493,13 @@ def detect_waf_block(
     ):
         waf_name = "Akamai App & API Protector / Kona"
         waf_reason = "Akamai Kona / Web Application Protector denied access with reference ID."
-        evasion_advice = "Check path normalization, URL encoding variations, and header order."
+        evasion_advice = (
+            "Akamai edge block detected. 1) Call discover_origin_ip to find backend IP, "
+            "2) Call harvest_browser_telemetry_cookies to solve _abck sensor token, "
+            "3) If CAPTCHA is present call wait_for_user, "
+            "4) Use repeat_request(transmute_zone='multipart') or "
+            "generate_waf_evasion_variants."
+        )
     # Imperva / Incapsula
     if not waf_name and (
         "x-iinfo" in headers_lower
@@ -519,11 +529,24 @@ def detect_waf_block(
         evasion_advice = "Inspect support ID, avoid null bytes, test parameter tampering."
 
     if waf_name:
+        actions = []
+        if "Akamai" in waf_name or "Cloudflare" in waf_name:
+            actions = [
+                "discover_origin_ip",
+                "harvest_browser_telemetry_cookies",
+                "generate_waf_evasion_variants",
+            ]
+        elif "AWS" in waf_name or "Imperva" in waf_name or "F5" in waf_name:
+            actions = [
+                "generate_waf_evasion_variants",
+                "repeat_request(transmute_zone='multipart')",
+            ]
         return {
             "blocked_by_waf": True,
             "waf_provider": waf_name,
             "reason": waf_reason,
             "evasion_advisory": evasion_advice,
+            "recommended_actions": actions,
         }
     return None
 
