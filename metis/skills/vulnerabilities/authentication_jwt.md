@@ -1,175 +1,161 @@
 ---
-name: authentication-jwt
-description: JWT and OIDC security testing covering token forgery, algorithm confusion, and claim manipulation
+name: authentication_jwt
+description: Authentication and JWT security testing covering token forgery, algorithm confusion, and session bypass
 ---
 
-# Authentication / JWT / OIDC
+# Authentication & Broken Auth Specialist Playbook
 
-JWT/OIDC failures often enable token forgery, token confusion, cross-service acceptance, and durable account takeover. Do not trust headers, claims, or token opacity without strict validation bound to issuer, audience, key, and context.
+Authentication vulnerabilities allow attackers to bypass login gates, forge identity tokens,
+impersonate legitimate users, or escalate privileges across an application. As an autonomous
+penetration testing agent, your objective is to discover, validate, and document authentication
+flaws using deterministic differential proofs, while distinguishing true backend acceptance
+from superficial client-side state.
 
-## Attack Surface
+## Core Rules for the Agent
 
-- Web/mobile/API authentication using JWT (JWS/JWE) and OIDC/OAuth2
-- Access vs ID tokens, refresh tokens, device/PKCE/Backchannel flows
-- First-party and microservices verification, gateways, and JWKS distribution
+1. **Client-Side Decoding is NOT Proof of Vulnerability**:
+   Decoding a JWT in a web browser or JavaScript console is normal behavior. To prove a JWT or
+   authentication vulnerability, you MUST prove that the **backend server** accepts an unsigned,
+   tampered, or forged token to authorize access to protected resources.
+2. **Execute the 4-Probe Differential Verification**:
+   To mathematically certify an authentication bypass, execute and capture 4 requests via Caido
+   `repeat_request`:
+   - **Baseline ($R_{\text{auth}}$)**: Valid authenticated request ($\rightarrow$ 200 OK).
+   - **Unauthenticated ($R_{\text{anon}}$)**: Request with no `Authorization` or cookie ($\rightarrow$ 401/403).
+   - **Invalid Control ($R_{\text{invalid}}$)**: Request with a junk/corrupted signature ($\rightarrow$ 401/403).
+   - **Forged Probe ($R_{\text{forged}}$)**: Request with the forged/tampered token ($\rightarrow$ 200 OK).
+   If $R_{\text{anon}}$ or $R_{\text{invalid}}$ returns 200 OK, the endpoint has missing auth, not a
+   token forgery flaw.
+3. **Capture Exact HTTP Exchange IDs**:
+   Always record the Caido `request_id` values for the baseline, controls, and successful forged
+   probe to attach to `http_exchange_ids`.
 
-## Reconnaissance
+---
 
-### Endpoints
+## 1. Multi-Tier Authentication Waterfall & Origin-Scoped Sessions
 
-- Well-known: `/.well-known/openid-configuration`, `/oauth2/.well-known/openid-configuration`
-- Keys: `/jwks.json`, rotating key endpoints, tenant-specific JWKS
-- Auth: `/authorize`, `/token`, `/introspect`, `/revoke`, `/logout`, device code endpoints
-- App: `/login`, `/callback`, `/refresh`, `/me`, `/session`, `/impersonate`
+When onboarding or testing across multiple subdomains (`app.target.com`, `admin.target.com`,
+`auth.target.com`):
 
-### Token Features
+1. **Tier 1 - Origin-Scoped Vault Check**:
+   Call `list_principals(origin=...)` to check if a valid session already exists for the specific
+   host. If SSO cookies are present, navigate to `/login` in `agent-browser` to test silent OIDC
+   delegation.
+2. **Tier 2 - Stored Credentials & Dynamic TOTP**:
+   If credentials exist in `list_principals()`, authenticate against the target login endpoint. If
+   a TOTP 2FA code is prompted, call `generate_totp_code(principal_name=...)` to generate a live
+   RFC 6238 code.
+3. **Tier 3 - Autonomous Dual-User Registration**:
+   If no principals are present and registration is open (`/register`, `/signup`), autonomously
+   register two independent accounts:
+   - Register `user_a` (Role: Member) $\rightarrow$ Call `register_principal(name="user_a", ...)`
+   - Register `user_b` (Role: Member) $\rightarrow$ Call `register_principal(name="user_b", ...)`
+   These two principals provide the baseline required for privilege separation testing.
+4. **Tier 4 - JIT Operator Session Handoff**:
+   If blocked by CAPTCHA, bot protection, or hardware tokens, request an active session cookie or
+   token from the operator using `wait_for_user(reason=...)` and bind it via `register_principal`.
 
-- Headers: `{"alg":"RS256","kid":"...","typ":"JWT","jku":"...","x5u":"...","jwk":{...}}`
-- Claims: `{"iss":"...","aud":"...","azp":"...","sub":"user","scope":"...","exp":...,"nbf":...,"iat":...}`
-- Formats: JWS (signed), JWE (encrypted). Note unencoded payload option (`"b64":false`) and critical headers (`"crit"`)
+---
 
-## Key Vulnerabilities
+## 2. JWT Vulnerability Testing Methodology
 
-### Signature Verification
+### Step 1: JWT Inspection & Anatomy
+Extract JWT from `Authorization: Bearer <token>` or session cookies:
+- **Header**: Base64Url-encoded JSON (`{"alg":"RS256","typ":"JWT","kid":"..."}`)
+- **Payload**: Base64Url-encoded JSON (`{"sub":"123","role":"member","exp":...}`)
+- **Signature**: Cryptographic signature over `Header.Payload`
 
-- RS256→HS256 confusion: change alg to HS256 and use the RSA public key as HMAC secret if algorithm is not pinned
-- "none" algorithm acceptance: set `"alg":"none"` and drop the signature if libraries accept it
-- ECDSA malleability/misuse: weak verification settings accepting non-canonical signatures
+Inspect the `alg` header:
+- Is it asymmetric (`RS256`, `ES256`, `PS256`) or symmetric (`HS256`, `HS384`, `HS512`)?
+- Does it contain optional headers: `kid`, `jku`, `x5u`, `jwk`?
 
-### Header Manipulation
+### Step 2: Algorithm "None" Attack
+Some vulnerable JWT libraries accept the `none` algorithm, treating the token as unsigned:
 
-- **kid injection**: path traversal `../../../../keys/prod.key`, SQL/command/template injection in key lookup, or pointing to world-readable files
-- **jku/x5u abuse**: host attacker-controlled JWKS/X509 chain; if not pinned/whitelisted, server fetches and trusts attacker keys
-- **jwk header injection**: embed attacker JWK in header; some libraries prefer inline JWK over server-configured keys
-- **SSRF via remote key fetch**: exploit JWKS URL fetching to reach internal hosts
+1. Decode the token header and payload.
+2. Modify the header: `{"alg": "none", "typ": "JWT"}` (also test `None`, `NONE`, `noNe`).
+3. Modify the payload claims to elevate privileges (e.g. `"role": "admin"`, `"is_admin": true`,
+   or change `"sub"` to target user ID).
+4. Reassemble the token: `Base64Url(Header) + "." + Base64Url(Payload) + "."` (keep the trailing dot
+   with an empty signature).
+5. Send via Caido `repeat_request` and check if access is granted.
 
-### Key and Cache Issues
+### Step 3: RS256 to HS256 Algorithm Confusion
+When a server signs tokens using RSA (RS256) but fails to enforce that incoming tokens must use
+asymmetric verification:
 
-- JWKS caching TTL and key rollover: accept obsolete keys; race rotation windows; missing kid pinning → accept any matching kty/alg
-- Mixed environments: same secrets across dev/stage/prod; key reuse across tenants or services
-- Fallbacks: verification succeeds when kid not found by trying all keys or no keys (implementation bugs)
+1. Obtain the server's public key (from `/.well-known/jwks.json`, `/oauth/keys`, or public certificates).
+2. Change the token header to `{"alg": "HS256", "typ": "JWT"}`.
+3. Modify the payload claims as desired.
+4. Sign the token using HMAC-SHA256 (`HS256`), using the server's public key string (in PEM or raw
+   bytes format) as the secret HMAC key.
+5. Replay the request. If the backend uses the public key for verification without checking `alg`,
+   it treats the public key as the symmetric secret, verifying the forged signature!
 
-### Claims Validation Gaps
+### Step 4: Key ID (`kid`) Manipulation
+The `kid` header tells the server which key to retrieve:
 
-- iss/aud/azp not enforced: cross-service token reuse; accept tokens from any issuer or wrong audience
-- scope/roles fully trusted from token: server does not re-derive authorization; privilege inflation via claim edits when signature checks are weak
-- exp/nbf/iat not enforced or large clock skew tolerance; accept long-expired or not-yet-valid tokens
-- typ/cty not enforced: accept ID token where access token required (token confusion)
+- **Directory Traversal**: Set `"kid": "/dev/null"` or `"kid": "../../../../../dev/null"`. If the
+  library reads the key file from disk, it signs/verifies with an empty string (`""`). Sign the
+  token with HS256 using an empty string key.
+- **SQL Injection in `kid`**: If the `kid` is queried in a database (`SELECT key FROM keys WHERE kid = '...'`),
+  inject SQL: `"kid": "key1' UNION SELECT 'my_secret_key'-- -"` and sign with `my_secret_key`.
+- **Command Injection**: If `kid` is passed to a key retrieval script, test command delimiters.
 
-### Token Confusion and OIDC
+### Step 5: Header Injection (`jwk` / `jku` / `x5u`)
+- **Embedded JWK**: Inject an attacker-generated RSA public key directly into the header under `"jwk": {...}`.
+  If the server prioritizes the embedded key over its own keyring, sign the token with your matching
+  private key.
+- **JKU Abuse**: Point `"jku": "https://attacker.com/jwks.json"` to an external key server. If the
+  backend does not enforce a strict domain allowlist, it fetches and trusts the foreign key.
 
-- Access vs ID token swap: use ID token against APIs when they only verify signature but not audience/typ
-- OIDC mix-up: redirect_uri and client mix-ups causing tokens for Client A to be redeemed at Client B
-- PKCE downgrades: missing S256 requirement; accept plain or absent code_verifier
-- State/nonce weaknesses: predictable or missing → CSRF/logical interception of login
-- Device/Backchannel flows: codes and tokens accepted by unintended clients or services
+---
 
-### Refresh and Session
+## 3. Session & Access Control Flaws
 
-- Refresh token rotation not enforced: reuse old refresh token indefinitely; no reuse detection
-- Long-lived JWTs with no revocation: persistent access post-logout
-- Session fixation: bind new tokens to attacker-controlled session identifiers or cookies
+### Step 1: Missing Authentication on Sensitive Endpoints
+1. Enumerate administrative, billing, or export endpoints (`/api/admin/users`, `/api/billing/invoices`).
+2. Send request without any `Authorization` header or session cookies.
+3. If protected data or state modification occurs without authentication, report CWE-306.
 
-### Transport and Storage
+### Step 2: Session Fixation & Logout Invalidation
+1. **Session Fixation**: Verify whether the session identifier/cookie changes upon logging in. If the
+   pre-login cookie remains valid and authenticated post-login, the session is fixated.
+2. **Missing Invalidation on Logout**: Capture session token, issue `/logout`, and replay the token.
+   If the server still honors the session, report missing session revocation.
 
-- Token in localStorage/sessionStorage: susceptible to XSS exfiltration; cookie vs header trade-offs with SameSite/CSRF
-- Insecure CORS: wildcard origins with credentialed requests expose tokens and protected responses
-- TLS and cookie flags: missing Secure/HttpOnly; lack of mTLS or DPoP/"cnf" binding permits replay from another device
+### Step 3: Password Reset Token Weaknesses
+1. Request password resets for two accounts.
+2. Analyze the token format: Is it timestamp-based, sequential, MD5/SHA1 of known parameters
+   (`md5(email + timestamp)`), or guessable?
+3. Test **Host Header Injection**: Send a password reset request with `Host: attacker.com` or
+   `X-Forwarded-Host: attacker.com`. Verify whether the reset email link uses the poisoned host.
 
-## Advanced Techniques
+---
 
-### Microservices and Gateways
+## 4. Exploitation & Chaining
 
-- Audience mismatch: internal services verify signature but ignore aud → accept tokens for other services
-- Header trust: edge or gateway injects X-User-Id; backend trusts it over token claims
-- Asynchronous consumers: workers process messages with bearer tokens but skip verification on replay
+1. **Authentication Bypass to Full RCE / Admin Control**:
+   Forge an administrative JWT to access restricted administration endpoints, internal consoles,
+   or file upload functionalities.
+2. **Chaining IDOR with Auth Bypass**:
+   Use an authenticated low-privilege token to access session impersonation endpoints (`/api/impersonate?user_id=1`).
+3. **CORS Misconfiguration + Token Extraction**:
+   Use `synthesize_attack_chains` to link an overly permissive CORS header (`Access-Control-Allow-Origin: *`
+   with credentials) with private authentication endpoints to steal active tokens.
 
-### JWS Edge Cases
+---
 
-- Unencoded payload (b64=false) with crit header: libraries mishandle verification paths
-- Nested JWT (JWT-in-JWT) verification order errors; outer token accepted while inner claims ignored
+## 5. Verification Checklist Before Reporting
 
-## Special Contexts
+Before calling `create_vulnerability_report`, ensure your proof meets the highest evidentiary standard:
 
-### Mobile
-
-- Deep-link/redirect handling bugs leak codes/tokens; insecure WebView bridges exposing tokens
-- Token storage in plaintext files/SQLite/Keychain/SharedPrefs; backup/adb accessible
-
-### SSO Federation
-
-- Misconfigured trust between multiple IdPs/SPs, mixed metadata, or stale keys lead to acceptance of foreign tokens
-
-## Chaining Attacks
-
-- XSS → token theft → replay across services with weak audience checks
-- SSRF → fetch private JWKS → sign tokens accepted by internal services
-- Host header poisoning → OIDC redirect_uri poisoning → code capture
-- IDOR in sessions/impersonation endpoints → mint tokens for other users
-
-## Testing Methodology
-
-1. **Inventory issuers/consumers** - Identity providers, API gateways, services, mobile/web clients
-2. **Capture tokens** - Access and ID tokens for multiple roles; note header, claims, signature
-3. **Map verification endpoints** - `/.well-known`, `/jwks.json`
-4. **Build matrix** - Token Type × Audience × Service; attempt cross-use
-5. **Mutate components** - Headers (alg, kid, jku/x5u/jwk), claims (iss/aud/azp/sub/exp), signatures
-6. **Verify enforcement** - What is actually checked vs assumed
-
-## Validation
-
-1. Show forged or cross-context token acceptance (wrong alg, wrong audience/issuer, or attacker-signed JWKS)
-2. Demonstrate access token vs ID token confusion at an API
-3. Prove refresh token reuse without rotation detection or revocation
-4. Confirm header abuse (kid/jku/x5u/jwk) leading to key selection under attacker control
-5. Provide owner vs non-owner evidence with identical requests differing only in token context
-
-## False Positives
-
-- Token rejected due to strict audience/issuer enforcement
-- Key pinning with JWKS whitelist and TLS validation
-- Short-lived tokens with rotation and revocation on logout
-- ID token not accepted by APIs that require access tokens
-
-## Impact
-
-- Account takeover and durable session persistence
-- Privilege escalation via claim manipulation or cross-service acceptance
-- Cross-tenant or cross-application data access
-- Token minting by attacker-controlled keys or endpoints
-
-## Pro Tips
-
-1. Pin verification to issuer and audience; log and diff claim sets across services
-2. Attempt RS256→HS256 and "none" first only if algorithm pinning is unclear; otherwise focus on header key control (kid/jku/x5u/jwk)
-3. Test token reuse across all services; many backends only check signature, not audience/typ
-4. Exploit JWKS caching and rotation races; try retired keys and missing kid fallbacks
-5. Exercise OIDC flows with PKCE/state/nonce variants and mixed clients; look for mix-up
-6. Try DPoP/mTLS absence to replay tokens from different devices
-7. Treat refresh as its own surface: rotation, reuse detection, and audience scoping
-8. Validate every acceptance path: gateway, service, worker, WebSocket, and gRPC
-9. Favor minimal PoCs that clearly show cross-context acceptance and durable access
-10. When in doubt, assume verification differs per stack (mobile vs web vs gateway) and test each
-
-## 4-Tier Authentication & Origin-Scoped Sessions (Main Target & Subdomains)
-
-When testing web targets from scratch without initial credentials, or when testing multi-subdomain architectures (`app.example.com`, `sub.example.com`, `admin.example.com`) where sessions are isolated, follow the 4-Tier Auth Waterfall:
-
-1. **Origin-Scoped Vault & SSO Check**: Call `list_principals(origin=...)` to check if a session is already registered for that target host or parent domain. If existing IdP/SSO cookies exist, test navigating to `/login` in `agent-browser` to see if OIDC/SAML silent SSO mints a new session cookie.
-2. **Stored Credentials + TOTP**: If `list_principals` includes `username`/`password`, authenticate against the login endpoint. If a TOTP 2FA code is required, call `generate_totp_code(principal_name=...)` to generate a live RFC 6238 code (`code` and `next_code`).
-3. **Autonomous Self-Signup**: If no accounts exist and the target exposes `/register` or `/signup`, create `user_a` and `user_b` accounts autonomously and store their sessions with `register_principal(name="user_a", role="member", origin=..., cookies=..., auth_headers=...)`. This provides the two independent principals needed for horizontal access control (IDOR/BOLA) testing.
-4. **Mid-Scan JIT Cookie Handoff**: When blocked by closed registration, CAPTCHA, or hardware/SMS MFA, request a session cookie/token from the operator and pause with `wait_for_user(reason=...)` (or record `open_proof_gap` + `needs_follow_up` in headless mode), then bind the returned cookie to `register_principal`.
-
-## Tooling
-
-- `jwt_tool -t <url> -rh "Authorization: Bearer <token>" -M at` runs the
-  full attack matrix (alg=none, RS→HS confusion, kid injection, claim
-  edits) and reports which mutations the server still accepts.
-- `jwt_tool <token> -C -d <wordlist>` brute-forces HMAC secrets when an
-  HS-family signature is in use.
-- Use `jwt_tool` to mint a token under a key you control once you find an
-  acceptance path (kid/jku/x5u/jwk), then replay via `repeat_request`.
-
-## Summary
-
-Verification must bind the token to the correct issuer, audience, key, and client context on every acceptance path. Any missing binding enables forgery or confusion.
+- [ ] **Exact Flaw Type**: Specify whether it is Algorithm Confusion, Alg:None, `kid` Injection,
+      Missing Authentication, or Session Fixation.
+- [ ] **4-Probe Differential Proof**: Document the baseline ($R_{\text{auth}}$), anonymous ($R_{\text{anon}}$),
+      invalid control ($R_{\text{invalid}}$), and forged probe ($R_{\text{forged}}$) results.
+- [ ] **HTTP Exchange IDs**: Attach Caido exchange IDs (`http_exchange_ids=[...]`).
+- [ ] **Privilege Impact**: State the exact identity or permissions gained (e.g. member to admin).
+- [ ] **CWE Tagging**:
+  - Broken Authentication / Token Forgery: Set `cwe="CWE-287"`.
+  - Missing Authentication for Critical Function: Set `cwe="CWE-306"`.

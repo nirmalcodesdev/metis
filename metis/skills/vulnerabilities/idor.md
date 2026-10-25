@@ -1,232 +1,182 @@
 ---
 name: idor
-description: IDOR/BOLA testing for object-level authorization failures and cross-account data access
+description: Insecure Direct Object Reference (IDOR/BOLA) testing for horizontal and cross-tenant access
 ---
 
-# IDOR
+# Insecure Direct Object Reference (IDOR / BOLA) Specialist Playbook
 
-Object-level authorization failures (BOLA/IDOR) lead to cross-account data exposure and unauthorized state changes across APIs, web, mobile, and microservices. Treat every object reference as untrusted until proven bound to the caller.
+Insecure Direct Object References (IDOR), also known as Broken Object Level Authorization (BOLA),
+occur when an application uses user-supplied input to access an object directly without validating
+that the requesting user has authorization to access or mutate that specific resource. As an
+autonomous penetration testing agent, your objective is to discover, validate with dual-session
+evidence, and document horizontal, vertical, and cross-tenant IDOR vulnerabilities.
 
-## Attack Surface
+## Core Rules for the Agent
 
-**Scope**
-- Horizontal access: access another subject's objects of the same type
-- Vertical access: access privileged objects/actions (admin-only, staff-only)
-- Cross-tenant access: break isolation boundaries in multi-tenant systems
-- Cross-service access: token or context accepted by the wrong service
+1. **Dual-Principal Testing is Mandatory**:
+   Never attempt to verify an IDOR vulnerability using only a single user account. Guessing whether
+   another ID exists does NOT prove authorization failure. You MUST test with at least two
+   distinct principals:
+   - **Owner / Victim (`user_a`)**: Owns the target object/resource.
+   - **Attacker (`user_b`)**: Has no legitimate permissions over `user_a`'s object.
+2. **Always Document the Identifier Acquisition Story**:
+   A missing authorization check is only exploitable if an attacker can discover or predict the
+   target identifier:
+   - **Sequential / Enumerable IDs**: Integers (`101`, `102`), incrementing counters.
+   - **Leaked Opaque IDs**: UUIDs or hashes leaked through public user directories, comments,
+     exports, search APIs, or blackboard primitives (`record_primitive(type="leaked_uuid")`).
+   - If a resource uses random high-entropy UUIDv4 identifiers with zero leak or enumeration path,
+     the barrier must be explicitly noted.
+3. **Verify State Changes from the Victim's Perspective (Write/Delete IDOR)**:
+   For state-changing IDOR (updating, modifying, or deleting an object):
+   - Sending a modification request as `user_b` and getting `200 OK` is not sufficient.
+   - You MUST re-query the resource as `user_a` and confirm that `user_a`'s data was modified or
+     deleted.
+4. **Use Built-In Metis Principal Vault Tools**:
+   - Query `list_principals()` to retrieve stored credentials.
+   - Use `replay_across_principals` to automatically replay Caido HTTP requests across distinct
+     user sessions.
+   - Capture Caido `request_id` values for both the owner baseline and the cross-account probe.
 
-**Reference Locations**
-- Paths, query params, JSON bodies, form-data, headers, cookies
-- JWT claims, GraphQL arguments, WebSocket messages, gRPC messages
+---
 
-**Identifier Forms**
-- Integers, UUID/ULID/CUID, Snowflake, slugs
-- Composite keys (e.g., `{orgId}:{userId}`)
-- Opaque tokens, base64/hex-encoded blobs
+## 1. Attack Surface & Parameter Sinks
 
-**Relationship References**
-- parentId, ownerId, accountId, tenantId, organization, teamId, projectId, subscriptionId
+Inspect Caido request logs (`list_requests`, `view_request`) for endpoints containing object
+references:
 
-**Expansion/Projection Knobs**
-- `fields`, `include`, `expand`, `projection`, `with`, `select`, `populate`
-- Often bypass authorization in resolvers or serializers
+- **RESTful Path Parameters**: `/api/v1/users/{user_id}/profile`, `/api/orders/{order_id}`,
+  `/api/documents/{doc_uuid}/download`, `/teams/{team_id}/projects/{project_id}`.
+- **Query String Filters**: `?account_id=...`, `?user_id=...`, `?report_id=...`, `?invoice=...`.
+- **JSON Request Bodies**:
+  ```json
+  {
+    "user_id": 1042,
+    "role": "editor",
+    "organization_id": "org_582"
+  }
+  ```
+- **GraphQL Field Arguments**:
+  ```graphql
+  query {
+    invoice(id: "aW52b2ljZToxMDI=") {
+      id
+      amount
+      customer { email }
+    }
+  }
+  ```
+- **Batch & Bulk Operations**: Endpoints operating on arrays (`{"ids": [101, 102, 103]}`) which
+  often validate authorization only on the first item in the array.
 
-## High-Value Targets
+---
 
-- Exports/backups/reporting endpoints (CSV/PDF/ZIP)
-- Messaging/mailbox/notifications, audit logs, activity feeds
-- Billing: invoices, payment methods, transactions, credits
-- Healthcare/education records, HR documents, PII/PHI/PCI
-- Admin/staff tools, impersonation/session management
-- File/object storage keys (S3/GCS signed URLs, share links)
-- Background jobs: import/export job IDs, task results
-- Multi-tenant resources: organizations, workspaces, projects
+## 2. Detection & Validation Methodology
 
-## Reconnaissance
+### Step 1: Principal Vault & Session Setup
+1. Call `list_principals()` to inspect available sessions:
+   - Verify that both `user_a` and `user_b` exist.
+   - Note their session cookies and authorization tokens.
+2. If credentials are missing:
+   - Do NOT attempt to launch subagents (leaf specialists cannot spawn subagents).
+   - If autonomous registration is open, register `user_a` and `user_b` directly via HTTP or
+     `agent-browser` and record them with `register_principal`.
+   - If registration is closed, report the open proof gap to the Root Coordinator.
 
-**Parameter Analysis**
-- Pagination/cursors: `page[offset]`, `page[limit]`, `cursor`, `nextPageToken` (often reveal or accept cross-tenant/state)
-- Directory/list endpoints as seeders: search/list/suggest/export often leak object IDs for secondary exploitation
-- Find undocumented params with `arjun -u <url>` (GET) or `arjun -u <url> -m POST` —
-  surfaces hidden filters like `?include_deleted=1`, `?as_user=…`, `?owner_id=…`
-  that frequently widen the IDOR surface.
+### Step 2: Establish Resource Ownership
+1. As `user_a` (Owner), create or retrieve a private object:
+   - Example: Create a document or view private profile $\rightarrow$ Resource ID = `DOC_1001`.
+   - Record the baseline request and verify that `user_a` successfully views or mutates it.
+2. As `user_b` (Attacker), create a separate private object:
+   - Example: Resource ID = `DOC_1002`.
 
-**Enumeration Techniques**
-- Alternate types: `{"id":123}` vs `{"id":"123"}`, arrays vs scalars, objects vs scalars
-- Edge values: null/empty/0/-1/MAX_INT, scientific notation, overflows
-- Duplicate keys/parameter pollution: `id=1&id=2`, JSON duplicate keys `{"id":1,"id":2}` (parser precedence)
-- Case/aliasing: userId vs userid vs USER_ID; alt names like resourceId, targetId, account
-- Path traversal-like in virtual file systems: `/files/user_123/../../user_456/report.csv`
+### Step 3: Horizontal Read IDOR Verification
+1. Capture the request where `user_a` reads their own private resource `DOC_1001` via Caido:
+   ```http
+   GET /api/v1/documents/DOC_1001 HTTP/1.1
+   Host: target.com
+   Authorization: Bearer <user_a_token>
+   ```
+2. Replay the request replacing `user_a`'s credentials with `user_b`'s credentials using
+   `replay_across_principals` or Caido `repeat_request`:
+   ```http
+   GET /api/v1/documents/DOC_1001 HTTP/1.1
+   Host: target.com
+   Authorization: Bearer <user_b_token>
+   ```
+3. Evaluate the response:
+   - **Vulnerable**: Returns 200 OK containing `user_a`'s sensitive content.
+   - **Enforced**: Returns 403 Forbidden, 404 Not Found, or 401 Unauthorized.
+   - *Caution*: Check whether an empty array (`[]`) or generic response is returned. If so,
+     authorization is enforced.
 
-**UUID/Opaque ID Sources**
-- Logs, exports, JS bundles, analytics endpoints, emails, public activity
-- Time-based IDs (UUIDv1, ULID) may be guessable within a window
+### Step 4: Horizontal Write / Delete IDOR Verification
+1. Prepare a modification request targeting `DOC_1001` (e.g. changing title to `'MUTATED_BY_B'`).
+2. Transmit the modification request authenticated as `user_b`.
+3. If the server responds with 200/204:
+   - Re-fetch `DOC_1001` authenticated as `user_a`.
+   - Confirm that the title rendered to `user_a` now reads `'MUTATED_BY_B'`.
+   - If the victim's view shows the change, the Write-IDOR is mathematically verified.
 
-## Key Vulnerabilities
+---
 
-### Horizontal & Vertical Access
+## 3. Defense Evasion & Authorization Bypasses
 
-- Swap object IDs between principals using the same token to probe horizontal access
-- Repeat with lower-privilege tokens to probe vertical access
-- Target partial updates (PATCH, JSON Patch/JSON Merge Patch) for silent unauthorized modifications
+When naive object-level authorization checks block direct replacement, test common bypasses:
 
-### Bulk & Batch Operations
+### 1. HTTP Method Tunneling & Verb Tampering
+- If `DELETE /api/orders/1001` is blocked:
+  - Test `POST /api/orders/1001/delete`
+  - Test `POST /api/orders/1001` with header `X-HTTP-Method-Override: DELETE`
+  - Test `PUT /api/orders/1001?_method=DELETE`
 
-- Batch endpoints (bulk update/delete) often validate only the first element; include cross-tenant IDs mid-array
-- CSV/JSON imports referencing foreign object IDs (ownerId, orgId) may bypass create-time checks
+### 2. Content-Type Switching
+- If `application/json` enforces authorization via modern JSON schema middleware:
+  - Convert request to `application/x-www-form-urlencoded`
+  - Convert request to `multipart/form-data`
+  - Check whether legacy body parsers bypass authorization filters while mutating the database.
 
-### Secondary IDOR
+### 3. Parameter Pollution & Array Smuggling
+- **HTTP Parameter Pollution**: Send `GET /api/documents?id=1002&id=1001` (attacker ID first,
+  victim ID second, or vice versa).
+- **Array Wrapping**: Send `{"id": [1001]}` instead of `{"id": 1001}`.
+- **Batch Endpoints**: Send `{"ids": [1002, 1001]}` where the authorization middleware only
+  checks ownership of the first element (`1002`).
 
-- Use list/search endpoints, notifications, emails, webhooks, and client logs to collect valid IDs
-- Fetch or mutate those objects directly
-- Pagination/cursor manipulation to skip filters and pull other users' pages
+### 4. Case Variation & Composite Keys
+- Parameter casing: `userId`, `userid`, `USER_ID`, `user_id`.
+- Tenant / Org scoping headers: Add `X-Tenant-ID`, `X-Organization-Id`, or `X-Workspace-Id` to
+  test if cross-tenant scoping can be manipulated.
 
-### Job/Task Objects
+---
 
-- Access job/task IDs from one user to retrieve results for another (`export/{jobId}/download`, `reports/{taskId}`)
-- Cancel/approve someone else's jobs by referencing their task IDs
+## 4. Exploitation & Chaining
 
-### File/Object Storage
+1. **Leaked UUID + IDOR Chaining (XBOW Recipe)**:
+   When IDs are UUIDs, use `synthesize_attack_chains` to chain a leaked UUID from a public profile,
+   analytics API, or search endpoint with the IDOR sink.
+2. **IDOR to Account Takeover (Critical)**:
+   Target password reset endpoints, email update endpoints, or MFA disable endpoints referencing
+   `user_id`:
+   `POST /api/user/1001/change-email` with `{"email": "attacker@metis.local"}`.
+3. **Mass Assignment + IDOR**:
+   Combine IDOR parameter modification with mass assignment to overwrite privileged role fields
+   (`is_admin`, `role`).
 
-- Direct object paths or weakly scoped signed URLs
-- Attempt key prefix changes, content-disposition tricks, or stale signatures reused across tenants
-- Replace share tokens with tokens from other tenants; try case/URL-encoding variations
+---
 
-### GraphQL
+## 5. Verification Checklist Before Reporting
 
-- Enforce resolver-level checks: do not rely on a top-level gate
-- Verify field and edge resolvers bind the resource to the caller on every hop
-- Abuse batching/aliases to retrieve multiple users' nodes in one request
-- Global node patterns (Relay): decode base64 IDs and swap raw IDs
-- Overfetching via fragments on privileged types
+Before calling `create_vulnerability_report`, ensure your proof meets the highest evidentiary standard:
 
-```graphql
-query IDOR {
-  me { id }
-  u1: user(id: "VXNlcjo0NTY=") { email billing { last4 } }
-  u2: node(id: "VXNlcjo0NTc=") { ... on User { email } }
-}
-```
-
-### Microservices & Gateways
-
-- Token confusion: token scoped for Service A accepted by Service B due to shared JWT verification but missing audience/claims checks
-- Trust on headers: reverse proxies or API gateways injecting/trusting headers like `X-User-Id`, `X-Organization-Id`; try overriding or removing them
-- Context loss: async consumers (queues, workers) re-process requests without re-checking authorization
-
-### Multi-Tenant
-
-- Probe tenant scoping through headers, subdomains, and path params (`X-Tenant-ID`, org slug)
-- Try mixing org of token with resource from another org
-- Test cross-tenant reports/analytics rollups and admin views which aggregate multiple tenants
-
-### WebSocket
-
-- Authorization per-subscription: ensure channel/topic names cannot be guessed (`user_{id}`, `org_{id}`)
-- Subscribe/publish checks must run server-side, not only at handshake
-- Try sending messages with target user IDs after subscribing to own channels
-
-### gRPC
-
-- Direct protobuf fields (`owner_id`, `tenant_id`) often bypass HTTP-layer middleware
-- Validate references via grpcurl with tokens from different principals
-
-### Integrations
-
-- Webhooks/callbacks referencing foreign objects (e.g., `invoice_id`) processed without verifying ownership
-- Third-party importers syncing data into wrong tenant due to missing tenant binding
-
-## Bypass Techniques
-
-**Parser & Transport**
-- Content-type switching: `application/json` ↔ `application/x-www-form-urlencoded` ↔ `multipart/form-data`
-- Method tunneling: `X-HTTP-Method-Override`, `_method=PATCH`; or using GET on endpoints incorrectly accepting state changes
-- JSON duplicate keys/array injection to bypass naive validators
-
-**Parameter Pollution**
-- Duplicate parameters in query/body to influence server-side precedence (`id=123&id=456`); try both orderings
-- Mix case/alias param names so gateway and backend disagree (userId vs userid)
-
-**Cache & Gateway**
-- CDN/proxy key confusion: responses keyed without Authorization or tenant headers expose cached objects to other users
-- Manipulate Vary and Accept headers
-- Redirect chains and 304/206 behaviors can leak content across tenants
-
-**Race Windows**
-- Time-of-check vs time-of-use: change the referenced ID between validation and execution using parallel requests
-
-**Blind Channels**
-- Use differential responses (status, size, ETag, timing) to detect existence
-- Error shape often differs for owned vs foreign objects
-- HEAD/OPTIONS, conditional requests (`If-None-Match`/`If-Modified-Since`) can confirm existence without full content
-
-## Chaining Attacks
-
-- IDOR + CSRF: force victims to trigger unauthorized changes on objects you discovered
-- IDOR + Stored XSS: pivot into other users' sessions through data you gained access to
-- IDOR + SSRF: exfiltrate internal IDs, then access their corresponding resources
-- IDOR + Race: bypass spot checks with simultaneous requests
-
-## Testing Methodology
-
-1. **Build matrix** - Subject × Object × Action matrix (who can do what to which resource)
-2. **Obtain principals** - At least two: owner and non-owner (`user_a` and `user_b`).
-   - Query `list_principals()`. The Root Coordinator onboards these credentials during Phase 1.5 before dispatching this specialist.
-   - If credentials are registered, use `replay_across_principals` with stored credentials.
-   - If credentials are not present in `list_principals()`:
-     - Do NOT attempt to spawn child agents or subagents (workers do not spawn subagents).
-     - If the target allows autonomous self-registration, register `user_a` and `user_b` directly in your own turn using `agent-browser` or HTTP requests, and record them via `register_principal`.
-     - Otherwise, finish with `agent_finish(open_items=["No authenticated principals in vault for IDOR testing on target..."])` or report back to the Root Coordinator.
-3. **Collect IDs** - Capture at least one valid object ID per principal from list/search/export endpoints
-4. **Cross-channel testing** - Exercise every action (R/W/D/Export) while swapping IDs, tokens, tenants
-5. **Transport variation** - Test across web, mobile, API, GraphQL, WebSocket, gRPC
-6. **Consistency check** - Same rule must hold regardless of transport, content-type, serialization, or gateway
-
-## Validation
-
-1. Demonstrate access to an object not owned by the caller (content or metadata)
-2. Show the same request fails with appropriately enforced authorization when corrected
-3. Prove cross-channel consistency: same unauthorized access via at least two transports (e.g., REST and GraphQL)
-4. Document tenant boundary violations (if applicable)
-5. Provide reproducible steps and evidence (requests/responses for owner vs non-owner)
-
-## Minimum Proof
-
-- Two distinct accounts you control, and the request made as account A against an object owned by account B
-- The response shown with B's data in it and B's identifier visible — a status code alone is not access
-- How an attacker obtains B's identifier without owning B (leaked, enumerated, sequential); the acquisition story is part of the proof, not a footnote
-- For write/delete IDOR: the state change verified from B's side, not inferred from A's response
-
-## False Positives
-
-- Public/anonymous resources by design
-- Soft-privatized data where content is already public
-- Idempotent metadata lookups that do not reveal sensitive content
-- Correct row-level checks enforced across all channels
-- Empty array / null returned for another user's resource — silent enforcement, not exposure; compare against the owner's view to confirm the data is actually missing rather than just hidden from the response shape
-- Owning both test accounts — pasting your own second account's ID proves the sink mechanic, not attacker reachability; the victim identifier must be obtainable by a real attacker (leaked, enumerable, or sequential)
-- High-entropy victim IDs (UUIDv4 and similar) with no demonstrated leak or enumeration source — the missing check exists, but no attacker can reach a real victim; record the proof gap instead of filing
-
-## Impact
-
-- Cross-account data exposure (PII/PHI/PCI)
-- Unauthorized state changes (transfers, role changes, cancellations)
-- Cross-tenant data leaks violating contractual and regulatory boundaries
-- Regulatory risk (GDPR/HIPAA/PCI), fraud, reputational damage
-
-## Pro Tips
-
-1. Always test list/search/export endpoints first; they are rich ID seeders
-2. Build a reusable ID corpus from logs, notifications, emails, and client bundles
-3. Toggle content-types and transports; authorization middleware often differs per stack
-4. In GraphQL, validate at resolver boundaries; never trust parent auth to cover children
-5. In multi-tenant apps, vary org headers, subdomains, and path params independently
-6. Check batch/bulk operations and background job endpoints; they frequently skip per-item checks
-7. Inspect gateways for header trust and cache key configuration
-8. Treat UUIDs as untrusted; obtain them via OSINT/leaks and test binding
-9. Use timing/size/ETag differentials for blind confirmation when content is masked
-10. Prove impact with precise before/after diffs and role-separated evidence
-
-## Summary
-
-Authorization must bind subject, action, and specific object on every request, regardless of identifier opacity or transport. If the binding is missing anywhere, the system is vulnerable.
+- [ ] **Dual-Principal Evidence**: Provide full request and response traces for both `user_a`
+      (owner) and `user_b` (attacker).
+- [ ] **Data Disclosure Proof**: Demonstrate that sensitive data belonging to `user_a` is returned
+      to `user_b`.
+- [ ] **Victim ID Acquisition**: Document how `user_a`'s identifier was obtained or enumerated.
+- [ ] **Write Confirmation**: For mutation/deletion flaws, confirm the state change was verified
+      from `user_a`'s session.
+- [ ] **HTTP Exchange IDs**: Attach Caido exchange IDs for both sessions (`http_exchange_ids=[...]`).
+- [ ] **CWE Tagging**:
+  - Insecure Direct Object Reference: Set `cwe="CWE-639"`.
+  - Improper Access Control: Set `cwe="CWE-284"`.

@@ -1,194 +1,158 @@
 ---
 name: ssrf
-description: SSRF testing for cloud metadata access, internal service discovery, and protocol smuggling
+description: Server-Side Request Forgery (SSRF) testing covering cloud metadata, allowlist bypasses, and internal services
 ---
 
-# SSRF
+# Server-Side Request Forgery (SSRF) Specialist Playbook
 
-Server-Side Request Forgery enables the server to reach networks and services the attacker cannot. Focus on cloud metadata endpoints, service meshes, Kubernetes, and protocol abuse to turn a single fetch into credentials, lateral movement, and sometimes RCE.
+Server-Side Request Forgery occurs when a server application makes HTTP requests to an arbitrary
+domain or internal address specified by the user. As an autonomous penetration testing agent, your
+objective is to discover, validate, and document SSRF vulnerabilities that expose internal network
+services, cloud metadata, or local files, while avoiding false positives from ordinary external
+fetches.
 
-## Attack Surface
+## Core Rules for the Agent
 
-**Scope**
-- Outbound HTTP/HTTPS fetchers (proxies, previewers, importers, webhook testers)
-- Non-HTTP protocols via URL handlers (gopher, dict, file, ftp, smb wrappers)
-- Service-to-service hops through gateways and sidecars (envoy/nginx)
-- Cloud and platform metadata endpoints, instance services, and control planes
+1. **Outbound External Fetch is NOT Vulnerability Proof**:
+   Observing the server fetch a public internet URL (e.g. fetching an avatar or preview image) is
+   expected application functionality. To report SSRF, you MUST prove access to:
+   - Internal cloud metadata endpoints (`169.254.169.254`, `metadata.google.internal`).
+   - Loopback or RFC1918 private network addresses (`127.0.0.1`, `10.0.0.0/8`, `172.16.0.0/12`,
+     `192.168.0.0/16`).
+   - Local services or protocols (`file://`, `gopher://`, `dict://`).
+   - OR demonstrate significant differential response behavior between accessible and restricted
+     internal ports.
+2. **Use Deterministic Verification Oracles**:
+   - For **Content-Reflected SSRF**: Verify presence of internal response headers, metadata keys,
+     or system file markers.
+   - For **Blind Differential SSRF**: Use `verify_boolean_differential` to prove distinguishing
+     responses between open internal services, closed ports, and filtered addresses.
+   - For **Timing Differentials**: Use `verify_timing_differential` to verify connection timeouts
+     on filtered internal IP ranges.
+3. **Capture Exact HTTP Exchange IDs**:
+   Always record the Caido `request_id` via `repeat_request` for the baseline probe and the
+   internal target probe.
 
-**Direct URL Params**
-- `url=`, `link=`, `fetch=`, `src=`, `webhook=`, `avatar=`, `image=`
+---
 
-**Indirect Sources**
-- Open Graph/link previews, PDF/image renderers
-- Server-side analytics (Referer trackers), import/export jobs
-- Webhooks/callback verifiers
+## 1. Attack Surface & Parameter Sinks
 
-**Protocol-Translating Services**
-- PDF via wkhtmltopdf/Chrome headless, image pipelines
-- Document parsers, SSO validators, archive expanders
+Search Caido request logs (`list_requests`, `view_request`) for endpoints accepting URLs, domains,
+IPs, or file locations:
 
-**Less Obvious**
-- GraphQL resolvers that fetch by URL
-- Background crawlers, repository/package managers (git, npm, pip)
-- Calendar (ICS) fetchers
+- **Webhooks & Callback URLs**: Integrations (`/api/webhooks`, `/api/integrations/register`,
+  `/notifications/endpoint`).
+- **File & Media Importers**: Import by URL (`/import/avatar?url=`, `/upload/remote?src=`,
+  `/documents/fetch?link=`).
+- **Preview & Proxy Services**: Link unfurling, Open Graph cards (`/preview?target=`,
+  `/proxy?url=`, `/oembed?url=`).
+- **Document & PDF Renderers**: HTML-to-PDF utilities (`/export/pdf?url=`, `/print?page=`).
+- **OAuth & SSO Providers**: Dynamic issuer discovery (`/.well-known/openid-configuration`,
+  `jwks_uri`, `redirect_uri`).
 
-## High-Value Targets
+---
 
-### AWS
+## 2. High-Value Targets & Probes
 
-- IMDSv1: `http://169.254.169.254/latest/meta-data/` → `/iam/security-credentials/{role}`, `/user-data`
-- IMDSv2: requires token via PUT `/latest/api/token` with header `X-aws-ec2-metadata-token-ttl-seconds`, then include `X-aws-ec2-metadata-token` on subsequent GETs
-- If sink cannot set headers or methods, seek intermediaries that can
-- ECS/EKS task credentials: `http://169.254.170.2$AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`
+### Step 1: Cloud Provider Metadata Endpoints
+Cloud metadata endpoints provide instance identity, network topology, and temporary IAM/OAuth
+credentials:
 
-### GCP
+1. **AWS EC2 / ECS (IMDSv1)**:
+   - Endpoint: `http://169.254.169.254/latest/meta-data/`
+   - High-Value Paths:
+     - `http://169.254.169.254/latest/meta-data/iam/security-credentials/`
+     - `http://169.254.169.254/latest/user-data`
+   - ECS Task Credentials: `http://169.254.170.2$AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`
+2. **AWS EC2 (IMDSv2)**:
+   - Requires session token via `PUT /latest/api/token` with header
+     `X-aws-ec2-metadata-token-ttl-seconds: 21600`.
+   - If the SSRF sink allows custom HTTP methods and headers, request the token and pass it as
+     `X-aws-ec2-metadata-token`.
+3. **Google Cloud Platform (GCP)**:
+   - Endpoint: `http://metadata.google.internal/computeMetadata/v1/`
+   - Required Header: `Metadata-Flavor: Google`
+   - High-Value Paths:
+     - `http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token`
+4. **Microsoft Azure**:
+   - Endpoint: `http://169.254.169.254/metadata/instance?api-version=2021-02-01`
+   - Required Header: `Metadata: true`
+   - High-Value Paths:
+     - `http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https://management.azure.com/`
 
-- Endpoint: `http://metadata.google.internal/computeMetadata/v1/`
-- Required header: `Metadata-Flavor: Google`
-- Target: `/instance/service-accounts/default/token`
+### Step 2: Loopback & Internal Service Enumeration
+When cloud metadata is blocked or the host is bare-metal, probe internal services:
 
-### Azure
+- **Loopback HTTP**: `http://127.0.0.1/`, `http://localhost/`, `http://127.0.0.1:8080/`,
+  `http://127.0.0.1:3000/`.
+- **Redis**: `http://127.0.0.1:6379/` or `gopher://127.0.0.1:6379/_INFO%0d%0aQUIT%0d%0a`.
+- **Elasticsearch**: `http://127.0.0.1:9200/_cat/indices` or `http://127.0.0.1:9200/`.
+- **Docker API**: `http://127.0.0.1:2375/v1.24/containers/json`.
+- **Kubernetes Kubelet**: `http://127.0.0.1:10255/pods` (read-only) or
+  `https://kubernetes.default.svc/`.
 
-- Endpoint: `http://169.254.169.254/metadata/instance?api-version=2021-02-01`
-- Required header: `Metadata: true`
-- MSI OAuth: `/metadata/identity/oauth2/token`
+### Step 3: Alternative URI Schemes & Protocol Smuggling
+If the underlying HTTP client supports alternate protocols:
 
-### Kubernetes
+- **Local File Inclusion**: `file:///etc/passwd` or `file:///c:/windows/win.ini`.
+- **Gopher Protocol**: `gopher://127.0.0.1:6379/_...` (raw TCP payload injection).
+- **Dict Protocol**: `dict://127.0.0.1:11211/stat` (Memcached inspection).
 
-- Kubelet: 10250 (authenticated) and 10255 (deprecated read-only)
-- Probe `/pods`, `/metrics`, exec/attach endpoints
-- API server: `https://kubernetes.default.svc/`
-- Authorization often needs service account token; SSRF that propagates headers/cookies may reuse them
-- Service discovery: attempt cluster DNS names (`svc.cluster.local`) and default services (kube-dns, metrics-server)
+---
 
-### Internal Services
+## 3. Defense Evasion & Allowlist Bypasses
 
-- Docker API: `http://localhost:2375/v1.24/containers/json` (no TLS variants often internal-only)
-- Redis/Memcached: `dict://localhost:11211/stat`, gopher payloads to Redis on 6379
-- Elasticsearch/OpenSearch: `http://localhost:9200/_cat/indices`
-- Message brokers/admin UIs: RabbitMQ, Kafka REST, Celery/Flower, Jenkins crumb APIs
-- FastCGI/PHP-FPM: `gopher://localhost:9000/` (craft records for file write/exec when app routes to FPM)
+When the application implements URL filters or IP allowlists:
 
-## Key Vulnerabilities
+### Technique 1: Chaining with Open Redirect (XBOW Recipe)
+If the application only allows fetching URLs matching `https://example.com/*`:
+1. Find an Open Redirect on `https://example.com/oauth/callback?next=...` or
+   `https://example.com/redirect?url=...`.
+2. Record `record_primitive(type="open_redirect", value="...")`.
+3. Synthesize the attack chain via `synthesize_attack_chains`.
+4. Supply `https://example.com/redirect?url=http://169.254.169.254/latest/meta-data/`.
+   Many backend HTTP libraries follow 301/302 redirects automatically without re-validating the
+   target destination against the initial allowlist.
 
-### Protocol Exploitation
+### Technique 2: Alternative IP Formats & Encodings
+URL parsers often fail to recognize alternative numerical representations of `127.0.0.1`:
+- **Decimal Notation**: `http://2130706433/` (`127 * 2^24 + 1`)
+- **Hexadecimal Notation**: `http://0x7f000001/` or `http://0x7f.0.0.1/`
+- **Octal Notation**: `http://017700000001/` or `http://0177.0.0.1/`
+- **Short Loopback**: `http://127.1/` or `http://0/`
+- **IPv6 Loopback**: `http://[::1]/` or `http://[::ffff:127.0.0.1]/`
+- **Decimal Cloud Metadata**: `http://2852039166/` (`169.254.169.254`)
 
-**Gopher**
-- Speak raw text protocols (Redis/SMTP/IMAP/HTTP/FCGI)
-- Use to craft multi-line payloads, schedule cron via Redis, or build FastCGI requests
+### Technique 3: URL Parser Confusion & Delimiters
+- **Userinfo Trick**: `http://whitelisted.com@127.0.0.1/` or `http://127.0.0.1#whitelisted.com`
+- **DNS Pinning / Wildcard DNS**: `http://127.0.0.1.nip.io` or `http://localtest.me`
+- **Scheme-less URLs**: `//127.0.0.1/` (relies on client defaulting to `http:`)
 
-**File and Wrappers**
-- `file:///etc/passwd`, `file:///proc/self/environ` when libraries allow file handlers
-- `jar:`, `netdoc:`, `smb://` and language-specific wrappers (`php://`, `expect://`) where enabled
+---
 
-### Address Variants
+## 4. Exploitation & Chaining
 
-- Loopback: `127.0.0.1`, `127.1`, `2130706433`, `0x7f000001`, `::1`, `[::ffff:127.0.0.1]`
-- RFC1918/link-local: 10/8, 172.16/12, 192.168/16, 169.254/16
-- Test IPv6-mapped and mixed-notation forms
+1. **SSRF to Cloud Account Takeover (Critical)**:
+   Extract temporary AWS IAM keys (`AccessKeyId`, `SecretAccessKey`, `Token`) or GCP access tokens
+   from metadata and record as `credentials_extracted` primitive.
+2. **SSRF to Localhost RCE (Critical)**:
+   Chain SSRF with an unauthenticated internal service (e.g. sending a Gopher payload to Redis to
+   write an authorized SSH key or web shell).
+3. **SSRF to Internal Microservice Pivoting (High)**:
+   Enumerate internal microservices, bypass gateway authentication, and read sensitive internal
+   APIs.
 
-### URL Confusion
+---
 
-- Userinfo and fragments: `http://internal@attacker/` or `http://attacker#@internal/`
-- Scheme-less/relative forms the server might complete internally: `//169.254.169.254/`
-- Trailing dots and mixed case: `internal.` vs `INTERNAL`, Unicode dot lookalikes
+## 5. Verification Checklist Before Reporting
 
-### Redirect Abuse
+Before calling `create_vulnerability_report`, ensure your proof meets the highest evidentiary standard:
 
-- Allowlist only applied pre-redirect: 302 from attacker → internal host
-- Test multi-hop and protocol switches (http→file/gopher via custom clients)
-
-### Header and Method Control
-
-- Some sinks reflect or allow CRLF-injection into the request line/headers
-- If arbitrary headers/methods are possible, IMDSv2, GCP, and Azure become reachable
-
-## Bypass Techniques
-
-**Address Encoding**
-- Decimal, hex, octal representations of IP addresses
-- IPv6 variants, IPv4-mapped IPv6, mixed notation
-
-**DNS Rebinding**
-- First resolution returns allowed IP, second returns internal target
-- Use short TTL DNS records under attacker control
-
-**URL Parser Differentials**
-- Different parsing between allowlist checker and actual fetcher
-- Exploit inconsistencies in scheme, host, port, path handling
-
-**Redirect Chains**
-- Initial URL passes allowlist, redirect targets internal host
-- Protocol downgrade/upgrade through redirects
-
-## Blind SSRF
-
-- Use OAST (DNS/HTTP) to confirm egress. `interactsh-client -v` (running
-  in the sandbox) gives you a unique `*.oast.fun` domain; embed it in
-  the URL parameter and watch the interactsh stdout for the inbound
-  DNS/HTTP hit. Each invocation yields a fresh domain — restart between
-  payloads if you need to correlate hits to a specific request.
-- Derive internal reachability from timing, response size, TLS errors, and ETag differences
-- Build a port map by binary searching timeouts (short connect/read timeouts yield cleaner diffs)
-
-## Chaining Attacks
-
-- SSRF → Metadata creds → cloud API access (list buckets, read secrets)
-- SSRF → Redis/FCGI/Docker → file write/command execution → shell
-- SSRF → Kubelet/API → pod list/logs → token/secret discovery → lateral movement
-
-## Testing Methodology
-
-1. **Identify surfaces** - Every user-influenced URL/host/path across web/mobile/API and background jobs
-2. **Establish oracle** - Quiet OAST DNS/HTTP callbacks first
-3. **Internal addressing** - Pivot to loopback, RFC1918, link-local, IPv6, hostnames
-4. **Protocol variations** - Test gopher, file, dict where supported
-5. **Parser differentials** - Test across frameworks, CDNs, and language libraries
-6. **Redirect behavior** - Single-hop, multi-hop, protocol switches
-7. **Header/method control** - Can you influence request headers or HTTP method?
-8. **High-value targets** - Metadata, kubelet, Redis, FastCGI, Docker, Vault, internal admin panels
-
-## Validation
-
-1. Prove an outbound server-initiated request occurred (OAST interaction or internal-only response differences)
-2. Show access to non-public resources (metadata, internal admin, service ports) from the vulnerable service
-3. Where possible, demonstrate minimal-impact credential access (short-lived token) or a harmless internal data read
-4. Confirm reproducibility and document request parameters that control scheme/host/headers/method and redirect behavior
-
-## Minimum Proof
-
-- An inbound request observed on an endpoint you control (interactsh, a webhook, your own server), with the log shown
-- Demonstrated reach beyond your own domain: an internal hostname, cloud metadata, a localhost service, or a smuggled protocol (`file://`, `gopher://`, `dict://`) — a callback to your public domain alone proves the server makes outbound requests, not SSRF impact
-- If you claim exfiltration or a specific internal response, show that content in the report
-- Blind claims need a differential against a controlled second host, not a single timing hit
-
-## False Positives
-
-- Client-side fetches only (no server request)
-- Strict allowlists with DNS pinning and no redirect following
-- SSRF simulators/mocks returning canned responses without real egress
-- Blocked egress confirmed by uniform errors across all targets and protocols
-- OAST callbacks where the source IP matches the tester's machine, not the server — the browser or a client-side fetch made the request, not the backend
-- External-only SSRF — the server fetches your URL but no internal reach, file read, or oracle is demonstrated; that is an observation, not a finding
-
-## Impact
-
-- Cloud credential disclosure with subsequent control-plane/API access
-- Access to internal control panels and data stores not exposed publicly
-- Lateral movement into Kubernetes, service meshes, and CI/CD
-- RCE via protocol abuse (FCGI, Redis), Docker daemon access, or scriptable admin interfaces
-
-## Pro Tips
-
-1. Prefer OAST callbacks first; then iterate on internal addressing and protocols
-2. Test IPv6 and mixed-notation addresses; filters often ignore them
-3. Observe library/client differences (curl, Java HttpClient, Node, Go); behavior changes across services and jobs
-4. Redirects are leverage: control both the initial allowlisted host and the next hop
-5. Metadata endpoints require headers/methods; verify if your sink can set them or if intermediaries add them
-6. Use tiny payloads and tight timeouts to map ports with minimal noise
-7. When responses are masked, diff length/ETag/status and TLS error classes to infer reachability
-8. Chain quickly to durable impact (short-lived tokens, harmless internal reads) and stop there
-
-## Summary
-
-Any feature that fetches remote content on behalf of a user is a potential tunnel to internal networks and control planes. Bind scheme/host/port/headers explicitly or expect an attacker to route through them.
+- [ ] **Demonstrated Internal Reach**: Show proof of accessing internal metadata, loopback services,
+      private RFC1918 IPs, or local files (not merely an external public URL).
+- [ ] **Differential Response Proof**: If blind SSRF, provide clear differential evidence (e.g.
+      status code, response time, or response length difference between open vs closed internal ports)
+      verified with `verify_boolean_differential` or `verify_timing_differential`.
+- [ ] **HTTP Exchange IDs**: Attach Caido exchange IDs (`http_exchange_ids=[...]`).
+- [ ] **Evasion Methodology**: Document the exact bypass used (e.g. decimal IP, open redirect chain).
+- [ ] **CWE Tagging**: Set `cwe="CWE-918"`.
