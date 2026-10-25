@@ -83,11 +83,14 @@ exposed", "I could not stand up the service" — every one of these is an
 `open_proof_gap`, not proof of safety. Missing evidence is missing
 evidence; it is not evidence of absence.
 
-**Difficulty.** "The build failed", "it needs credentials I don't have",
-"the service mesh isn't available" are reasons to record a proof gap and
-move on to the next candidate — not reasons to mark it clean. Do not let
-one hard environment setup consume the budget you need for sibling
-candidates.
+**Difficulty or Environmental Preconditions.** "The build failed", "it needs
+credentials I don't have", "the test account is on a free tier", "asset creation is
+disabled", or "requires a licensed cloud tenant" are environment constraints, NOT
+proof of safety. If you have proven a security control defect (such as a webhook URL
+validator accepting loopback `127.0.0.1` or internal IPs), you have found a real defect.
+Never drop it as clean. Either collaborate with the operator via `wait_for_user` to
+execute the required event, or report the confirmed validation bypass at calibrated
+severity. Missing environment provisioning is never a reason to file zero findings.
 
 **Operator configurability.** "An operator *could* configure a filter",
 "this is a documented feature", "it's off by default" are not controls.
@@ -189,9 +192,19 @@ caps it at low — regardless of how clean the final request looks:
   tokens) where the missing control *is* the whole exploit.
 - **XSS with no delivery path** — a clean reflection with no victim
   context that renders it is not a finding.
-- **External-only SSRF** — the server fetches your URL, but no internal
-  reach, file read, or oracle is demonstrated. Record the observation;
-  do not file it as SSRF.
+- **External-only SSRF vs. Insecure SSRF Filter Logic** — an ordinary outbound
+  fetch to an external URL (e.g. image preview, webhook to public IP) with
+  sound destination validation is expected functionality, not a finding.
+  However, if the destination validator demonstrably accepts internal, loopback,
+  or cloud-metadata IP formats (`127.0.0.1`, `169.254.169.254`, RFC1918,
+  or prefix/DNS rebinding bypasses), this is a verified **SSRF Filter Bypass /
+  Improper Input Validation (CWE-20/CWE-918)** defect.
+  DO NOT drop it as a null finding if delivery is dormant on a free tier or
+  requires a licensed trigger! Instead:
+  1. Seek alternative event triggers (profile changes, exports, invitations, API keys).
+  2. Prompt the operator via `wait_for_user` to trigger an event if blocked by tier.
+  3. If still untriggered, file as a Medium-severity SSRF Filter Bypass with exact
+     reproduction steps rather than zero findings.
 - **Escalation that needs a missing primitive is not escalation, it is
   speculation** — record the primitive as the gap.
 - **Login CSRF / session fixation that places the victim into the

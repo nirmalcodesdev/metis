@@ -94,6 +94,18 @@ Real-world high-impact vulnerabilities rarely present as standalone, unauthentic
 
 ---
 
+### 13. Secondary Trust Domain Infiltration -> Core Service Token Replay / PostgREST Exploitation
+- **Component A**: Auxiliary or customer-facing domain (e.g., `billing.domain.com`, `auth.domain.com`) with open registration or auto-confirm (e.g. Supabase, Firebase, Auth0).
+- **Component B**: Core application microservices (`api.domain.com`, `eu.domain.com`) or PostgREST database endpoints.
+- **Chain Mechanic**: Register an unprivileged account on Component A, mint a platform JWT, and replay it against Component B, or dump tenant data from exposed database tables using PostgREST filters (`/rest/v1/customers?select=*`).
+- **Impact**: Cross-tenant data exposure, unauthorized access to internal billing records or infrastructure.
+
+### 14. Webhook Destination Validation Bypass -> Internal Network Reconnaissance / Blind SSRF
+- **Component A**: Webhook or integration configuration accepting arbitrary destination URLs, where URL parser accepts internal IP representations (loopback `127.0.0.1`, decimal/octal IP, or label prefix bypass).
+- **Component B**: Asynchronous event dispatching system (triggered by site updates, profile changes, exports, invitations, or API key generation).
+- **Chain Mechanic**: Configure webhook destination pointing to an internal target or listener. Trigger auxiliary application events or prompt the operator (`wait_for_user`) if licensed events are required.
+- **Impact**: Internal network port scanning, cloud metadata access, or remote service exploitation.
+
 ## Execution Workflow
 
 1. **Publish Primitives**:

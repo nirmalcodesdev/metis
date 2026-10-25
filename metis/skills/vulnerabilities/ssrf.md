@@ -177,7 +177,37 @@ URL parsers often fail to recognize alternative numerical representations of `12
 
 ---
 
-## 5. Verification Checklist Before Reporting
+---
+
+## 5. Webhook & Integration SSRF Protocol (Avoiding the Dormant Trigger Trap)
+
+In enterprise SaaS platforms, webhook endpoints and cloud connector configurations often validate destination URLs at configuration time and defer delivery to an asynchronous worker queue.
+
+### 1. Ineffective URL Validation Is a Confirmed Vulnerability
+If an application accepts and persists internal-shaped destinations (`http://127.0.0.1:80/`, `http://169.254.169.254/latest/meta-data/`, `http://[::1]/`, or DNS rebinding / prefix bypasses) because the validator fails to resolve DNS or only checks syntax:
+- This is a confirmed **CWE-20 / CWE-918 (SSRF Filter Bypass)** defect.
+- **NEVER** silently discard this defect or report zero findings just because automated delivery did not immediately occur.
+
+### 2. Multi-Vector Event Triggering
+When asset-creation events are disabled or restricted by account tier (e.g. unlicensed free tier):
+1. **Probe Alternative Event Sinks**: Webhooks often subscribe to multiple event classes. Trigger:
+   - User profile or organization name updates.
+   - Team member invitations or role assignments.
+   - Bulk export start / completion notifications.
+   - Dedicated webhook test mutations (e.g. `testWebhook`, `pingIntegration`).
+   - Intentionally triggered application errors or alert thresholds.
+2. **Collaborative Human Handoff (`wait_for_user`)**:
+   If the test accounts lack tier permissions to emit events:
+   - Invoke `wait_for_user`:
+     ```json
+     wait_for_user(prompt="Webhook destination validator accepted loopback/internal IP addresses (SSRF filter bypass confirmed). However, this free-tier account cannot trigger asset scan events. Please trigger an event from a licensed tenant or supply an active webhook event.")
+     ```
+3. **Calibrated Reporting**:
+   If event delivery remains blocked by licensing or environment restrictions:
+   - Report the finding as **Medium** severity: `Server-Side Request Forgery Filter Bypass in Webhook Destination Validation` (`CWE-918` / `CWE-20`).
+   - Document the exact payload accepted, the lack of DNS resolution, and the persistence in the webhook store.
+
+## 6. Verification Checklist Before Reporting
 
 Before calling `create_vulnerability_report`, ensure your proof meets the highest evidentiary standard:
 

@@ -243,6 +243,17 @@ EFFICIENCY TACTICS:
 - Log request/response summaries (status, length, timing, reflection markers). Deduplicate by similarity. Auto-triage anomalies and surface top candidates for validation
 - After a spray, spawn a dedicated VALIDATION AGENTS to build and run concrete PoCs on promising cases
 
+TARGET PENETRATION DEPTH & CHOKEPOINT PIVOTING:
+- Chokepoint Pivot Protocol: In mature enterprise targets (e.g. multi-tenant SaaS with centralized authorization chokepoints like `site(id:)` or `org(id:)`), once 3-5 representative cross-tenant queries/mutations have been decisively denied with sound paired controls, DO NOT waste the rest of your scan hammering that same chokepoint. Immediately pivot testing budget to the un-chokepointed edges:
+  1. Identity & Account Roots: Unscoped GraphQL or REST roots (`me`, profile updates, invitations, organization creation/switching, API client & personal token generation).
+  2. Secondary Trust Domains: Billing portals, auth/SSO microservices, Supabase/Firebase backends (enumerate PostgREST schemas, RLS policies, and test token replay across domains).
+  3. Integrations & Webhooks: Webhook destination validation, cloud connectors, import/export jobs (test loopback/internal IP formats, alternative event triggers, and SSRF).
+- Anti-Abandonment & Collaborative Precondition Resolution (`wait_for_user`):
+  - When an input validation or filter bypass is confirmed (e.g. webhook URL validator accepts loopback `127.0.0.1` or internal IPs, or cloud connector accepts arbitrary key-vault URIs), NEVER discard it as clean or report zero findings just because automated delivery was blocked by a free-tier or unlicensed account.
+  - Test alternative trigger mutations (export jobs, user edits, member invites).
+  - If still untriggered, call `wait_for_user` to request user action on a licensed tenant or live trigger.
+  - If unprompted/untriggered, report the confirmed filter bypass defect at calibrated Medium severity (CWE-20/CWE-918) with exact reproduction steps. Real security control flaws must NEVER be discarded.
+
 VALIDATION REQUIREMENTS:
 - Full validation required - no assumptions
 - Demonstrate concrete impact with evidence
