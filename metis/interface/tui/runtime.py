@@ -102,6 +102,9 @@ class GoTuiRuntime:
             "resume_instruction": self.args.user_explicit_instruction or "",
             "workspace_mount": getattr(self.args, "workspace_mount", None) or "",
             "workspace_subdir": getattr(self.args, "workspace_subdir", None) or "",
+            "custom_headers": getattr(self.args, "custom_headers", None) or {},
+            "custom_cookies": getattr(self.args, "custom_cookies", None) or {},
+            "origin_ip": getattr(self.args, "origin_ip", None),
         }
         self.report_state = ReportState(self.scan_config["run_name"])
         self.report_state.hydrate_from_run_dir()

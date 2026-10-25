@@ -549,6 +549,63 @@ def _merge_sessions_and_defaults(
     return top_headers, top_cookies, sessions_by_origin
 
 
+def add_principal(
+    name: str,
+    role: str | None = None,
+    tenant_id: str | None = None,
+    csrf_token: str | None = None,
+    origin: str | None = None,
+    auth_headers: dict[str, str] | None = None,
+    cookies: dict[str, str] | None = None,
+    username: str | None = None,
+    password: str | None = None,
+    totp_secret: str | None = None,
+    owned_canaries: list[str] | None = None,
+    notes: str | None = None,
+) -> dict[str, Any]:
+    """Register or update an authenticated security principal (Python API)."""
+    key = (name or "").strip().lower()
+    now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+    origin_host = normalize_origin_host(origin)
+
+    with _principals_lock:
+        existing = _principals_storage.get(key) or {}
+        role_clean = (role or "").strip() or str(existing.get("role") or "").strip()
+        if not key or not role_clean:
+            return {"success": False, "error": "name and role are required"}
+
+        top_headers, top_cookies, sessions_by_origin = _merge_sessions_and_defaults(
+            existing,
+            origin_host=origin_host,
+            auth_headers=auth_headers,
+            cookies=cookies,
+            now=now,
+        )
+        merged_canaries = _merge_canaries(
+            list(existing.get("owned_canaries") or []),
+            owned_canaries,
+        )
+
+        record: dict[str, Any] = {
+            "name": key,
+            "role": role_clean,
+            "tenant_id": (tenant_id or "").strip() or existing.get("tenant_id"),
+            "csrf_token": (csrf_token or "").strip() or existing.get("csrf_token"),
+            "username": (username or "").strip() or existing.get("username"),
+            "password": password if password is not None else existing.get("password"),
+            "totp_secret": (totp_secret or "").strip() or existing.get("totp_secret"),
+            "auth_headers": top_headers,
+            "cookies": top_cookies,
+            "sessions_by_origin": sessions_by_origin,
+            "owned_canaries": merged_canaries,
+            "notes": (notes or "").strip() or existing.get("notes"),
+            "updated_at": now,
+        }
+        _principals_storage[key] = record
+        _persist_locked()
+    return {"success": True, "principal": record}
+
+
 @function_tool(strict_mode=False)
 def register_principal(
     name: str,
@@ -587,46 +644,22 @@ def register_principal(
             owned exclusively by this principal.
         notes: Optional notes on how the session was obtained or its scope constraints.
     """
-    key = (name or "").strip().lower()
-    now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
-    origin_host = normalize_origin_host(origin)
-
-    with _principals_lock:
-        existing = _principals_storage.get(key) or {}
-        role_clean = (role or "").strip() or str(existing.get("role") or "").strip()
-        if not key or not role_clean:
-            return json.dumps({"success": False, "error": "name and role are required"})
-
-        top_headers, top_cookies, sessions_by_origin = _merge_sessions_and_defaults(
-            existing,
-            origin_host=origin_host,
+    return json.dumps(
+        add_principal(
+            name=name,
+            role=role,
+            tenant_id=tenant_id,
+            csrf_token=csrf_token,
+            origin=origin,
             auth_headers=auth_headers,
             cookies=cookies,
-            now=now,
+            username=username,
+            password=password,
+            totp_secret=totp_secret,
+            owned_canaries=owned_canaries,
+            notes=notes,
         )
-        merged_canaries = _merge_canaries(
-            list(existing.get("owned_canaries") or []),
-            owned_canaries,
-        )
-
-        record: dict[str, Any] = {
-            "name": key,
-            "role": role_clean,
-            "tenant_id": (tenant_id or "").strip() or existing.get("tenant_id"),
-            "csrf_token": (csrf_token or "").strip() or existing.get("csrf_token"),
-            "username": (username or "").strip() or existing.get("username"),
-            "password": password if password is not None else existing.get("password"),
-            "totp_secret": (totp_secret or "").strip() or existing.get("totp_secret"),
-            "auth_headers": top_headers,
-            "cookies": top_cookies,
-            "sessions_by_origin": sessions_by_origin,
-            "owned_canaries": merged_canaries,
-            "notes": (notes or "").strip() or existing.get("notes"),
-            "updated_at": now,
-        }
-        _principals_storage[key] = record
-        _persist_locked()
-    return json.dumps({"success": True, "principal": record})
+    )
 
 
 @function_tool(strict_mode=False)

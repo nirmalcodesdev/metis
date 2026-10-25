@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import os
 import sys
 from pathlib import Path
@@ -54,6 +55,46 @@ def _positive_int(value: str) -> int:
     if parsed <= 0:
         raise argparse.ArgumentTypeError("must be an integer greater than 0")
     return parsed
+
+
+def parse_cli_headers(headers: list[str] | None) -> dict[str, str]:
+    """Parse repeatable ``-H 'Name: Value'`` flags into a header dictionary."""
+    result: dict[str, str] = {}
+    if not headers:
+        return result
+    for item in headers:
+        if not item or not item.strip():
+            continue
+        if ":" not in item:
+            raise ValueError(f"invalid header format {item!r}; expected 'Header-Name: Value'")
+        name, val = item.split(":", 1)
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError(f"empty header name in {item!r}")
+        result[clean_name] = val.strip()
+    return result
+
+
+def parse_cli_cookies(cookies: list[str] | None) -> dict[str, str]:
+    """Parse repeatable or semicolon-separated ``-b 'name=value'`` flags into cookies map."""
+    result: dict[str, str] = {}
+    if not cookies:
+        return result
+    for item in cookies:
+        if not item or not item.strip():
+            continue
+        for raw_chunk in item.split(";"):
+            clean_chunk = raw_chunk.strip()
+            if not clean_chunk:
+                continue
+            if "=" not in clean_chunk:
+                raise ValueError(f"invalid cookie format {clean_chunk!r}; expected 'name=value'")
+            name, val = clean_chunk.split("=", 1)
+            clean_name = name.strip()
+            if not clean_name:
+                raise ValueError(f"empty cookie name in {clean_chunk!r}")
+            result[clean_name] = val.strip()
+    return result
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -179,6 +220,37 @@ Metis Cloud:
         "(for example '--workspace-file ./wordlist.txt:lists/wordlist.txt'). Metis copies "
         "the file into the sandbox, outside every target directory. The agent can edit the "
         "copy. The file on this machine does not change.",
+    )
+
+    parser.add_argument(
+        "-H",
+        "--header",
+        dest="headers",
+        type=str,
+        action="append",
+        metavar="HEADER:VALUE",
+        help="Extra HTTP header to send with target requests (e.g. -H 'X-Akamai-Bypass: secret'). "
+        "Can be specified multiple times.",
+    )
+
+    parser.add_argument(
+        "-b",
+        "--cookie",
+        dest="cookies",
+        type=str,
+        action="append",
+        metavar="NAME=VALUE",
+        help="HTTP cookie to send with target requests (e.g. -b '_abck=...; bm_sz=...'). "
+        "Can be specified multiple times or semicolon-separated.",
+    )
+
+    parser.add_argument(
+        "--origin-ip",
+        dest="origin_ip",
+        type=str,
+        metavar="IP",
+        help="Backend origin server IP address. When set, bypasses edge CDN/WAF "
+        "by routing requests directly to this IP with the target Host header.",
     )
 
     parser.add_argument(
@@ -322,6 +394,9 @@ Metis Cloud:
     args.local_sources = []
     args.diff_scope = {"active": False}
     args.run_name = None
+    args.custom_headers = {}
+    args.custom_cookies = {}
+    args.origin_ip = None
 
     if args.config:
         apply_config_override(validate_config_file(args.config))
@@ -367,6 +442,26 @@ Metis Cloud:
         args.workspace_files = resolve_workspace_files(getattr(args, "workspace_file", None))
     except ValueError as error:
         parser.error(f"--workspace-file: {error}")
+
+    try:
+        args.custom_headers = parse_cli_headers(getattr(args, "headers", None))
+    except ValueError as error:
+        parser.error(f"--header: {error}")
+
+    try:
+        args.custom_cookies = parse_cli_cookies(getattr(args, "cookies", None))
+    except ValueError as error:
+        parser.error(f"--cookie: {error}")
+
+    if getattr(args, "origin_ip", None):
+        clean_origin_ip = args.origin_ip.strip()
+        try:
+            ipaddress.ip_address(clean_origin_ip)
+            args.origin_ip = clean_origin_ip
+        except ValueError:
+            parser.error(f"--origin-ip: invalid IP address '{args.origin_ip}'")
+    else:
+        args.origin_ip = None
 
     args.user_explicit_instruction = args.instruction if args.resume is not None else None
     # What the user actually asked for, kept apart from args.instruction because

@@ -98,6 +98,9 @@ async def run_cli(args: Any) -> None:  # noqa: PLR0915
         "scope_mode": getattr(args, "scope_mode", "auto"),
         "diff_base": getattr(args, "diff_base", None),
         "resume_instruction": getattr(args, "user_explicit_instruction", None) or "",
+        "custom_headers": getattr(args, "custom_headers", None) or {},
+        "custom_cookies": getattr(args, "custom_cookies", None) or {},
+        "origin_ip": getattr(args, "origin_ip", None),
     }
 
     report_state = ReportState(args.run_name)

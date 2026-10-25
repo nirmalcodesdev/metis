@@ -112,6 +112,37 @@ def _render_workspace_files(scan_config: dict[str, Any]) -> list[str]:
     ]
 
 
+def _render_origin_ip(scan_config: dict[str, Any]) -> list[str]:
+    origin_ip = scan_config.get("origin_ip")
+    if not origin_ip:
+        return []
+    return [
+        "\n\nOrigin Server Target:",
+        f"- Direct Origin IP: {origin_ip}",
+        "- The user specified a backend origin IP to bypass edge CDN/WAF rules (e.g. Akamai). "
+        f"When testing web targets, send requests directly to https://{origin_ip}/ with the target "
+        "Host header, or use `repeat_request` / proxy tools targeting this origin.",
+    ]
+
+
+def _render_preseeded_bypass(scan_config: dict[str, Any]) -> list[str]:
+    custom_headers = scan_config.get("custom_headers") or {}
+    custom_cookies = scan_config.get("custom_cookies") or {}
+    if not custom_headers and not custom_cookies:
+        return []
+    preseed_desc: list[str] = []
+    if custom_headers:
+        preseed_desc.append(f"Headers: {', '.join(custom_headers.keys())}")
+    if custom_cookies:
+        preseed_desc.append(f"Cookies: {', '.join(custom_cookies.keys())}")
+    return [
+        f"\n\nPre-seeded Authentication & Bypass Tokens ({'; '.join(preseed_desc)}):",
+        "- Pre-configured bypass headers/cookies (e.g. Akamai _abck/bm_sz or WAF bypass headers) "
+        "were provided via CLI and pre-registered in PrincipalVault (`cli_preseeded`). "
+        "Use them for authenticated scans and bypass tests.",
+    ]
+
+
 def build_root_task(scan_config: dict[str, Any]) -> str:
     targets = scan_config.get("targets", []) or []
     diff_scope = scan_config.get("diff_scope") or {}
@@ -190,6 +221,8 @@ def build_root_task(scan_config: dict[str, Any]) -> str:
         )
 
     parts.extend(_render_diff_scope(diff_scope))
+    parts.extend(_render_origin_ip(scan_config))
+    parts.extend(_render_preseeded_bypass(scan_config))
 
     task = " ".join(parts)
     preflight_sections = _render_preflight_index(targets)

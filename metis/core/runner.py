@@ -326,6 +326,29 @@ async def run_metis_scan(
     hydrate_primitives_from_disk(state_dir)
     hydrate_callbacks_from_disk(state_dir)
 
+    cli_headers = scan_config.get("custom_headers") or {}
+    cli_cookies = scan_config.get("custom_cookies") or {}
+    cli_origin_ip = scan_config.get("origin_ip")
+    if cli_headers or cli_cookies:
+        from metis.tools.principals.tools import add_principal
+
+        add_principal(
+            name="cli_preseeded",
+            role="admin",
+            auth_headers=cli_headers if cli_headers else None,
+            cookies=cli_cookies if cli_cookies else None,
+            notes="Pre-seeded credentials/bypass via CLI flags (-H/--header, -b/--cookie)",
+        )
+    if cli_origin_ip:
+        from metis.tools.primitives.tools import add_primitive
+
+        add_primitive(
+            primitive_type="origin_ip_discovered",
+            value=cli_origin_ip,
+            source_surface=f"https://{cli_origin_ip}/",
+            description=f"Backend origin IP provided via CLI: {cli_origin_ip}",
+        )
+
     root_id: str | None = None
     if is_resume:
         try:

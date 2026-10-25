@@ -34,11 +34,18 @@ VALID_PRIMITIVE_TYPES: frozenset[str] = frozenset(
         "cors_reflection",
         "mass_assignment_field",
         "ssrf_sink",
+        "origin_ip_discovered",
         "other",
     }
 )
 
 _CHAIN_SUGGESTIONS: dict[str, list[str]] = {
+    "origin_ip_discovered": [
+        "Send requests directly to https://<origin_ip>/ with `Host: <target_domain>` "
+        "to bypass CDN/WAF rules and rate limits.",
+        "Check if administrative, internal, or debug endpoints are directly reachable "
+        "without edge WAF inspection.",
+    ],
     "leaked_uuid": [
         "Supply this leaked UUID to IDOR/BOLA tests on object endpoints "
         "(satisfies attacker-acquisition proof).",
@@ -183,6 +190,59 @@ def get_primitives_snapshot() -> dict[str, dict[str, Any]]:
         return {k: dict(v) for k, v in _primitives_storage.items()}
 
 
+def add_primitive(
+    primitive_type: str,
+    value: str,
+    source_surface: str,
+    description: str,
+    http_exchange_id: str | None = None,
+) -> dict[str, Any]:
+    """Record a primitive on the blackboard (Python API)."""
+    ptype = (primitive_type or "").strip().lower()
+    if ptype not in VALID_PRIMITIVE_TYPES:
+        valid_str = ", ".join(sorted(VALID_PRIMITIVE_TYPES))
+        return {
+            "success": False,
+            "error": f"Invalid primitive_type '{primitive_type}'. Valid types: {valid_str}",
+        }
+    val = (value or "").strip()
+    surface = (source_surface or "").strip()
+    desc = (description or "").strip()
+    if not val or not surface or not desc:
+        return {
+            "success": False,
+            "error": "value, source_surface, and description are required and cannot be empty",
+        }
+
+    prim_id = f"prim-{uuid.uuid4().hex[:6]}"
+    now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+    suggestions = _CHAIN_SUGGESTIONS.get(
+        ptype,
+        ["Evaluate how this primitive can be chained with other surfaces."],
+    )
+
+    record: dict[str, Any] = {
+        "id": prim_id,
+        "primitive_type": ptype,
+        "value": val,
+        "source_surface": surface,
+        "description": desc,
+        "http_exchange_id": (http_exchange_id or "").strip() or None,
+        "chain_suggestions": suggestions,
+        "created_at": now,
+    }
+    with _primitives_lock:
+        _primitives_storage[prim_id] = record
+        _persist_locked()
+
+    return {
+        "success": True,
+        "primitive_id": prim_id,
+        "primitive": record,
+        "chain_suggestions": suggestions,
+    }
+
+
 @function_tool(strict_mode=False)
 def record_primitive(
     primitive_type: str,
@@ -208,54 +268,14 @@ def record_primitive(
         description: How the primitive is triggered or how another agent can acquire it.
         http_exchange_id: Optional Caido request ID demonstrating the primitive.
     """
-    ptype = (primitive_type or "").strip().lower()
-    if ptype not in VALID_PRIMITIVE_TYPES:
-        valid_str = ", ".join(sorted(VALID_PRIMITIVE_TYPES))
-        return json.dumps(
-            {
-                "success": False,
-                "error": f"Invalid primitive_type '{primitive_type}'. Valid types: {valid_str}",
-            }
-        )
-    val = (value or "").strip()
-    surface = (source_surface or "").strip()
-    desc = (description or "").strip()
-    if not val or not surface or not desc:
-        return json.dumps(
-            {
-                "success": False,
-                "error": "value, source_surface, and description are required and cannot be empty",
-            }
-        )
-
-    prim_id = f"prim-{uuid.uuid4().hex[:6]}"
-    now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
-    suggestions = _CHAIN_SUGGESTIONS.get(
-        ptype,
-        ["Evaluate how this primitive can be chained with other surfaces."],
-    )
-
-    record: dict[str, Any] = {
-        "id": prim_id,
-        "primitive_type": ptype,
-        "value": val,
-        "source_surface": surface,
-        "description": desc,
-        "http_exchange_id": (http_exchange_id or "").strip() or None,
-        "chain_suggestions": suggestions,
-        "created_at": now,
-    }
-    with _primitives_lock:
-        _primitives_storage[prim_id] = record
-        _persist_locked()
-
     return json.dumps(
-        {
-            "success": True,
-            "primitive_id": prim_id,
-            "primitive": record,
-            "chain_suggestions": suggestions,
-        }
+        add_primitive(
+            primitive_type=primitive_type,
+            value=value,
+            source_surface=source_surface,
+            description=description,
+            http_exchange_id=http_exchange_id,
+        )
     )
 
 

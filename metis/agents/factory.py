@@ -68,6 +68,10 @@ from metis.tools.principals.tools import (
     register_principal,
     replay_across_principals,
 )
+from metis.tools.proxy.origin_discovery import (
+    discover_origin_ip,
+    harvest_browser_telemetry_cookies,
+)
 from metis.tools.proxy.tools import (
     extract_endpoints_from_js,
     generate_waf_evasion_variants,
@@ -704,6 +708,8 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     repeat_request,
     extract_endpoints_from_js,
     generate_waf_evasion_variants,
+    discover_origin_ip,
+    harvest_browser_telemetry_cookies,
     list_sitemap,
     view_sitemap_entry,
     scope_rules,
