@@ -52,6 +52,24 @@ string alone is not.
 grep responses for the canary; prioritize headers that appear in emails, cache
 keys, or redirect targets.
 
+## Autonomous Metis Tool Orchestration for Host Header Injection
+
+In enterprise environments with reverse proxies and microservices, Host and forwarded header handling must be tested with precision:
+
+### 1. Built-in OAST Listener for Password Reset Poisoning
+Never guess whether a poisoned Host header is reflected in sent emails:
+- Invoke `configure_callback_endpoint(protocol="http")` to generate an OAST URL.
+- Submit password reset requests injecting the callback domain into `X-Forwarded-Host`, `Host`, and `Forwarded` headers via Caido `repeat_request`.
+- Verify receipt of reset tokens via `check_callback_hits(token=callback_token)`.
+
+### 2. Edge ACL Bypasses via Path-Override Headers
+When an admin route (`/admin`) returns `403 Forbidden` from an edge gateway:
+- Send `repeat_request` to `/` with header `X-Original-URL: /admin` or `X-Rewrite-URL: /admin`.
+- Use `evaluate_boolean_differential` to compare the response against the baseline and verify whether the reverse proxy passed the backend route unauthenticated.
+
+### 3. Blackboard Primitive Recording
+- Record confirmed host injection via `record_primitive(primitive_type="host_header_poisoning", endpoint=route, details={"header": "X-Forwarded-Host"})`.
+
 ## Minimum Proof
 
 - Reset poisoning: the received email's link on your attacker host, and the

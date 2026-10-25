@@ -112,6 +112,15 @@ The `kid` header tells the server which key to retrieve:
 - **JKU Abuse**: Point `"jku": "https://attacker.com/jwks.json"` to an external key server. If the
   backend does not enforce a strict domain allowlist, it fetches and trusts the foreign key.
 
+### Step 6: Zonal Transmutation & Middleware Auth Bypass
+When testing protected routes where edge gateways or modern middleware enforce JWT checks on `application/json`:
+- Convert the request to `application/x-www-form-urlencoded` or `multipart/form-data` using:
+  ```json
+  repeat_request(request_id, modifications={"transmute_zone": "multipart"})
+  ```
+- In many enterprise architectures, edge authentication middleware only inspects and verifies JSON requests, while legacy backend handlers process multipart or urlencoded bodies without validating the Authorization header.
+- Use `replay_across_principals(request_id, principal_id)` to automatically test cross-role token swaps with synchronized session tokens and anti-CSRF nonces.
+
 ---
 
 ## 3. Session & Access Control Flaws

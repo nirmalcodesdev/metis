@@ -35,4 +35,9 @@ Check token generation paths (password reset, magic links, OTPs, CSRF tokens, in
 ### 4. Cipher Mode Misuse & Integrity Bypass
 
 - **Unauthenticated CBC Bit-Flipping**: If an encrypted cookie stores structured key-value pairs (`role=user;uid=102`) in CBC mode without an outer MAC, flipping a bit in byte $i$ of $C_{k-1}$ deterministically flips the corresponding bit in byte $i$ of plaintext block $P_k$.
-- **ECB Block Swapping**: Identical 16-byte plaintext blocks produce identical ciphertext blocks; verify by submitting repeated 32-byte inputs and checking for duplicate 16-byte ciphertext slices.
+### 5. Autonomous Metis Tool Orchestration for Crypto Flaws
+
+- **Padding Oracle Verification**: Use `evaluate_boolean_differential(truthy_id=valid_padding_id, falsy_id=invalid_padding_id, candidate_id=probe_id)`. Normalize responses using `normalize_dynamic_response` so dynamic timestamp or session changes do not skew oracle detection.
+- **Timing Differential Analysis**: Use `verify_timing_differential` across 10+ samples to mathematically certify timing differences on secret comparison or padding verification.
+- **Token Race Harvesting**: Dispatch synchronized requests via `send_race_burst(request_ids=[...], synchronize_last_byte=True)` to harvest multiple password reset tokens issued within the exact same millisecond window.
+- **Attack Chain Synthesis**: Record confirmed oracles via `record_primitive(primitive_type="crypto_padding_oracle", ...)`. Use `synthesize_attack_chains()` to chain CBC bit-flipping into privilege escalation or session forgery.

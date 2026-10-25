@@ -152,6 +152,33 @@ Also inspect DevTools network initiators, service workers, storage, CSP violatio
 - Search for raw HTML sinks and trust escape hatches in every supported frontend framework.
 - Compare CSP and framing headers across document, API, static, callback, redirect, and error routes.
 
+## Autonomous Metis Tool Orchestration for Browser Security
+
+Browser internals and client-side flaws require rigorous script analysis and headless DOM instrumentation:
+
+### 1. Bundle Analysis via `extract_endpoints_from_js`
+- Pass all captured client bundles to `extract_endpoints_from_js(js_content=bundle_text)`:
+  - Identifies client-side routing definitions (`react-router`, `vue-router`, Next.js app router).
+  - Extracts parameters interpolated into dynamic `fetch()` calls.
+  - Flags potential CSPT (Client-Side Path Traversal) source-to-sink patterns.
+
+### 2. CSPT Primitive Recording & Attack Chain Synthesis
+- When a client-side path traversal is identified (e.g. `fetch('/api/user/' + id)` where `id` allows `../../`):
+  - Record the primitive:
+    ```json
+    record_primitive(
+      primitive_type="cspt_sink",
+      endpoint="https://target.com/profile#..%2f..%2fapi%2fsettings",
+      details={"sink": "fetch", "parameter": "hash"}
+    )
+    ```
+- Invoke `synthesize_attack_chains()`:
+  - Chains CSPT with CSRF: Bypasses SameSite cookie protections by triggering state-changing requests from the browser's own trusted origin.
+  - Chains CSPT with XSS: Points the dynamic fetch to an attacker-controlled profile endpoint that returns malicious JSON rendered in `innerHTML`.
+
+### 3. Headless Browser Validation in `agent-browser`
+- Instrument execution in `agent-browser` and verify observable DOM effects (`window.__metis_verified = true`, `document.title === 'METIS_XSS_VERIFIED'`).
+
 ## Testing Methodology
 
 1. **Define the browser state** - Origin/site, context graph, policies, workers, storage, and activation.

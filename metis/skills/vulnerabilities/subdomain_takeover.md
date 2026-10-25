@@ -132,6 +132,22 @@ TLS clues: certificate CN/SAN referencing provider default host instead of the c
 3. Optional: issue a DV certificate (legal scope) and reference CT entry as evidence
 4. Demonstrate impact chains (CSP/script-src trust, OAuth redirect acceptance, cookie Domain scoping)
 
+## Autonomous Metis Tool Orchestration for Subdomain Takeover
+
+- **Blackboard Primitive Recording**: When a dangling CNAME, orphaned NS record, or unclaimed cloud bucket is confirmed:
+  ```json
+  record_primitive(
+    primitive_type="subdomain_takeover",
+    endpoint="assets.target.com",
+    details={"cname": "target-assets.s3.amazonaws.com", "provider": "aws_s3"}
+  )
+  ```
+- **Autonomous Attack Chain Synthesis**:
+  - Call `synthesize_attack_chains()` to chain the takeover with:
+    - **CORS Misconfiguration**: Exploiting parent-domain `Access-Control-Allow-Origin: *.target.com` to exfiltrate private API data.
+    - **Cookie Tossing & Theft**: Stealing session cookies scoped to `.target.com`.
+    - **OAuth Code Interception**: Stealing auth codes via wildcard `redirect_uri=https://*.target.com/callback`.
+
 ## Severity
 
 - Score severity based on current claimability plus trusted-origin impact, not just a provider-branded error page

@@ -132,6 +132,45 @@ Business logic flaws exploit intended functionality to violate domain invariants
 - Business logic + IDOR: operate on others' resources once a workflow leak reveals IDs
 - Business logic + CSRF: force a victim to complete a sensitive step sequence
 
+## Autonomous Metis Tool Orchestration for Business Logic
+
+In mature enterprise applications, business logic flaws are rarely uncovered through single-shot payload firing. They require disciplined workflow state tracking, parameter variance, concurrency bursts, and format transmutation.
+
+### 1. Multi-Step Workflow Mapping and State Recording
+Whenever probing multi-stage transactions (e.g. checkout, checkout coupon application, KYC verification, refund flows, subscription downgrades):
+- Record each step as it executes using `record_workflow_state`:
+  ```json
+  record_workflow_state(
+    workflow_id="order_checkout_01",
+    step_name="apply_coupon",
+    request_id=104,
+    parameters={"coupon_code": "PROMO50", "cart_total": 100.00}
+  )
+  ```
+- Inspect active workflows using `list_workflow_states(workflow_id="order_checkout_01")` to review the full transition graph.
+- Execute `synthesize_attack_chains()` to automatically generate:
+  - **Step-Skipping Candidates**: Attempting final authorization or capture while omitting intermediate payment or verification steps.
+  - **Parameter-Tampering Candidates**: Altering financial amounts or product quantities in subsequent steps after price verification has passed.
+
+### 2. Concurrency & Synchronized Race Bursts
+For operations involving finite shared counters, single-use vouchers, or transfer balances:
+- Capture the state-changing request in Caido.
+- Invoke `send_race_burst(request_ids=[req_id, req_id, ...], synchronize_last_byte=True)` to release concurrent requests simultaneously at the network layer.
+- Verify whether duplicate credits, multiple voucher redemptions, or limit overruns were processed before atomic locks updated the ledger.
+
+### 3. Zonal Transmutation & Parser Differentials
+When edge gateways or WAFs filter discount parameters, negative values, or oversized integers:
+- Use `repeat_request(request_id, modifications={"transmute_zone": "multipart"})` or `{"transmute_zone": "json"}`.
+- Switching between `application/json` and `multipart/form-data` forces the backend to use distinct body parsers, frequently bypassing edge validation logic or parameter sanity checks.
+
+### 4. Deterministic Differential Verification
+To verify whether a logic tamper succeeded without being confused by dynamic nonces or timestamps:
+- Normalize responses using `normalize_dynamic_response` to strip volatile CSRF tokens and timestamp noise.
+- Evaluate truthy vs falsy logic states with `evaluate_boolean_differential(truthy_id, falsy_id, candidate_id)`.
+
+### 5. Blackboard Primitive Recording
+Record any confirmed logic anomaly via `record_primitive(primitive_type="workflow_anomaly", ...)` so that subsequent assessment phases can chain it into complete account takeover, payment bypass, or privilege escalation.
+
 ## Testing Methodology
 
 1. **Enumerate state machine** - Per critical workflow (states, transitions, pre/post-conditions); note invariants

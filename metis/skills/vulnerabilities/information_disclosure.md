@@ -148,6 +148,38 @@ Do not assign Confidentiality Low merely because information helps reconnaissanc
 4. **Enumerate artifacts** - DVCS folders, backups, config endpoints, source maps, client bundles, API docs
 5. **Correlate to impact** - Versions→CVE, paths→LFI/RCE, keys→cloud access, schemas→auth bypass
 
+## Autonomous Metis Tool Orchestration for Information Disclosure
+
+In enterprise web applications, information leaks are harvested through script bundle analysis and deterministic differential oracles:
+
+### 1. Automated JavaScript Bundle & Secret Extraction
+Never review minified frontend bundles manually:
+- Fetch all `.js` and `.map` files loaded by the application.
+- Pass the script contents directly to `extract_endpoints_from_js`:
+  ```json
+  extract_endpoints_from_js(js_content=bundle_code)
+  ```
+- The extractor automatically scans for:
+  - Hardcoded API tokens, JWTs, Stripe/AWS keys, and internal service credentials.
+  - Hidden `/admin/`, `/internal/`, and `/debug/` endpoints.
+  - Query parameters and GraphQL mutation signatures.
+
+### 2. Differential Oracles & Dynamic Noise Normalization
+- When comparing responses across authentication states (e.g. anonymous vs member vs admin):
+  - Call `normalize_dynamic_response` to strip volatile CSRF tokens and timestamps.
+  - Use `evaluate_boolean_differential(truthy_id, falsy_id, candidate_id)` to prove whether sensitive fields or internal error messages were exposed.
+
+### 3. Blackboard Primitive Recording
+- Record discovered secrets or exposed endpoints via:
+  ```json
+  record_primitive(
+    primitive_type="leaked_secret",
+    endpoint=path,
+    details={"secret_type": "api_key", "value": "ak_live_..."}
+  )
+  ```
+- Use `synthesize_attack_chains()` to chain leaked tokens into authentication bypass or BFLA.
+
 ## Validation
 
 1. Provide raw evidence (headers/body/artifact) and explain exact data revealed

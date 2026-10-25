@@ -40,6 +40,24 @@ extensions. If the private response is then served from cache to an anonymous
 requester (or cached on shared infrastructure), that is cross-user data
 exposure. Probe with your own test account.
 
+## Autonomous Metis Tool Orchestration for Cache Poisoning & Deception
+
+Enterprise CDNs (Cloudflare, Akamai, Fastly, AWS CloudFront) use complex cache-keying rules. Autonomous testing requires strict dual-request verification:
+
+### 1. Two-Step Poisoning Verification Protocol
+Never report cache poisoning based on your own poisoned response alone:
+- **Step 1 (Poison Probe)**: Inject unkeyed headers (`X-Forwarded-Host: attacker.example`, `X-Original-URL: /poisoned`) via Caido `repeat_request`. Confirm response reflects the injected value and response headers show cache storage (`CF-Cache-Status: MISS` $\rightarrow$ `HIT`, `Age > 0`).
+- **Step 2 (Clean Verification Probe)**: Send a second request to the exact same URL omitting the unkeyed header entirely.
+- Compare using `normalize_dynamic_response`. If the clean request returns the reflected payload from cache with `X-Cache: HIT`, cache poisoning is confirmed.
+
+### 2. Cache Deception via Dual-Principal Verification
+- Request private user endpoints with appended static extensions (e.g. `/api/me.css`, `/api/profile/..%2fstyle.css`) authenticated as `user_a`.
+- Immediately fetch the exact same URL without authentication or authenticated as `user_b`.
+- If the unauthenticated response returns `user_a`'s sensitive profile data with a cache `HIT`, record the vulnerability with high severity.
+
+### 3. Blackboard Primitive Recording
+- Record confirmed cache poisoning via `record_primitive(primitive_type="cache_poisoning", endpoint=route, details={"unkeyed_header": "X-Forwarded-Host"})`.
+
 ## Minimum Proof
 
 - Poisoning: a fetch that **omits** the injected input — fresh session, ideally

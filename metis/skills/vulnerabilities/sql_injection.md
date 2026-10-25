@@ -99,7 +99,39 @@ When data is reflected in the response:
 
 ---
 
-## 3. Modern ORM & Framework Edge Cases
+## 3. Autonomous Metis Tool Orchestration for SQLi in Mature Programs
+
+Mature targets are guarded by edge WAFs (Cloudflare, AWS WAF, Akamai Kona) and dynamic response rendering. Autonomous agents must systematically apply mutation and differential normalization.
+
+### 1. Autonomous WAF Evasion Engine
+When `repeat_request` reports `blocked_by_waf: true` or a `403 Forbidden` WAF signature:
+- Immediately invoke `generate_waf_evasion_variants`:
+  ```json
+  generate_waf_evasion_variants(
+    payload="' UNION SELECT 1,version()-- -",
+    vulnerability_type="sql_injection"
+  )
+  ```
+- Replay the returned evasion variants via Caido `repeat_request`:
+  - **Inline Comment Slicing**: `/*!50000SELECT*//*!50000version()*/` or `UNION/**/SELECT`
+  - **Hex String Literals**: Using `0x61646d696e` instead of string quotes `'admin'`
+  - **Alternate Operators**: Replacing `=` and `OR` with `LIKE`, `IN (...)`, or `BETWEEN`
+  - **Whitespace/Newline Slicing**: Replacing spaces with `%0a`, `%09`, or `%0c`
+  - **Double URL Encoding**: `%2527%2520OR%25201%253D1`
+
+### 2. HTTP Zonal Transmutation
+When edge WAF rules inspect JSON bodies or query strings:
+- Use `repeat_request(request_id, modifications={"transmute_zone": "multipart"})`.
+- Transmuting JSON or form parameters into `multipart/form-data` forces the backend to use a streaming multipart parser, which commonly bypasses edge JSON payload inspectors while delivering the injection payload directly to the SQL query sink.
+
+### 3. Differential Verification with Dynamic Noise Masking
+Modern frameworks return dynamic CSRF tokens, trace IDs, and timestamps that alter response body length between identical requests:
+- Use `normalize_dynamic_response` to strip volatile nonces, CSRF tokens, and timestamps.
+- Call `evaluate_boolean_differential(truthy_id=r_true_id, falsy_id=r_false_id, candidate_id=r_probe_id)` to certify the 3-way truth table deterministically without false positives.
+
+---
+
+## 4. Modern ORM & Framework Edge Cases
 
 Modern web stacks rarely write raw SQL from scratch, but frequently expose critical flaws in ORM query builders:
 

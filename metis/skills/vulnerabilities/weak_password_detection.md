@@ -159,6 +159,33 @@ No password wordlists ship in the sandbox by default — download what you need 
 - Custom lists from target-specific scraping
 - Breach compilation subsets filtered by target relevance
 
+## Autonomous Metis Tool Orchestration for Credential Testing
+
+Testing credentials in enterprise environments requires handling WAF rate limits and account lockout race windows:
+
+### 1. Account Lockout Race Bursts via `send_race_burst`
+Many enterprise identity systems enforce lockout rules (e.g. lock account for 30 minutes after 5 failed attempts):
+- In distributed architectures, failed attempt counters are updated asynchronously or without row-level locks.
+- Prepare 20 candidate password verification requests in Caido.
+- Dispatch the batch using `send_race_burst(request_ids=[...], synchronize_last_byte=True)`.
+- Releasing the final byte simultaneously delivers 20 guesses before the first failure is committed to the database, effectively bypassing the 5-attempt lockout threshold.
+
+### 2. Zonal Transmutation & Format Switching
+- If edge rate limits or WAFs throttle `application/json` login requests, test format transmutation:
+  `repeat_request(request_id, modifications={"transmute_zone": "form"})` or `{"transmute_zone": "multipart"}`.
+
+### 3. Principal Registration & Blackboard Primitives
+- Once valid credentials are identified, immediately store the authenticated session:
+  ```json
+  register_principal(
+    principal_id="compromised_admin",
+    role="admin",
+    headers={"Authorization": "Bearer ..."}
+  )
+  ```
+- Record the finding primitive: `record_primitive(primitive_type="compromised_credential", endpoint="/login", details={"username": "admin"})`.
+- Invoke `synthesize_attack_chains()` to chain newly acquired credentials into administrative function exploitation.
+
 ## Validation
 
 1. Confirm successful login with captured credentials (session token, cookie, or JWT)

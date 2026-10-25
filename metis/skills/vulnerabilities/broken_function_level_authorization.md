@@ -113,6 +113,40 @@ mutation Promote($id:ID!){
 
 - Cached authorization decisions at edge leading to cross-user reuse; test with Vary and session swaps
 
+## Autonomous Metis Tool Orchestration for BFLA
+
+In mature architectures, administrative and privileged endpoints are hidden behind single-page applications, microservices, and edge gateways. Autonomous BFLA testing requires proactive surface mapping and dual-session replay.
+
+### 1. Client-Side Bundle Endpoint & Secret Extraction
+Privileged functions are frequently declared in frontend bundle code even when hidden from the current user's UI:
+- Fetch all discovered JavaScript bundle files using Caido or `agent-browser`.
+- Invoke `extract_endpoints_from_js(js_content=bundle_text)` to automatically extract:
+  - Hidden `/admin/*`, `/internal/*`, `/management/*`, and `/system/*` routes.
+  - Undocumented parameter names (`is_admin`, `sudo`, `impersonate_user_id`).
+  - Potential API tokens, secret keys, or internal gateway headers.
+
+### 2. Multi-Principal Session Management & Dynamic Token Correlation
+- Verify sessions via `list_principals()`. Ensure at least one privileged session (Admin/Staff) and one standard member/anonymous session are registered.
+- When registering principals, supply anti-CSRF and tenant tokens:
+  ```json
+  register_principal(
+    principal_id="member_session",
+    role="member",
+    headers={"Authorization": "Bearer ..."},
+    csrf_token="member_csrf_token_value"
+  )
+  ```
+- Use `replay_across_principals(request_id=admin_req_id, principal_id="member_session")`. Metis will automatically swap both session cookies/auth headers and substitute the recipient principal's dynamic anti-CSRF token, ensuring the replay does not fail on ambient CSRF validation.
+
+### 3. Zonal Transmutation & Method Smuggling
+If an administrative endpoint returns `403 Forbidden` on standard JSON:
+- Invoke `repeat_request(request_id, modifications={"method": "PUT"})` or `{"method": "PATCH"}`.
+- Test zonal transmutation with `repeat_request(request_id, modifications={"transmute_zone": "multipart"})` or `{"transmute_zone": "form"}`. Legacy middleware filters often inspect only JSON payloads, leaving multipart requests unguarded at the action handler.
+
+### 4. Differential Oracle & Primitive Recording
+- Use `evaluate_boolean_differential(truthy_id=admin_req_id, falsy_id=unauth_req_id, candidate_id=member_replayed_req_id)` to prove successful execution.
+- Record any privileged access via `record_primitive(primitive_type="bfla_endpoint", endpoint=route, details={...})` to enable chaining with privilege escalation and account takeover.
+
 ## Testing Methodology
 
 1. **Build Actor × Action matrix** - Unauth, basic, premium, staff/admin; enumerate actions per role

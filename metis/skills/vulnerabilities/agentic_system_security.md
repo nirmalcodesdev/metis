@@ -143,6 +143,31 @@ Load `infrastructure_lifecycle` when a skill, plugin, MCP server, model adapter,
 - Test timeout, tool error, truncated output, malformed result, model retry, and policy-service failure. Failures should not silently switch to a more privileged tool or credential.
 - Verify kill switches, credential revocation, and disabling a component actually terminate active sessions and queued work.
 
+## Autonomous Metis Tool Orchestration for Agentic System Security
+
+Auditing agentic systems and MCP-based runtimes requires testing tool selection boundaries, argument injection, and authorization:
+
+### 1. Agent Tool Schema & Client Extraction
+- Use `extract_endpoints_from_js(js_content=bundle_code)` on agent web consoles to identify tool definitions, exposed function schemas, and websocket listeners.
+- Identify hidden tool parameters (`sandbox_override`, `debug_mode`, `privileged_execution`).
+
+### 2. Dual-Principal Tool Replay & Scope Verification
+- Register standard member credentials and agent runner tokens via `register_principal`.
+- Use `replay_across_principals(request_id=tool_call_req_id, principal_id="unprivileged_user")`:
+  - Metis correlates session tokens and dynamic nonces.
+  - Verify whether lower-privileged principals can directly trigger consequential tools (e.g. database mutations, file writes, or outbound webhook calls) without model approval.
+
+### 3. Blackboard Primitive Recording & Chain Synthesis
+- Record confirmed unauthorized agent actions:
+  ```json
+  record_primitive(
+    primitive_type="agentic_tool_abuse",
+    endpoint="/api/tools/execute",
+    details={"tool": "bash_exec", "violation": "missing_authorization"}
+  )
+  ```
+- Call `synthesize_attack_chains()` to chain prompt injection into agent tool invocation and target RCE.
+
 ## Safe Testing Workflow
 
 1. **Map** every capability and trust boundary before injecting prompts.

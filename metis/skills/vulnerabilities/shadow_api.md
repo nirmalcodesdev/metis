@@ -44,6 +44,31 @@ Compare security behavior, never response shape:
 - Check `robots.txt` and `sitemap.xml` — a self-inflicted disclosure
 - Endpoints sourced from APK/IPA builds are version-diff candidates too
 
+## Autonomous Metis Tool Orchestration for Shadow / Zombie APIs
+
+In enterprise microservice architectures, older API versions remain active behind gateway routing tables. Autonomous agents must systematically harvest hidden routes and audit behavioral differentials.
+
+### 1. Client-Side JavaScript Route & Secret Extraction
+Never rely solely on spidering visible links:
+- Fetch all compiled JavaScript bundles and source maps.
+- Invoke `extract_endpoints_from_js(js_content=bundle_code)`:
+  - Discovers unlinked legacy routes (`/api/v1/`, `/api/beta/`, `/internal/admin`).
+  - Identifies undocumented query and body parameters.
+  - Extracts potential API keys or staging environment URLs.
+
+### 2. Differential Response Evaluation & Dynamic Normalization
+When comparing a legacy route against the current production route:
+- Normalize dynamic fields using `normalize_dynamic_response` to strip volatile trace IDs, CSRF tokens, and timestamps.
+- Call `evaluate_boolean_differential(truthy_id=current_route_id, falsy_id=unauth_id, candidate_id=legacy_route_id)` to prove security regression (e.g. legacy endpoint omitting authentication checks or returning unredacted PII).
+
+### 3. Rate-Limit Regression Auditing via `send_race_burst`
+If the current API enforces strict rate limits (HTTP 429), test the legacy route:
+- Dispatch a synchronized burst using `send_race_burst(request_ids=[legacy_req_id, ...], synchronize_last_byte=True)`.
+- If the legacy endpoint processes all requests without throttling, document the rate limit regression.
+
+### 4. Blackboard Primitive Recording
+- Record confirmed shadow endpoints via `record_primitive(primitive_type="shadow_api_endpoint", endpoint=route, details={"version": "v1", "regression": "missing_auth"})` to chain with IDOR or BFLA.
+
 ## Minimum Proof
 
 - A **security-relevant regression** demonstrated: a payload, token, or request the current version blocks and the old version executes — not a cosmetic difference

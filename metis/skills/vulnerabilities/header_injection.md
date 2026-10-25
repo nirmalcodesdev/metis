@@ -164,6 +164,31 @@ The `X-Forwarded-*` family is informational — there is no protocol guarantee a
 - Case mangling for filters that key off exact casing
 - Null byte truncation in header name (`X-Forwarded-For\x00Evil`) on parsers that stop at NUL
 
+## Autonomous Metis Tool Orchestration for Header Injection
+
+Testing header injection and response splitting requires preserving exact raw header bytes without client-side normalization:
+
+### 1. Raw Byte Header Preservation via `preserve_framing`
+When injecting raw CR/LF bytes (`%0d%0a`, `\r\n`) or testing response splitting:
+- Use `repeat_request` with `preserve_framing=True`:
+  ```json
+  repeat_request(
+    request_id=req_id,
+    modifications={
+      "headers": {
+        "X-Forwarded-Host": "attacker.example\r\nSet-Cookie: pwned=1"
+      }
+    },
+    preserve_framing=True
+  )
+  ```
+- `preserve_framing=True` prevents the HTTP client library from sanitizing newlines or re-encoding headers, ensuring the exact payload reaches the target server.
+
+### 2. Differential Verification
+- Normalize response headers using `normalize_dynamic_response`.
+- Confirm response splitting or header reflection using `evaluate_boolean_differential`.
+- Record discovered header injection primitives via `record_primitive(primitive_type="header_injection", endpoint=path, details={...})`.
+
 ## Testing Methodology
 
 1. **Inventory varying headers** — enumerate every response header whose value moves with input

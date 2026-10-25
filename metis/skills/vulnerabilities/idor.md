@@ -134,11 +134,17 @@ When naive object-level authorization checks block direct replacement, test comm
   - Test `POST /api/orders/1001` with header `X-HTTP-Method-Override: DELETE`
   - Test `PUT /api/orders/1001?_method=DELETE`
 
-### 2. Content-Type Switching
-- If `application/json` enforces authorization via modern JSON schema middleware:
-  - Convert request to `application/x-www-form-urlencoded`
-  - Convert request to `multipart/form-data`
+### 2. Zonal Transmutation & Content-Type Switching
+- If `application/json` enforces authorization via modern JSON schema middleware or edge filters:
+  - Convert request to `multipart/form-data` using `repeat_request(request_id, modifications={"transmute_zone": "multipart"})`
+  - Convert request to `application/x-www-form-urlencoded` using `repeat_request(request_id, modifications={"transmute_zone": "form"})`
   - Check whether legacy body parsers bypass authorization filters while mutating the database.
+
+### 2b. Dynamic Token Correlation & Replay Across Principals
+- When replaying requests across distinct principals using `replay_across_principals(request_id, principal_id)`:
+  - Metis automatically swaps both authentication headers/cookies AND injects the target principal's `csrf_token`.
+  - In mature environments with anti-CSRF or tenant binding, manual header copying often fails due to token mismatch; `replay_across_principals` ensures full token consistency across sessions.
+- Use `extract_endpoints_from_js` on frontend bundles to discover unlinked IDOR endpoints and resource parameter keys.
 
 ### 3. Parameter Pollution & Array Smuggling
 - **HTTP Parameter Pollution**: Send `GET /api/documents?id=1002&id=1001` (attacker ID first,

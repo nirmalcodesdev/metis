@@ -199,6 +199,26 @@ When external generator JARs are unavailable, construct benign diagnostic probes
 6. Model JNDI lookup, reference/object processing, remote codebase loading, and local factory invocation as separate stages
 7. A "blocked" enterprise deserialization endpoint may still be reachable through a proxy/path-normalization mismatch — pair `semantic_confusion`
 
+## Autonomous Metis Tool Orchestration for Insecure Deserialization
+
+In enterprise applications, deserialization endpoints are often guarded by WAF signatures and reverse proxies. Autonomous testing requires structured OAST configuration and format transmutation.
+
+### 1. Built-in OAST Listener for Non-Destructive Proof of Concept
+Never fire heavy RCE chains blindly on production-like targets without first confirming the deserialization sink:
+- Invoke `configure_callback_endpoint(protocol="dns")` or `configure_callback_endpoint(protocol="http")` to acquire a unique OAST domain.
+- For Java endpoints: Generate a safe `URLDNS` gadget targeting the generated domain.
+- Send the payload via Caido `repeat_request`.
+- Verify the out-of-band resolution using `check_callback_hits(token=callback_token)`.
+
+### 2. HTTP Zonal Transmutation
+- When serialized blobs (e.g. `rO0...` Java base64 or PHP `O:4:...`) in headers or JSON bodies trigger WAF alarms:
+  - Transmute the request using `repeat_request(request_id, modifications={"transmute_zone": "multipart"})`.
+  - Many edge firewalls inspect query strings and JSON attributes for deserialization magic bytes but fail to inspect multipart binary envelopes.
+
+### 3. Blackboard Primitive Recording
+- Record confirmed deserialization sinks via `record_primitive(primitive_type="deserialization_sink", endpoint=path, details={"format": "java_urldns"})`.
+- When escalating to RCE, the Metis report writer automatically generates a standalone Python script (`pocs/{id}_poc.py`) reproducing the exact serialized payload delivery.
+
 ## Tooling
 
 Payload generation is the practitioner's core tool here. The sandbox has `git`/`python`/`go` and **interactsh-client** (OAST); add a JRE or `php-cli` if you need the Java/PHP generators.

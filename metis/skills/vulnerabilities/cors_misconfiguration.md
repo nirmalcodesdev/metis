@@ -35,6 +35,19 @@ Use `repeat_request` on captured authenticated requests in Caido, injecting `Ori
 5. **Pre-flight & Cache Poisoning Interaction**:
    - Inspect whether `Vary: Origin` is present. If `ACAO` reflects the `Origin` header without `Vary: Origin` on a cacheable response, test whether a cached response can cause cross-origin denial of service or cache poisoning.
 
+## Autonomous Metis Tool Orchestration for CORS
+
+- **Browser Execution Verification**: If `ACAO` reflection with `ACAC: true` is detected, test the cross-origin fetch in `agent-browser`:
+  ```javascript
+  fetch("https://target.com/api/me", {credentials: "include"})
+    .then(r => r.json())
+    .then(data => { window.__cors_stolen = JSON.stringify(data); });
+  ```
+  Verify whether `SameSite=Lax` or `SameSite=Strict` cookies prevent cross-origin transmission from an arbitrary external domain.
+- **Attack Chain Synthesis**: When the server only allows trusted subdomains (`*.target.com`):
+  - Call `query_primitives` to inspect whether an XSS or subdomain takeover primitive was discovered on any sibling host (`blog.target.com`).
+  - Use `synthesize_attack_chains()` to chain the sibling vulnerability with the CORS endpoint to achieve full credentialed data theft.
+
 ## Evidence & Reporting Bar
 
 - Capture both the baseline request and the `Origin`-modified replay in Caido (`http_exchange_ids`).

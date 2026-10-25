@@ -212,6 +212,37 @@ Transfer-Encoding: chunked<CRLF>Transfer-Encoding: x  # TE twice — inject actu
 - Use HTTP/2 header injection: inject newlines in header values if the front-end passes them to HTTP/1.1 back-end unescaped
 - Observe whether the HTTP/2 connection ID corresponds to a persistent HTTP/1.1 connection to the back-end (connection reuse amplifies impact)
 
+## Autonomous Metis Tool Orchestration for HTTP Request Smuggling
+
+Testing request smuggling requires sending malformed HTTP framing bytes without the testing client automatically fixing or normalizing them.
+
+### 1. Raw Byte Framing Preservation via `preserve_framing`
+Standard HTTP client libraries automatically recalculate `Content-Length` headers and strip conflicting `Transfer-Encoding` headers before transmission. This silently ruins smuggling probes:
+- In Metis, always specify `preserve_framing=True` when invoking Caido `repeat_request`:
+  ```json
+  repeat_request(
+    request_id=probe_req_id,
+    modifications={
+      "headers": {
+        "Transfer-Encoding": "chunked",
+        "Content-Length": "4"
+      },
+      "body": "0\r\n\r\nG"
+    },
+    preserve_framing=True
+  )
+  ```
+- `preserve_framing=True` instructs the engine to transmit the exact raw bytes, preserving intentional header conflicts, chunk terminators, and trailing socket prefixes.
+
+### 2. Deterministic Timing Differential Verification
+- When executing CL.TE or TE.CL timeout probes (e.g. backend waiting for missing chunk or missing bytes):
+  - Measure 3 baseline requests to determine mean latency ($\mu$) and jitter ($\sigma$).
+  - Dispatch the desync timing probe with `preserve_framing=True`.
+  - Validate with `verify_timing_differential(baseline_latencies=[...], sleep_latency=probe_latency, control_latency=control_latency)`.
+
+### 3. Blackboard Primitive Recording
+- Record confirmed request smuggling desync sockets via `record_primitive(primitive_type="request_smuggling_socket", endpoint=route, details={"type": "CL.TE"})` to enable attack chaining into session hijacking or front-end security control bypass.
+
 ## Testing Methodology
 
 1. **Map the proxy chain** — identify front-end (CDN, load balancer, WAF) and back-end (app server)

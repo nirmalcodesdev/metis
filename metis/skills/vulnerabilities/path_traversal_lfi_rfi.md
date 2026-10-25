@@ -174,6 +174,41 @@ Do not require the malicious file to be directly web-accessible. An HTTP extensi
 
 Test search order with candidate marker files or filesystem traces. Trigger the normal route/action that causes internal resolution. Record whether the framework creates, compiles, caches, or executes the artifact and what reload condition is required.
 
+## Autonomous Metis Tool Orchestration for Path Traversal
+
+In mature programs with edge WAFs (Cloudflare, AWS WAF, Akamai), naive `../../etc/passwd` probes are blocked at the edge. Autonomous agents must pivot to mutation, transmutation, and deterministic signature checks.
+
+### 1. Autonomous WAF Evasion Engine
+When `repeat_request` returns `blocked_by_waf: true` or a `403 Forbidden` response from an edge firewall:
+- Immediately invoke `generate_waf_evasion_variants`:
+  ```json
+  generate_waf_evasion_variants(
+    payload="../../etc/passwd",
+    vulnerability_type="path_traversal"
+  )
+  ```
+- Replay the returned variants via `repeat_request`:
+  - **Double URL Encoding**: `%252e%252e%252f` (decodes once at WAF, once at backend)
+  - **Overlong UTF-8 Encoding**: `%c0%ae%c0%ae%c0%af`
+  - **Nested Strip Evasion**: `....//....//etc/passwd` (bypasses naive recursive string replacement)
+  - **Reverse Slash & Semicolon Tricks**: `..\\..\\` on Windows, or `..;/` behind Nginx/Tomcat reverse proxies
+
+### 2. Zonal Transmutation
+- If a path parameter is inspected and blocked inside query parameters or JSON bodies:
+  - Transmute the request zone to multipart using `repeat_request(request_id, modifications={"transmute_zone": "multipart"})`.
+  - WAF inspection rules frequently skip deep inspection of multipart form boundaries, while backend frameworks seamlessly deserialize the parameter into the file-handling controller.
+
+### 3. Deterministic File Signature Verification
+Never report a path traversal based solely on status codes:
+- Validate Unix target files: Call `verify_canary_or_math(response_body=resp, expected_file_signature="etc_passwd")`.
+- Validate Windows target files: Call `verify_canary_or_math(response_body=resp, expected_file_signature="win_ini")`.
+- For blind path traversal (e.g. download endpoints returning 200 vs 404), use `evaluate_boolean_differential(truthy_id, falsy_id, candidate_id)`.
+
+### 4. Primitive Recording for Exploit Chaining
+- When a sensitive file or source code file is read:
+  - Invoke `record_primitive(primitive_type="lfi_readable_file", endpoint=path, details={"file": "/etc/passwd"})`.
+  - Call `synthesize_attack_chains()` to chain LFI with log poisoning, session file execution, or source credential extraction into RCE.
+
 ## Testing Methodology
 
 1. **Inventory file operations** - Downloads, previews, templates, logs, exports/imports, report engines, uploads, archive extractors

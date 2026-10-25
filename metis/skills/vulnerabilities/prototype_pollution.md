@@ -88,6 +88,28 @@ Gadget availability depends on package versions — enumerate `node_modules` in 
 5. **Gadget hunting (Node.js)** — Map polluted keys to sinks in dependency tree (ejs, pug, handlebars, child_process wrappers)
 6. **Client-side** — Check if polluted properties affect routing, auth UI, or DOM sinks
 
+## Autonomous Metis Tool Orchestration for Prototype Pollution
+
+In mature JavaScript environments, prototype pollution is audited across frontend bundle parsers, WAF evasion escapes, and runtime verification:
+
+### 1. Client-Side Bundle Analysis
+- Fetch all compiled script bundles.
+- Invoke `extract_endpoints_from_js(js_content=bundle_code)` to identify query parser configurations (`qs`, `deepmerge`, `lodash.merge`, or custom object assign routines).
+
+### 2. Zonal Transmutation & WAF Evasion
+- **Bracket vs JSON Transmutation**:
+  - Test query/form bracket notation: `__proto__[status]=admin`.
+  - Transmute to JSON using `repeat_request(request_id, modifications={"transmute_zone": "json"})` with `{"__proto__": {"status": "admin"}}`.
+- **Unicode Escaping**:
+  - When WAF rules filter the literal string `__proto__`, send JSON with unicode-escaped keys:
+    `{"\u005f\u005fproto\u005f\u005f": {"admin": true}}`
+    The backend JSON parser decodes the unicode escapes into `__proto__`, successfully polluting the object prototype while evading WAF regexes.
+
+### 3. Verification & Primitive Recording
+- Client-side: In `agent-browser`, evaluate `window.Object.prototype.pollutionCanary === "yes"`.
+- Server-side: Verify differential behavior on clean requests or verify math/timing execution if an RCE gadget chain was triggered.
+- Record the primitive via `record_primitive(primitive_type="prototype_pollution", endpoint=path, details={...})`.
+
 ## Validation
 
 1. Demonstrate a property on `Object.prototype` (or relevant prototype) affecting behavior on unrelated objects

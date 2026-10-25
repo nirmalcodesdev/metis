@@ -141,6 +141,23 @@ Treat the first differential as a primitive, then ask what authority the later c
 
 Enumerate existing local gadgets only after the primitive is proven. Prefer generic classes such as interpreters, template engines, debug tools, package scripts, local sockets, and autoload paths over a vendor-specific file list.
 
+## Autonomous Metis Tool Orchestration for Semantic Confusion
+
+Testing parser differentials and semantic translation requires precision tooling to prevent the test runner itself from normalizing payloads:
+
+### 1. Zonal Transmutation & Encoding Mismatches
+- Use `repeat_request(request_id, modifications={"transmute_zone": "multipart"})` or `{"transmute_zone": "json"}` to test how front-end WAFs and back-end frameworks parse different body envelopes for the exact same parameters.
+- Test character set confusion using `repeat_request(request_id, modifications={"charset": "utf-16"})` or `{"charset": "ibm037"}`.
+
+### 2. Preserving Exact Framing via `preserve_framing`
+- When testing boundary translation, HTTP/2 to HTTP/1 downgrade, or duplicate headers:
+  - Always set `preserve_framing=True` on `repeat_request` to ensure Caido transmits raw byte sequences without library-level header normalization.
+
+### 3. Differential Normalization & Oracle Verification
+- Call `normalize_dynamic_response` to strip runtime nonces, CSRF tokens, and timestamps.
+- Validate behavioral divergence across components using `evaluate_boolean_differential(truthy_id, falsy_id, candidate_id)`.
+- Record confirmed parser differentials via `record_primitive(primitive_type="semantic_parser_differential", endpoint=path, details={...})` and chain using `synthesize_attack_chains()`.
+
 ## Testing Methodology
 
 1. **Define the invariant** - State what all components are expected to agree on: origin, path, type, handler, identity, length, or package name.

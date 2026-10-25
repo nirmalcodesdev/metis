@@ -80,6 +80,18 @@ Real-world high-impact vulnerabilities rarely present as standalone, unauthentic
 - **Chain Mechanic**: Upload file with filename traversal (`../../var/www/html/shell.php` or `test.php%00.png`), bypassing content-type validation while ensuring the web server treats the file as executable script.
 - **Impact**: Remote Code Execution via web shell.
 
+### 11. Multi-Step Workflow Step-Skipping -> Financial / State Invariant Violation (Critical)
+- **Component A**: Multi-step transaction tracked via `record_workflow_state` (Cart $\rightarrow$ Apply Discount $\rightarrow$ Authorize $\rightarrow$ Capture).
+- **Component B**: Final capture or fulfillment endpoint that trusts preceding stage tokens without server-side validation.
+- **Chain Mechanic**: Synthesize chain via `synthesize_attack_chains()` to skip payment authorization or replay initial discount parameters across multiple finalize requests.
+- **Impact**: Financial fraud, zero-cost purchasing, or unauthorized license activation.
+
+### 12. HTTP Zonal Transmutation -> WAF Inspection Bypass -> Parser Execution (Critical)
+- **Component A**: High-impact injection payload (SQLi, Command Injection, LFI, SSTI) blocked by edge WAF on JSON or query string parameters.
+- **Component B**: Backend application framework supporting multiple body parsers (multipart, urlencoded, JSON).
+- **Chain Mechanic**: Mutate payload with `generate_waf_evasion_variants` and transmute request zone using `repeat_request(request_id, modifications={"transmute_zone": "multipart"})`.
+- **Impact**: Complete bypass of perimeter WAF rules and direct execution of injection payloads against backend data stores.
+
 ---
 
 ## Execution Workflow

@@ -131,6 +131,34 @@ Concurrency bugs enable duplicate state changes, quota bypass, financial abuse, 
 - Race + CSRF: trigger parallel actions from a victim to amplify effects
 - Race + Caching: stale caches re-serve privileged states after concurrent changes
 
+## Autonomous Metis Tool Orchestration for Race Conditions
+
+Testing race conditions in mature environments requires high-precision synchronization to overcome server-side jitter, network latency, and connection throttling.
+
+### 1. High-Precision Last-Byte Synchronization via `send_race_burst`
+Never rely on sequential requests or naive un-synchronized async loops:
+- Capture the target state-changing request in Caido (e.g. coupon redemption, gift card apply, point transfer, or password reset token verification).
+- Create a list of identical or mutated request IDs (typically 10 to 30 requests).
+- Call `send_race_burst`:
+  ```json
+  send_race_burst(
+    request_ids=[101, 101, 101, 101, 101, 101, 101, 101, 101, 101],
+    synchronize_last_byte=True
+  )
+  ```
+- **How Last-Byte Sync Works**: The tool pre-warms TCP and TLS connections across all target streams, transmits headers and the body up to the final byte, pauses until all sockets are ready, and releases the final byte simultaneously. This guarantees that all requests arrive within a sub-millisecond window at the application layer.
+
+### 2. Multi-Stage Workflow Races (TOCTOU)
+When race windows occur across distinct steps in a multi-step workflow (e.g. check balance $\rightarrow$ authorize $\rightarrow$ deduct):
+- Track the workflow with `record_workflow_state(workflow_id="withdrawal_01", step_name="authorize", request_id=202)`.
+- Use `send_race_burst` at the transition boundary to execute duplicate deductions before the account lock commits.
+- Call `list_workflow_states` and `synthesize_attack_chains` to model and automate complex multi-step race sequences.
+
+### 3. Post-Race State Verification
+- After the race burst finishes, check the status codes returned across the burst. If multiple `200 OK` or `201 Created` responses were received for an action that should only succeed once (e.g. two `200` responses on a single-use coupon), query the user profile or ledger.
+- Use `normalize_dynamic_response` on the post-race state to prove durable invariant violation (e.g. balance doubled, item purchased at 0 cost).
+- Record the finding primitive with `record_primitive(primitive_type="race_condition", ...)`.
+
 ## Testing Methodology
 
 1. **Model invariants** - Conservation of value, uniqueness, maximums for each workflow

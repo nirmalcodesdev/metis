@@ -124,6 +124,28 @@ For each attacker-controlled argument, answer:
 
 For black-box testing, compare an ordinary operand with option-prefixed, delimiter-bearing, control-character, and platform-specific Unicode variants. Match tests to options that actually exist in the deployed binary/version.
 
+## Autonomous Metis Tool Orchestration for Argument Injection
+
+In mature environments, argument injection targets headless background tasks, git runners, and document processors:
+
+### 1. Blackboard Primitive Recording
+- When argument injection is suspected (e.g. injecting `--upload-pack`, `--output`, `--config`, or `-o`):
+  - Record the primitive:
+    ```json
+    record_primitive(
+      primitive_type="argument_injection_primitive",
+      endpoint="/api/v1/git/clone",
+      details={"tool": "git", "injected_flag": "--upload-pack"}
+    )
+    ```
+- Use `synthesize_attack_chains()` to chain this primitive into arbitrary file write or RCE.
+
+### 2. Differential & Callback Verification
+- If the CLI tool can be directed to make network connections (e.g. `curl -K`, `ssh -F`, `git clone`):
+  - Invoke `configure_callback_endpoint(protocol="http")` to acquire a listener.
+  - Inject the callback URL as the option target and poll with `check_callback_hits(token)`.
+- If the injected flag causes command execution, verify non-destructive math execution using `verify_canary_or_math` or statistical delays with `verify_timing_differential`.
+
 ## Validation
 
 - Show the final `argv` or secondary parser input, not only the application log line.

@@ -42,6 +42,15 @@ XPath queries commonly locate nodes in XML backing stores (`//user[name/text()='
   - True: `' and count(/*)>=1 and '1'='1` or `' and string-length(name(/*[1]))>0 and '1'='1`
   - False: `' and count(/*)<0 and '1'='1`
 
+### 3. Autonomous Metis Tool Orchestration & Differential Normalization
+
+In enterprise directory and XML query sinks, differential response evaluation and WAF handling are critical:
+
+- **Semantic Noise Masking**: Enterprise directory search responses frequently include CSRF tokens or dynamic transaction IDs. Always run `normalize_dynamic_response` before differential comparison.
+- **Deterministic 3-Way Differential**: Call `evaluate_boolean_differential(truthy_id=r_true_id, falsy_id=r_false_id, candidate_id=r_probe_id)` to prove that the LDAP/XPath filter evaluated injected boolean conditions.
+- **Zonal Transmutation**: When edge firewalls inspect query strings or JSON bodies for LDAP parenthesis payloads `*)(&(`, use `repeat_request(request_id, modifications={"transmute_zone": "multipart"})`.
+- **Blackboard Primitives**: Record discovered directory injection sinks via `record_primitive(primitive_type="ldap_injection", endpoint=path, details={...})` to enable chaining with credential extraction or authentication bypass.
+
 ## Remediation & Counterevidence Checks
 
 - Check whether the application uses parameterized XPath variables (`XPathVariableResolver`) or RFC 4515 LDAP filter escaping (`ldap3.utils.conv.escape_filter_chars` / `ldap.filter.escape_filter_chars`).

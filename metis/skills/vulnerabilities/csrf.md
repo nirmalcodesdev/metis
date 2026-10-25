@@ -153,6 +153,32 @@ Cross-site request forgery abuses ambient authority (cookies, HTTP auth) across 
 - CSRF + Clickjacking: guide user interactions to bypass UI confirmations
 - CSRF + OAuth mix-up: bind victim sessions to unintended clients
 
+## Autonomous Metis Tool Orchestration for CSRF
+
+In modern enterprise applications, CSRF defenses combine SameSite cookies, custom headers, and anti-CSRF tokens. Autonomous testing must systematically probe token binding, preflightless transmutation, and CSPT chains.
+
+### 1. Multi-Principal Token Binding Verification
+To test whether an anti-CSRF token is cryptographically bound to the authenticated user's session:
+- Register two user sessions with their respective CSRF tokens:
+  ```json
+  register_principal(principal_id="victim", cookies={"session": "..."}, csrf_token="csrf_token_victim")
+  register_principal(principal_id="attacker", cookies={"session": "..."}, csrf_token="csrf_token_attacker")
+  ```
+- Use `repeat_request` to submit the victim's session cookies alongside the attacker's CSRF token (or omit the token entirely).
+- If the server accepts the attacker's token under the victim's session, CSRF protection is broken.
+
+### 2. Preflightless Zonal Transmutation
+Many REST APIs expect `application/json` alongside a custom header (`X-Requested-With`, `X-CSRF-Token`) which triggers browser CORS preflight. However, backend controllers often accept alternate form bodies:
+- Transmute the state-changing request using `repeat_request(request_id, modifications={"transmute_zone": "form"})` or `{"transmute_zone": "multipart"}`.
+- If the server processes the state change from `application/x-www-form-urlencoded` or `multipart/form-data` without preflight, standard cross-origin HTML `<form>` submissions can execute the attack.
+
+### 3. CSPT to CSRF Chaining
+- If a client-side path traversal is discovered (`fetch('/api/user/' + param)`), query primitives with `query_primitives(primitive_type="cspt_sink")`.
+- Call `synthesize_attack_chains()`: Metis will chain the CSPT primitive to trigger the state-changing endpoint directly from the browser's trusted origin context, bypassing SameSite=Lax and Origin headers.
+
+### 4. Blackboard Primitive Recording
+- Record confirmed CSRF vulnerabilities via `record_primitive(primitive_type="csrf_bypass", endpoint=path, details={...})`.
+
 ## Testing Methodology
 
 1. **Inventory endpoints** - All state-changing endpoints including admin/staff

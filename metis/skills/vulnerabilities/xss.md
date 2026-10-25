@@ -122,7 +122,41 @@ Inspect client-side JavaScript for dangerous sinks fed by untrusted sources:
 
 ---
 
-## 3. Defense Evasion & Modern Framework Nuances
+## 3. Autonomous Metis Tool Orchestration for XSS in Mature Programs
+
+In enterprise targets, edge WAFs inspect request parameters for `<script>`, `onerror`, and `onload` tokens. Autonomous agents must systematically invoke client-side analysis and mutation engines.
+
+### 1. Client-Side JavaScript Route & Sink Extraction
+Do not audit DOM XSS manually line by line:
+- Fetch all compiled script bundles referenced in the target page.
+- Call `extract_endpoints_from_js(js_content=bundle_code)` to automatically extract:
+  - Client-side routes reading from `location.hash` or `location.search`.
+  - DOM sink references (`innerHTML`, `dangerouslySetInnerHTML`, `v-html`).
+  - Query parameters reflected in client-side templates.
+
+### 2. Autonomous WAF Evasion Engine
+When `repeat_request` returns `blocked_by_waf: true` or a `403 Forbidden` response:
+- Immediately invoke `generate_waf_evasion_variants`:
+  ```json
+  generate_waf_evasion_variants(
+    payload="<svg onload=document.title='METIS_XSS_VERIFIED'>",
+    vulnerability_type="xss"
+  )
+  ```
+- Replay the returned variants:
+  - **Tag-Free & Event Handler Permutations**: `<img src=x onerror=document.title='METIS_XSS_VERIFIED'>`
+  - **Parentheses-Free Execution**: `<svg onload="window['document']['title']='METIS_XSS_VERIFIED'">`
+  - **Slash Delimiters**: `<svg/onload=document.title='METIS_XSS_VERIFIED'>`
+  - **Unicode/HTML Entity Escapes**: Attribute-context entity encoding (`&#x6a;&#x61;&#x76;&#x61;...`)
+
+### 3. HTTP Zonal Transmutation
+- When stored XSS payloads in JSON profiles/comments are blocked by JSON WAF inspection:
+  - Invoke `repeat_request(request_id, modifications={"transmute_zone": "multipart"})`.
+  - Transmuting the JSON request into multipart form data routes the payload through alternate backend deserializers, frequently bypassing edge signature filters while persisting the unescaped script tag in the database.
+
+---
+
+## 4. Defense Evasion & Modern Framework Nuances
 
 ### Modern Single-Page Applications (React, Vue, Angular)
 - **React**: React automatically escapes strings rendered in JSX (`<div>{name}</div>`).

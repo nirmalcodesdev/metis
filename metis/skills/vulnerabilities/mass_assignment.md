@@ -110,6 +110,33 @@ Mass assignment binds client-supplied fields directly into models/DTOs without f
 - Race two updates: first sets forbidden field, second normalizes
 - Final state may retain forbidden change
 
+## Autonomous Metis Tool Orchestration for Mass Assignment
+
+In mature applications, mass assignment is rarely obvious on primary fields. It is discovered by extracting model definitions from client code, transmuting input zones, and verifying state persistence.
+
+### 1. Model & Parameter Extraction from Bundles
+Do not guess parameter names blindly. Modern frontend bundles contain full TypeScript interfaces and form state models:
+- Download the application's compiled JavaScript bundles.
+- Invoke `extract_endpoints_from_js(js_content=bundle_code)` to harvest:
+  - Hidden model fields (e.g. `role`, `is_admin`, `verified`, `plan`, `tenant_id`, `permissions`, `quota`).
+  - API endpoint routes handling PUT/PATCH/POST requests.
+
+### 2. Zonal Transmutation & Content-Type Switching
+Many modern API gateways enforce strict JSON Schema validation on `application/json`, rejecting extra properties. However, backend controllers frequently accept alternate encodings:
+- Use `repeat_request(request_id, modifications={"transmute_zone": "multipart"})` to convert JSON bodies into multipart form data.
+- Use `repeat_request(request_id, modifications={"transmute_zone": "form"})` to send urlencoded forms with bracket notation (e.g. `user[is_admin]=true`).
+- Test JSON parameter pollution: send duplicate keys where the first satisfies schema validation and the second overrides backend ORM state.
+
+### 3. Verification of Durable Persistence
+A `200 OK` on an update request does NOT prove mass assignment; many APIs silently drop unknown keys:
+- Execute a follow-up `GET` request on the affected resource using Caido `repeat_request`.
+- Normalize dynamic fields using `normalize_dynamic_response` and diff against the pre-modification state.
+- Check if the injected attribute persists in the authoritative response.
+
+### 4. Primitive Recording for Exploit Chaining
+When an unauthorized field modification is confirmed:
+- Invoke `record_primitive(primitive_type="mass_assignment_field", identifier="is_admin", endpoint="/api/user/profile", details={"payload": {"is_admin": true}})` to register the privilege escalation primitive on the blackboard for attack synthesis.
+
 ## Testing Methodology
 
 1. **Identify endpoints** - Create/update endpoints and GraphQL mutations

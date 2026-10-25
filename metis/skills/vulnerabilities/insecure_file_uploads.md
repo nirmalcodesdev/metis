@@ -145,6 +145,63 @@ Upload surfaces are high risk: server-side execution (RCE), stored XSS, malware 
 - Direct-to-bucket uploads with Lambda/Workers post-processing; verify security decisions are not delegated to frontends
 - CDN caching of uploaded content; ensure correct cache keys and headers
 
+## Autonomous Metis Tool Orchestration for Insecure File Uploads
+
+Modern enterprise architectures rarely write directly to a local `/uploads` web directory. They utilize direct-to-cloud presigned URLs (S3, GCS, Azure Blob), asynchronous virus scanners, and image processing microservices.
+
+### 1. Multi-Step Presigned Upload Workflow Tracking
+When the application generates temporary S3/GCS upload URLs:
+- Record each phase using `record_workflow_state`:
+  ```json
+  record_workflow_state(
+    workflow_id="avatar_upload_flow",
+    step_name="presign_request",
+    request_id=501,
+    parameters={"filename": "avatar.png", "contentType": "image/png"}
+  )
+  ```
+- Record the direct-to-bucket upload:
+  ```json
+  record_workflow_state(
+    workflow_id="avatar_upload_flow",
+    step_name="s3_put_object",
+    request_id=502,
+    parameters={"s3_key": "users/101/avatar.png"}
+  )
+  ```
+- Record the backend completion callback:
+  ```json
+  record_workflow_state(
+    workflow_id="avatar_upload_flow",
+    step_name="finalize_upload",
+    request_id=503,
+    parameters={"uploadId": "up_789"}
+  )
+  ```
+- Run `synthesize_attack_chains()` to generate:
+  - **S3 Key Tampering**: Changing the key during presign or finalize to point to another tenant's files (`users/victim_102/avatar.png`) or overwrite system templates.
+  - **Content-Type Mutation**: Requesting a presign for `image/png` but uploading `text/html` or `image/svg+xml` to achieve stored XSS when accessed via CDN.
+
+### 2. Antivirus & Pipeline Processing Race Bursts
+In architectures with asynchronous virus scanning (e.g. ClamAV / AWS GuardDuty), files exist in a temporary un-quarantined state for 500ms to 2 seconds before deletion:
+- After uploading a web shell or test payload, immediately execute a synchronized read burst:
+  ```json
+  send_race_burst(
+    request_ids=[download_req_id, download_req_id, ...],
+    synchronize_last_byte=True
+  )
+  ```
+- Determine whether the payload executed or was retrieved before the scanner completed quarantine.
+
+### 3. SVG SSRF & XXE Verification via OAST
+- When testing SVG vector uploads:
+  - Call `configure_callback_endpoint(protocol="http")` to generate an OAST URL.
+  - Embed `<image xlink:href="http://YOUR_CALLBACK_URL/xxe_probe"/>` into the SVG file.
+  - Confirm whether the server-side image renderer (e.g. ImageMagick, librsvg) triggered an SSRF hit via `check_callback_hits(token)`.
+
+### 4. Primitive Recording
+- Record confirmed upload vulnerabilities via `record_primitive(primitive_type="file_upload_sink", endpoint=path, details={...})` for attack chaining into RCE or stored XSS.
+
 ## Testing Methodology
 
 1. **Map the pipeline** - Client → ingress → storage → processors → serving. Note where validation and auth occur
