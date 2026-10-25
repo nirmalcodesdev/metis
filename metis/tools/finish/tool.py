@@ -33,6 +33,22 @@ _CORE_HIGH_IMPACT_CLASSES: dict[str, dict[str, Any]] = {
             "access control",
         ),
     },
+    "sqli": {
+        "display_name": (
+            "SQL Injection (SQLi - Blind, Error-based, Time-based, In-band)"
+        ),
+        "cwe_numbers": frozenset({"89", "564", "943"}),
+        "keywords": (
+            "sqli",
+            "sql injection",
+            "sql_injection",
+            "database injection",
+            "blind sql",
+            "time-based sql",
+            "boolean-based sql",
+            "union select",
+        ),
+    },
     "xss": {
         "display_name": "XSS (Cross-Site Scripting - Reflected, Stored, DOM)",
         "cwe_numbers": frozenset({"79", "80", "83", "87"}),
@@ -59,6 +75,36 @@ _CORE_HIGH_IMPACT_CLASSES: dict[str, dict[str, Any]] = {
             "ssti",
             "template injection",
             "deserialization",
+        ),
+    },
+    "ssrf": {
+        "display_name": (
+            "SSRF (Server-Side Request Forgery - Cloud Metadata, Internal Pivot)"
+        ),
+        "cwe_numbers": frozenset({"918"}),
+        "keywords": (
+            "ssrf",
+            "server-side request forgery",
+            "server side request forgery",
+            "metadata injection",
+            "169.254.169.254",
+            "internal port scan",
+            "internal network access",
+        ),
+    },
+    "auth": {
+        "display_name": (
+            "Authentication Bypass & Broken Auth (JWT, Session Hijacking, ATO)"
+        ),
+        "cwe_numbers": frozenset({"287", "306", "269", "798", "384"}),
+        "keywords": (
+            "authentication bypass",
+            "auth bypass",
+            "broken authentication",
+            "jwt bypass",
+            "account takeover",
+            "session fixation",
+            "vertical privilege escalation",
         ),
     },
 }
@@ -166,11 +212,11 @@ def _check_mandatory_high_impact_targets(
         return (
             "MANDATORY_TARGETS_INCOMPLETE: Cannot finalize scan. The findings so far only "
             "consist of Low/Medium/Info issues. Metis mandates thorough investigation and testing "
-            "for primary high-impact targets (1. IDOR/BOLA, 2. XSS, 3. RCE) before finishing. "
-            f"Missing target investigations: [{names_str}]. You MUST NOT stop with only "
-            "low/medium/info findings! Deploy specialized subagents to vigorously test these "
-            "attack surfaces. If these surfaces have been exhaustively tested and proven absent "
-            "on this target, record explicit coverage (record_coverage with "
+            "for primary high-impact targets (IDOR/BOLA, SQLi, XSS, RCE, SSRF, Auth Bypass) "
+            f"before finishing. Missing target investigations: [{names_str}]. You MUST NOT "
+            "stop with only low/medium/info findings! Deploy specialized subagents to vigorously "
+            "test these attack surfaces. If these surfaces have been exhaustively tested and "
+            "proven absent on this target, record explicit coverage (record_coverage with "
             "outcome='no_issue_found' or 'ruled_out') or resolve hypotheses ruling them out. "
             "If you have verified all surfaces, you may call finish_scan with force=True."
         )
@@ -420,11 +466,11 @@ async def finish_scan(
        Low, Medium, or Informational findings (such as missing headers,
        TLS ciphers, or cookie flags) is considered incomplete. You MUST
        NOT finish without actively investigating and seeking findings
-       for the primary targets: (1) IDOR/BOLA, (2) XSS, and (3) RCE. If
-       these attack surfaces have been thoroughly tested and proven
-       absent, record coverage or hypotheses ruling them out before
-       finishing, or provide force=True if all targets have been
-       verified.
+       for the primary targets: (1) IDOR/BOLA, (2) SQLi, (3) XSS,
+       (4) RCE, (5) SSRF, and (6) Authentication Bypass. If these attack
+       surfaces have been thoroughly tested and proven absent, record
+       coverage or hypotheses ruling them out before finishing, or
+       provide force=True if all targets have been verified.
 
     **Calling this multiple times overwrites the previous report.**
     Make the single call comprehensive.
@@ -527,8 +573,9 @@ async def finish_scan(
         methodology: Frameworks, scope, and approach.
         technical_analysis: Consolidated findings + systemic themes.
         recommendations: Prioritized, actionable remediation.
-        force: Bypass the mandatory high-impact targets gate (IDOR/BOLA, XSS, RCE)
-            if testing was exhaustively completed or surfaces are genuinely absent.
+        force: Bypass the mandatory high-impact targets gate (IDOR/BOLA, SQLi, XSS,
+            RCE, SSRF, Auth Bypass) if testing was exhaustively completed or surfaces
+            are genuinely absent.
     """
     inner = ctx.context if isinstance(ctx.context, dict) else {}
     coordinator = coordinator_from_context(inner)

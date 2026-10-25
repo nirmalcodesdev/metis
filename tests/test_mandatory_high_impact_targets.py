@@ -1,4 +1,4 @@
-"""Tests for Mandatory High-Impact Target Mandate (IDOR/BOLA, XSS, RCE)."""
+"""Tests for Mandatory High-Impact Target Mandate (IDOR, SQLi, XSS, RCE, SSRF, Auth)."""
 
 from __future__ import annotations
 
@@ -7,10 +7,6 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from agents.tool_context import ToolContext
-
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 from metis.core.agents import AgentCoordinator
 from metis.report.state import ReportState, set_global_report_state
@@ -24,6 +20,10 @@ from metis.tools.hypotheses.tools import (
     _hypotheses_storage,
     clear_hypotheses,
 )
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 @pytest.fixture(autouse=True)
@@ -71,25 +71,50 @@ async def _invoke_finish(
 
 
 def test_matches_target_class_logic() -> None:
-    # IDOR / BOLA tests
+    # 1. IDOR / BOLA tests
     assert _matches_target_class({"cwe": "CWE-639"}, "idor")
     assert _matches_target_class({"cwe": "284"}, "idor")
     assert _matches_target_class({"title": "BOLA in /api/v1/orders/{id}"}, "idor")
     assert _matches_target_class({"description": "Privilege escalation via IDOR"}, "idor")
     assert not _matches_target_class({"title": "Missing Content-Security-Policy"}, "idor")
 
-    # XSS tests
+    # 2. SQLi tests
+    assert _matches_target_class({"cwe": "CWE-89"}, "sqli")
+    assert _matches_target_class({"title": "Blind SQL injection in sort parameter"}, "sqli")
+    assert _matches_target_class(
+        {"technical_analysis": "Union select database exfiltration"}, "sqli"
+    )
+    assert not _matches_target_class({"title": "Clickjacking protection missing"}, "sqli")
+
+    # 3. XSS tests
     assert _matches_target_class({"cwe": "CWE-79"}, "xss")
     assert _matches_target_class({"title": "Reflected Cross-Site Scripting in search"}, "xss")
     assert _matches_target_class({"description": "DOM XSS via location.hash"}, "xss")
     assert not _matches_target_class({"title": "SQL Injection in login"}, "xss")
 
-    # RCE tests
+    # 4. RCE tests
     assert _matches_target_class({"cwe": "CWE-78"}, "rce")
     assert _matches_target_class({"cwe": "CWE-1336"}, "rce")
     assert _matches_target_class({"title": "Remote code execution via template injection"}, "rce")
     assert _matches_target_class({"technical_analysis": "OS command injection sink"}, "rce")
     assert not _matches_target_class({"title": "Clickjacking protection missing"}, "rce")
+
+    # 5. SSRF tests
+    assert _matches_target_class({"cwe": "CWE-918"}, "ssrf")
+    assert _matches_target_class(
+        {"title": "SSRF to cloud metadata service 169.254.169.254"}, "ssrf"
+    )
+    assert _matches_target_class({"description": "Server-side request forgery in webhook"}, "ssrf")
+    assert not _matches_target_class({"title": "Cross-Site Request Forgery (CSRF)"}, "ssrf")
+
+    # 6. Auth Bypass tests
+    assert _matches_target_class({"cwe": "CWE-287"}, "auth")
+    assert _matches_target_class({"cwe": "CWE-306"}, "auth")
+    assert _matches_target_class({"title": "Authentication bypass via algorithm confusion"}, "auth")
+    assert _matches_target_class(
+        {"description": "Broken authentication leading to account takeover"}, "auth"
+    )
+    assert not _matches_target_class({"title": "Missing HSTS header"}, "auth")
 
 
 @pytest.mark.asyncio
@@ -124,8 +149,11 @@ async def test_finish_scan_rejected_when_only_low_medium_info(
     assert result["scan_completed"] is False
     assert "MANDATORY_TARGETS_INCOMPLETE" in result["error"]
     assert "IDOR/BOLA" in result["error"]
+    assert "SQL Injection" in result["error"]
     assert "XSS" in result["error"]
     assert "RCE" in result["error"]
+    assert "SSRF" in result["error"]
+    assert "Authentication Bypass" in result["error"]
     assert coordinator.statuses["root"] != "completed"
 
 
@@ -145,6 +173,12 @@ async def test_finish_scan_passes_when_all_primary_targets_found(
         target="https://target.local/api/bills",
     )
     _reset_state.add_vulnerability_report(
+        title="Blind SQL Injection in item query",
+        severity="high",
+        cwe="CWE-89",
+        target="https://target.local/api/items",
+    )
+    _reset_state.add_vulnerability_report(
         title="Stored XSS in user bio",
         severity="high",
         cwe="CWE-79",
@@ -155,6 +189,18 @@ async def test_finish_scan_passes_when_all_primary_targets_found(
         severity="critical",
         cwe="CWE-78",
         target="https://target.local/export",
+    )
+    _reset_state.add_vulnerability_report(
+        title="SSRF to IMDS metadata service",
+        severity="critical",
+        cwe="CWE-918",
+        target="https://target.local/preview",
+    )
+    _reset_state.add_vulnerability_report(
+        title="Authentication Bypass in JWT validation",
+        severity="critical",
+        cwe="CWE-287",
+        target="https://target.local/auth",
     )
 
     result = await _invoke_finish(coordinator)
@@ -189,6 +235,20 @@ async def test_finish_scan_passes_when_missing_targets_are_ruled_out_or_covered(
             "cwe": "CWE-639",
             "status": "ruled_out",
         }
+        _hypotheses_storage["hyp-sqli-1"] = {
+            "id": "hyp-sqli-1",
+            "title": "SQL Injection in search parameter",
+            "surface": "GET /api/search?q=",
+            "cwe": "CWE-89",
+            "status": "ruled_out",
+        }
+        _hypotheses_storage["hyp-auth-1"] = {
+            "id": "hyp-auth-1",
+            "title": "Authentication bypass in JWT header",
+            "surface": "POST /api/auth/token",
+            "cwe": "CWE-287",
+            "status": "ruled_out",
+        }
 
     # 2. XSS ruled out via coverage
     _record_impl(
@@ -206,6 +266,16 @@ async def test_finish_scan_passes_when_missing_targets_are_ruled_out_or_covered(
         risk_area="Remote Code Execution",
         outcome="ruled_out",
         evidence="Endpoint uses parameter allowlist without shell invocation.",
+        agent_id="child",
+        agent_name="test-agent",
+    )
+
+    # 4. SSRF ruled out via coverage
+    _record_impl(
+        surface="POST /api/webhook/test",
+        risk_area="Server-Side Request Forgery",
+        outcome="no_issue_found",
+        evidence="Egress traffic restricted to RFC1918 deny-by-default; cloud metadata blocked.",
         agent_id="child",
         agent_name="test-agent",
     )
