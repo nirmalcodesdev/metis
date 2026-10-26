@@ -25,7 +25,7 @@
 
 ## 1. Executive Summary & Core Mission
 
-**Metis** (`metis-agent`, v1.7.0) is an enterprise-grade autonomous multi-agent AI security system designed to discover, validate, prove, and remediate vulnerabilities across modern software applications.
+**Metis** (`metis-agent`, v1.8.0) is an enterprise-grade autonomous multi-agent AI security system designed to discover, validate, prove, and remediate vulnerabilities across modern software applications.
 
 Unlike traditional static/dynamic application security testing (SAST/DAST) scanners that generate voluminous false positives, Metis acts as an autonomous offensive security engineer:
 - **Autonomous Multi-Agent Swarm**: Hierarchical coordination where a high-level Root Orchestrator decomposes target scope and spawns specialized subagents (recon, web fuzzing, code auditing, exploit verification).

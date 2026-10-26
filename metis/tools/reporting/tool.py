@@ -732,7 +732,11 @@ def _fit_revision_to_class(
 
 
 def _read_revision(
-    report_id: str, update_reason: str, fields: dict[str, Any]
+    report_id: str,
+    update_reason: str,
+    fields: dict[str, Any],
+    *,
+    workspace_root: Path | str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Return the changes a revision asks for, or the reason it cannot be acted on."""
     if not report_id or not str(update_reason or "").strip():
@@ -745,7 +749,7 @@ def _read_revision(
             ),
         }
 
-    changes, errors = _collect_update_changes(fields)
+    changes, errors = _collect_update_changes(fields, workspace_root=workspace_root)
     if errors:
         return {}, {"success": False, "error": "Validation failed", "errors": errors}
     if not changes:
@@ -763,6 +767,7 @@ def _do_update(
     fields: dict[str, Any],
     agent_id: str | None = None,
     agent_name: str | None = None,
+    workspace_root: Path | str | None = None,
 ) -> dict[str, Any]:
     """Apply an agent's own revision to a report it can name.
 
@@ -771,7 +776,9 @@ def _do_update(
     new candidate is a finding already on file.
     """
     report_id = (report_id or "").strip()
-    changes, rejection = _read_revision(report_id, update_reason, fields)
+    changes, rejection = _read_revision(
+        report_id, update_reason, fields, workspace_root=workspace_root
+    )
     if rejection is not None:
         return rejection
 
@@ -1789,6 +1796,9 @@ async def update_vulnerability_report(
         )
 
     agent_id, agent_name = _caller_identity(ctx)
+    workspace_root = (
+        ctx.context.get("workspace_root") if isinstance(ctx.context, dict) else None
+    )
     result = await asyncio.to_thread(
         _do_update,
         report_id=report_id,
@@ -1796,6 +1806,7 @@ async def update_vulnerability_report(
         fields=fields,
         agent_id=agent_id,
         agent_name=agent_name,
+        workspace_root=workspace_root,
     )
     return json.dumps(_with_warning(result, http_exchange_warning), ensure_ascii=False, default=str)
 
@@ -2078,6 +2089,7 @@ async def _do_create_dependency(  # noqa: PLR0912, PLR0915
     contextual_cvss_reasoning: str | None = None,
     agent_id: str | None = None,
     agent_name: str | None = None,
+    workspace_root: Path | str | None = None,
 ) -> dict[str, Any]:
     errors: list[str] = []
     required = {
@@ -2118,7 +2130,7 @@ async def _do_create_dependency(  # noqa: PLR0912, PLR0915
 
     parsed_locations = _normalize_code_locations(code_locations)
     if parsed_locations:
-        errors.extend(_validate_code_locations(parsed_locations))
+        errors.extend(_validate_code_locations(parsed_locations, workspace_root=workspace_root))
     elif code_locations:
         errors.append(
             "code_locations were dropped as unusable - every location needs a relative "
@@ -2455,8 +2467,12 @@ async def create_dependency_report(
             without it is discarded.
     """
     agent_id, agent_name = _caller_identity(ctx)
+    workspace_root = (
+        ctx.context.get("workspace_root") if isinstance(ctx.context, dict) else None
+    )
 
     result = await _do_create_dependency(
+        workspace_root=workspace_root,
         title=title,
         description=description,
         target=target,

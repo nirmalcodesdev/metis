@@ -592,6 +592,15 @@ async def run_metis_scan(
                 **kwargs,
             )
 
+        workspace_root: str | None = None
+        local_code = scan_config.get("local_code")
+        if local_code and Path(local_code).exists():
+            workspace_root = str(Path(local_code).resolve())
+        elif scan_config.get("target"):
+            t_path = Path(str(scan_config.get("target")))
+            if t_path.is_dir():
+                workspace_root = str(t_path.resolve())
+
         context: dict[str, Any] = {
             "coordinator": coordinator,
             "sandbox_session": bundle["session"],
@@ -604,6 +613,7 @@ async def run_metis_scan(
             "scan_targets": build_scan_targets(scan_config),
             "max_context_images": settings.runtime.max_context_images,
             "supports_images": supports_images,
+            "workspace_root": workspace_root,
         }
 
         root_session = open_agent_session(root_id, agents_db)

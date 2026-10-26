@@ -278,3 +278,39 @@ GET with query params
 - Federation bypass: `_entities` accessing data without subgraph auth
 - Minimal payloads with exact selection sets and variable shapes
 - Document exact resolver paths that missed enforcement
+---
+
+## Advanced Testing in Mature Enterprise Programs
+
+Mature enterprise SaaS applications (e.g. multi-tenant cloud platforms) almost always implement centralized authorization gates at the primary tenant root field (e.g. `site(id:)` or `tenant(id:)`). When assessing these targets, avoid the "front-door fixation trap":
+
+### 1. De-scoping From Centralized Chokepoints
+- If `site(id:)` or `org(id:)` returns `SITE_FORBIDDEN` or equivalent authorization denial across 3–5 representative queries and mutations with valid owner controls, do NOT spend the rest of the scan testing child resolvers under `site`.
+- The central middleware enforces membership before children execute. Pivot immediately to un-chokepointed areas.
+
+### 2. Audit All Unscoped / Identity Roots
+In mature architectures, high-impact bugs (account takeover, privilege escalation, organization hijacking) are concentrated in root fields that bypass the tenant chokepoint:
+- **Identity & Profile**: `me`, `viewer`, `currentUser`, `updateProfile`, `changeEmail`, `resetPassword`.
+- **Invitations & Multi-Tenancy**: `invitations`, `acceptInvite`, `claimTenant`, `switchTenant`, `createOrganization`.
+- **API Keys & Integrations**: `apiClients`, `personalAccessTokens`, `mintToken`, `webhooks`, `createWebhook`, `testWebhook`.
+- **Billing & Subscriptions**: `billingPortal`, `subscription`, `invoices`, `changePlan`, `applyCoupon`.
+
+### 3. GraphQL Alias Multiplexing & Batching Attacks
+Bypass network-level WAFs and per-request rate limiters by multiplexing operations inside a single GraphQL request:
+```graphql
+query MultiplexedBruteForce {
+  a0: verifyInviteToken(code: "token_001") { valid }
+  a1: verifyInviteToken(code: "token_002") { valid }
+  # ... up to 100 aliases
+  a99: verifyInviteToken(code: "token_100") { valid }
+}
+```
+Use alias batching for:
+- One-time token / MFA / invitation code brute forcing.
+- Batch mutation state-race conditions (e.g., claiming limited seats or applying promo credits).
+
+### 4. Field Redaction / UNREACHABLE Bypass
+When field-level authorization returns `null` with dedicated errors (e.g. `UNREACHABLE` or `FORBIDDEN` on `email`, `phone`, `secrets`):
+- Check alternative queries or schema paths: `userSummary`, `profileV2`, `publicProfile`, `exportUsers`.
+- Check whether mutation return payloads return the unredacted object (e.g., `updateProfile(input: {...}) { user { email phone } }`).
+- Check audit logs, activity feeds, or notifications that echo user activity.

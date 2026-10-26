@@ -273,3 +273,38 @@ Ensure every query joins or filters by `tenant_id`/`org_id` derived from JWT con
 - Mis-scoped RPC or Storage signed URL usable by another user/tenant
 - Realtime or GraphQL exposure matching missing policy checks
 - Minimal reproducible requests with role contexts documented
+---
+
+## Secondary Trust Domain Playbook (Billing & Auth Auxiliary Portals)
+
+Enterprise applications often deploy Supabase on secondary trust domains (e.g. `billing.target.com`, `auth.target.com`, `app-staging.target.com`). These domains often have weaker controls than the primary API plane.
+
+### 1. Open Self-Registration with Auto-Confirm
+When GoTrue allows unauthenticated signups with auto-confirm (`/auth/v1/signup` with email confirmation disabled):
+- Register an arbitrary account (`attacker@example.com`) to mint a valid platform JWT.
+- Note the issued `aud`, `role: "authenticated"`, and `sub` (user UUID).
+- Record this credential in the principal vault (`register_principal(principal_id="auxiliary_confirmed_user", ...)`).
+
+### 2. PostgREST Schema Crawl via OpenAPI
+Do NOT limit testing to a couple of edge functions. Immediately fetch the PostgREST schema definition:
+```bash
+GET /rest/v1/?apikey=<publishable_or_anon_key>
+```
+Or inspect `/rest/v1/` directly. This returns the complete OpenAPI 2.0 / 3.0 specification listing:
+- Every table exposed through PostgREST (e.g. `users`, `subscriptions`, `invoices`, `tenant_mappings`, `feature_flags`).
+- Every RPC function callable via `/rest/v1/rpc/<fn_name>`.
+
+### 3. Systematic Table & RLS Policy Extraction
+Iterate through every table discovered in the OpenAPI schema, querying with both the anonymous key and the newly minted authenticated JWT:
+```bash
+GET /rest/v1/<table>?select=*&limit=50
+Authorization: Bearer <jwt>
+apikey: <anon_key>
+```
+Verify whether Row Level Security (RLS) is disabled, permits full read, or leaks foreign tenant IDs, customer emails, or Stripe customer IDs.
+
+### 4. Cross-Domain Token Replay
+Auxiliary domain tokens frequently clear the authentication gate on primary API planes:
+- Extract the public keys / JWKS from `https://<ref>.supabase.co/auth/v1/.well-known/jwks.json`.
+- Test replaying the minted JWT against the main application gateways (e.g. `api.target.com`, `eu.target.com`).
+- Check if the main gateway validates only token signature and issuer without checking project-specific audience or tenant mapping.
