@@ -419,6 +419,67 @@ def _format_text_page(content: str, *, page: int, page_size: int) -> dict[str, A
     }
 
 
+async def _attempt_waf_recovery_replay(
+    client: Client,
+    components: dict[str, Any],
+    mods: dict[str, Any],
+    full_url: str,
+    modified: dict[str, Any],
+    diff: dict[str, Any],
+    baseline_parsed: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Attempt automated retry of replayed request with harvested clearance cookies."""
+    waf_block = (
+        (diff.get("waf_detection") or diff.get("waf_block"))
+        if isinstance(diff, dict)
+        else None
+    )
+    if not waf_block or not waf_block.get("blocked_by_waf"):
+        return None
+    target_hostname = urllib.parse.urlparse(modified["url"]).hostname or ""
+    clearance = caido_api.get_origin_clearance_cookies(target_hostname)
+    curr_cookie_hdr = modified.get("headers", {}).get("Cookie", "")
+    if not clearance or all(k in curr_cookie_hdr for k in clearance):
+        return None
+
+    retry_mods = dict(mods)
+    retry_cookies = dict(retry_mods.get("cookies") or {})
+    retry_cookies.update(clearance)
+    retry_mods["cookies"] = retry_cookies
+    retried = caido_api.apply_modifications(components, retry_mods, full_url)
+    retry_conn, retry_raw = caido_api.build_raw_request(
+        method=retried["method"],
+        url=retried["url"],
+        headers=retried["headers"],
+        body=retried["body"],
+        preserve_framing=bool(retried.get("preserve_framing", False)),
+        raw_headers=retried.get("raw_headers"),
+    )
+    retry_replay = await caido_api.replay_send_raw(
+        client, raw=retry_raw, connection=retry_conn
+    )
+    retry_parsed = caido_api.parse_raw_response(retry_replay.get("response_raw"))
+    retry_diff = caido_api.compute_response_diff(
+        baseline_parsed,
+        retry_parsed,
+        retry_mods,
+    )
+    retry_status = int(retry_parsed.get("status_code") or 0) if retry_parsed else 0
+    retry_waf = (
+        (retry_diff.get("waf_detection") or retry_diff.get("waf_block"))
+        if isinstance(retry_diff, dict)
+        else None
+    )
+    if retry_status not in (403, 406, 429, 503) or not retry_waf:
+        if retry_diff is None:
+            retry_diff = {}
+        retry_diff["waf_recovered"] = True
+        retry_diff["recovered_with_telemetry_cookies"] = list(clearance.keys())
+        retry_replay["diff_from_baseline"] = retry_diff
+        return retry_replay
+    return None
+
+
 @function_tool(timeout=120, strict_mode=False)
 async def repeat_request(
     ctx: RunContextWrapper,
@@ -487,11 +548,23 @@ async def repeat_request(
         )
         baseline_parsed = caido_api.parse_raw_response(baseline_resp_raw)
         replay_parsed = caido_api.parse_raw_response(replay.get("response_raw"))
-        replay["diff_from_baseline"] = caido_api.compute_response_diff(
+        diff = caido_api.compute_response_diff(
             baseline_parsed,
             replay_parsed,
             mods,
         )
+        recovered = await _attempt_waf_recovery_replay(
+            client=client,
+            components=components,
+            mods=mods,
+            full_url=full_url,
+            modified=modified,
+            diff=diff,
+            baseline_parsed=baseline_parsed,
+        )
+        if recovered is not None:
+            return recovered
+        replay["diff_from_baseline"] = diff
         return replay
 
     try:

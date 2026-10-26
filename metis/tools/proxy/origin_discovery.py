@@ -23,6 +23,10 @@ from agents import RunContextWrapper, function_tool
 
 from metis.tools.primitives.tools import add_primitive
 from metis.tools.principals.tools import add_principal
+from metis.tools.proxy.caido_api import (
+    register_origin_clearance_cookies,
+    set_target_origin_ip,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -406,6 +410,9 @@ async def discover_origin_ip(
         registered_primitives.append({"ip": matched_ip, "primitive": record_res})
 
     best_origin = confirmed_origins[0]["ip"] if confirmed_origins else None
+    if best_origin:
+        set_target_origin_ip(clean_domain, best_origin)
+
     curl_command = (
         f"curl -k -H 'Host: {clean_domain}' https://{best_origin}/" if best_origin else None
     )
@@ -414,8 +421,9 @@ async def discover_origin_ip(
     )
 
     guidance_msg = (
-        f"Direct Origin IP discovered! Send requests directly to this IP with "
-        f"'Host: {clean_domain}' to bypass WAF inspection and rate limits."
+        f"Direct Origin IP {best_origin} discovered and dynamically activated for {clean_domain}! "
+        f"All subsequent Caido proxy requests will connect directly to this backend origin IP "
+        f"while preserving Host header and TLS SNI, bypassing edge WAF and bot defense completely."
         if best_origin
         else "No direct origin IP confirmed among candidates. Edge WAF enforces cloaking."
     )
@@ -434,6 +442,8 @@ async def discover_origin_ip(
             "candidate_ips_tested": len(ips_to_probe),
             "confirmed_origin_count": len(confirmed_origins),
             "confirmed_origins": confirmed_origins,
+            "dynamic_routing_active": bool(best_origin),
+            "routed_origin_ip": best_origin,
             "bypass_curl_command": curl_command,
             "bypass_metis_command": metis_command,
             "registered_primitives": registered_primitives,
@@ -449,27 +459,107 @@ async def _execute_sandbox_browser_harvest(
     clean_url: str,
     wait_seconds: int,
 ) -> dict[str, str]:
-    """Execute headless browser automation script inside sandbox container."""
+    """Execute stealth headless browser automation script inside sandbox container."""
     script = f"""
 import json, subprocess, sys, time
 
 url = {json.dumps(clean_url)}
-wait_time = {int(wait_seconds)}
+max_wait = max({int(wait_seconds)}, 8)
+
+stealth_js = \"\"\"
+try {{
+    Object.defineProperty(navigator, 'webdriver', {{
+        get: () => undefined,
+        configurable: true
+    }});
+    if (!window.chrome) {{
+        window.chrome = {{}};
+    }}
+    if (!window.chrome.runtime) {{
+        window.chrome.runtime = {{
+            connect: () => {{}},
+            sendMessage: () => {{}}
+        }};
+    }}
+    Object.defineProperty(navigator, 'languages', {{
+        get: () => ['en-US', 'en'],
+        configurable: true
+    }});
+    const _getParam = WebGLRenderingContext.prototype.getParameter;
+    WebGLRenderingContext.prototype.getParameter = function(p) {{
+        if (p === 37445) return 'Google Inc. (NVIDIA)';
+        if (p === 37446) return 'ANGLE (NVIDIA, GeForce RTX 3080 Direct3D11)';
+        return _getParam.apply(this, arguments);
+    }};
+}} catch(e) {{}}
+\"\"\"
 
 try:
     subprocess.run(["agent-browser", "open", url], capture_output=True, timeout=30)
     subprocess.run(
         ["agent-browser", "wait", "--load", "networkidle"], capture_output=True, timeout=20
     )
-    time.sleep(wait_time)
-    subprocess.run(
-        ["agent-browser", "state", "save", "/tmp/telemetry_state.json"],
-        capture_output=True,
-        timeout=15,
+    eval_proc = subprocess.Popen(
+        ["agent-browser", "eval", "--stdin"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
     )
-    with open("/tmp/telemetry_state.json", "r", encoding="utf-8") as f:
-        data = json.load(f)
-    print(json.dumps({{"ok": True, "cookies": data.get("cookies", [])}}))
+    eval_proc.communicate(input=stealth_js, timeout=10)
+
+    # Physical interaction: scroll down and up
+    subprocess.run(["agent-browser", "scroll", "down", "350"], capture_output=True, timeout=10)
+    time.sleep(0.8)
+    subprocess.run(["agent-browser", "scroll", "up", "150"], capture_output=True, timeout=10)
+
+    # Hover over interactive element if present to generate pointer entropy
+    try:
+        snap = subprocess.run(
+            ["agent-browser", "snapshot", "-i", "--json"],
+            capture_output=True,
+            timeout=10,
+            text=True,
+        )
+        if snap.stdout and "@e1" in snap.stdout:
+            subprocess.run(["agent-browser", "hover", "@e1"], capture_output=True, timeout=10)
+    except Exception:
+        pass
+
+    # Polling loop with entropy micro-pulses until ~0~ or timeout
+    start_time = time.time()
+    last_cookies = []
+    verified_clearance = False
+
+    while time.time() - start_time < max_wait:
+        subprocess.run(
+            ["agent-browser", "state", "save", "/tmp/telemetry_state.json"],
+            capture_output=True,
+            timeout=15,
+        )
+        try:
+            with open("/tmp/telemetry_state.json", "r", encoding="utf-8") as f:
+                data = json.load(f)
+            last_cookies = data.get("cookies", [])
+        except Exception:
+            last_cookies = []
+
+        for c in last_cookies:
+            if isinstance(c, dict) and c.get("name") == "_abck":
+                val = str(c.get("value") or "")
+                if "~0~" in val:
+                    verified_clearance = True
+                    break
+
+        if verified_clearance:
+            break
+
+        time.sleep(1.2)
+        subprocess.run(["agent-browser", "scroll", "down", "100"], capture_output=True, timeout=5)
+        time.sleep(0.5)
+        subprocess.run(["agent-browser", "scroll", "up", "100"], capture_output=True, timeout=5)
+
+    print(json.dumps({{"ok": True, "cookies": last_cookies, "verified": verified_clearance}}))
 except Exception as e:
     print(json.dumps({{"ok": False, "error": str(e)}}))
 """
@@ -568,6 +658,8 @@ async def harvest_browser_telemetry_cookies(
             cookies=harvested_cookies,
             notes=notes_str,
         )
+        domain_key = _clean_domain(clean_url)
+        register_origin_clearance_cookies(domain_key, harvested_cookies)
         vault_registered = True
 
     if is_valid_abck is True or "cf_clearance" in harvested_cookies:

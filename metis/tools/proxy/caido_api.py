@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 import urllib.request
 from typing import TYPE_CHECKING, Any, Literal
@@ -54,6 +55,83 @@ _REQ_FIELD_MAP: dict[SortBy, tuple[str, str]] = {
     "response_time": ("resp", "roundtrip"),
     "response_size": ("resp", "length"),
 }
+
+
+_ORIGIN_IP_REGISTRY: dict[str, str] = {}
+_ORIGIN_IP_LOCK = threading.Lock()
+
+_ORIGIN_CLEARANCE_REGISTRY: dict[str, dict[str, str]] = {}
+_ORIGIN_CLEARANCE_LOCK = threading.Lock()
+
+
+def set_target_origin_ip(hostname: str, origin_ip: str) -> None:
+    """Register or update an origin IP mapping for a target hostname."""
+    key = hostname.strip().lower()
+    if not key or not origin_ip:
+        return
+    with _ORIGIN_IP_LOCK:
+        _ORIGIN_IP_REGISTRY[key] = origin_ip.strip()
+
+
+def get_target_origin_ip(hostname: str) -> str | None:
+    """Retrieve the registered origin IP for a target hostname if any."""
+    key = hostname.strip().lower()
+    if not key:
+        return None
+    with _ORIGIN_IP_LOCK:
+        if key in _ORIGIN_IP_REGISTRY:
+            return _ORIGIN_IP_REGISTRY[key]
+        for registered_host, ip in _ORIGIN_IP_REGISTRY.items():
+            if key == registered_host or key.endswith(f".{registered_host}"):
+                return ip
+    return None
+
+
+def clear_origin_ip_registry() -> None:
+    """Clear all origin IP mappings."""
+    with _ORIGIN_IP_LOCK:
+        _ORIGIN_IP_REGISTRY.clear()
+
+
+def register_origin_clearance_cookies(hostname: str, cookies: dict[str, str]) -> None:
+    """Store clearance/telemetry cookies for a target hostname."""
+    key = hostname.strip().lower()
+    if not key or not cookies:
+        return
+    telemetry_keys = ("_abck", "bm_sz", "bm_sv", "ak_bmsc", "cf_clearance", "datadome")
+    filtered = {
+        k: v
+        for k, v in cookies.items()
+        if k.lower() in telemetry_keys
+        or k.lower().startswith("cf_")
+        or k.lower().startswith("bm_")
+    }
+    if not filtered:
+        filtered = dict(cookies)
+    with _ORIGIN_CLEARANCE_LOCK:
+        if key not in _ORIGIN_CLEARANCE_REGISTRY:
+            _ORIGIN_CLEARANCE_REGISTRY[key] = {}
+        _ORIGIN_CLEARANCE_REGISTRY[key].update(filtered)
+
+
+def get_origin_clearance_cookies(hostname: str) -> dict[str, str]:
+    """Retrieve telemetry/clearance cookies for a target hostname."""
+    key = hostname.strip().lower()
+    if not key:
+        return {}
+    with _ORIGIN_CLEARANCE_LOCK:
+        if key in _ORIGIN_CLEARANCE_REGISTRY:
+            return dict(_ORIGIN_CLEARANCE_REGISTRY[key])
+        for registered_host, cookies in _ORIGIN_CLEARANCE_REGISTRY.items():
+            if key == registered_host or key.endswith(f".{registered_host}"):
+                return dict(cookies)
+    return {}
+
+
+def clear_origin_clearance_registry() -> None:
+    """Clear registered clearance cookies."""
+    with _ORIGIN_CLEARANCE_LOCK:
+        _ORIGIN_CLEARANCE_REGISTRY.clear()
 
 
 def caido_url() -> str:
@@ -181,6 +259,7 @@ def build_raw_request(
     body: str,
     preserve_framing: bool = False,
     raw_headers: list[list[str]] | list[tuple[str, str]] | None = None,
+    origin_ip: str | None = None,
 ) -> tuple[ConnectionInfoInput, bytes]:
     parsed = urlparse(url)
     if not parsed.scheme or not parsed.netloc:
@@ -213,6 +292,10 @@ def build_raw_request(
         if body:
             final_headers["Content-Length"] = str(len(body.encode("utf-8")))
 
+    dest_ip = origin_ip or get_target_origin_ip(host)
+    conn_host = dest_ip if dest_ip else host
+    sni_val = host if (dest_ip and is_tls) else None
+
     from caido_sdk_client.types import ConnectionInfoInput
 
     lines = [f"{method.upper()} {path} HTTP/1.1"]
@@ -223,7 +306,7 @@ def build_raw_request(
         if isinstance(pair, list | tuple) and len(pair) == 2
     )
     raw = ("\r\n".join(lines) + "\r\n\r\n" + body).encode("utf-8")
-    return ConnectionInfoInput(host=host, port=port, is_tls=is_tls), raw
+    return ConnectionInfoInput(host=conn_host, port=port, is_tls=is_tls, sni=sni_val), raw
 
 
 _RESPONSE_BODY_MAX_CHARS = 8192
@@ -453,17 +536,30 @@ def detect_waf_block(
     evasion_advice = None
 
     # Cloudflare
-    if "cf-ray" in headers_lower or "cloudflare" in headers_lower.get("server", ""):
+    cf_mitigated = headers_lower.get("cf-mitigated", "")
+    if (
+        "cf-ray" in headers_lower
+        or "cloudflare" in headers_lower.get("server", "")
+        or cf_mitigated == "challenge"
+        or "cf-chl-bypass" in headers_lower
+    ):
         cf_patterns = (
             "attention required! | cloudflare",
             "error code: 1020",
             "cf-browser-verification",
             "challenge-platform",
             "cloudflare ray id",
+            "just a moment...",
+            "turnstile",
+            "enable javascript and cookies to continue",
         )
-        if any(sig in body_str for sig in cf_patterns):
+        if any(sig in body_str for sig in cf_patterns) or cf_mitigated == "challenge":
             waf_name = "Cloudflare WAF / Bot Management"
-            waf_reason = "Cloudflare challenge or security block triggered."
+            waf_reason = (
+                "Cloudflare Turnstile or managed challenge triggered (cf-mitigated: challenge)."
+                if cf_mitigated == "challenge"
+                else "Cloudflare challenge or security block triggered."
+            )
             evasion_advice = (
                 "Cloudflare edge block detected. 1) Call discover_origin_ip to find backend IP, "
                 "2) Call harvest_browser_telemetry_cookies to solve cf_clearance challenge, "
@@ -474,6 +570,7 @@ def detect_waf_block(
     # AWS WAF
     if not waf_name and (
         "x-amzn-errortype" in headers_lower
+        or "aws-waf-token" in headers_lower.get("set-cookie", "")
         or ("request blocked" in body_str and "aws waf" in body_str)
     ):
         waf_name = "AWS WAF"
@@ -489,8 +586,10 @@ def detect_waf_block(
             or "x-akamai-transformed" in headers_lower
             or "reference&#32;&#35;" in body_str
             or "reference #" in body_str
+            or "ak_bmsc" in headers_lower.get("set-cookie", "")
+            or "_abck" in headers_lower.get("set-cookie", "")
         )
-        and ("access denied" in body_str or status_code == 403)
+        and ("access denied" in body_str or status_code == 403 or "challenge" in body_str)
     ):
         waf_name = "Akamai App & API Protector / Kona"
         waf_reason = "Akamai Kona / Web Application Protector denied access with reference ID."
@@ -505,6 +604,7 @@ def detect_waf_block(
     if not waf_name and (
         "x-iinfo" in headers_lower
         or "incapsula" in headers_lower.get("x-cdn", "")
+        or "visid_incap" in headers_lower.get("set-cookie", "")
         or "incapsula incident id" in body_str
     ):
         waf_name = "Imperva / Incapsula"
@@ -515,8 +615,10 @@ def detect_waf_block(
     # DataDome
     if not waf_name and (
         "x-datadome" in headers_lower
+        or "datadome" in headers_lower.get("set-cookie", "")
         or "datadome" in body_str
         or "captcha-delivery.com" in body_str
+        or "geo.captcha-delivery.com" in body_str
     ):
         waf_name = "DataDome Bot Protection"
         waf_reason = "DataDome classified request as automated bot activity."
@@ -531,7 +633,7 @@ def detect_waf_block(
 
     if waf_name:
         actions = []
-        if "Akamai" in waf_name or "Cloudflare" in waf_name:
+        if "Akamai" in waf_name or "Cloudflare" in waf_name or "DataDome" in waf_name:
             actions = [
                 "discover_origin_ip",
                 "harvest_browser_telemetry_cookies",

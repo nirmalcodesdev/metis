@@ -114,10 +114,14 @@ async def stop_callback_server() -> None:
     global _server, _bound_port  # noqa: PLW0603
     async with _server_lock:
         if _server is not None:
-            _server.close()
-            await _server.wait_closed()
-            _server = None
-            _bound_port = 0
+            try:
+                _server.close()
+                await _server.wait_closed()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Exception closing callback server: %s", exc)
+            finally:
+                _server = None
+                _bound_port = 0
 
 
 def _build_route_response(route: dict[str, Any] | None) -> bytes:

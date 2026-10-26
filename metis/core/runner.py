@@ -11,6 +11,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
 
 from agents import RunConfig
 from agents.sandbox import SandboxRunConfig
@@ -341,6 +342,7 @@ async def run_metis_scan(
         )
     if cli_origin_ip:
         from metis.tools.primitives.tools import add_primitive
+        from metis.tools.proxy.caido_api import set_target_origin_ip
 
         add_primitive(
             primitive_type="origin_ip_discovered",
@@ -348,6 +350,25 @@ async def run_metis_scan(
             source_surface=f"https://{cli_origin_ip}/",
             description=f"Backend origin IP provided via CLI: {cli_origin_ip}",
         )
+        targets_list = scan_config.get("targets") or []
+        for t in targets_list:
+            if isinstance(t, dict):
+                details = t.get("details") or {}
+                for key in ("target_url", "domain", "host"):
+                    val = str(details.get(key) or "")
+                    if "://" in val:
+                        parsed_h = urlparse(val).hostname
+                        if parsed_h:
+                            set_target_origin_ip(parsed_h, cli_origin_ip)
+                    elif val and not val.startswith("/"):
+                        set_target_origin_ip(val, cli_origin_ip)
+        raw_target = str(scan_config.get("target") or "")
+        if "://" in raw_target:
+            parsed_h = urlparse(raw_target).hostname
+            if parsed_h:
+                set_target_origin_ip(parsed_h, cli_origin_ip)
+        elif raw_target and not Path(raw_target).exists():
+            set_target_origin_ip(raw_target, cli_origin_ip)
 
     root_id: str | None = None
     if is_resume:
