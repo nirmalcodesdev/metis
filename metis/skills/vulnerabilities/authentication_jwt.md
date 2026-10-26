@@ -171,3 +171,11 @@ Before calling `create_vulnerability_report`, ensure your proof meets the highes
 - [ ] **CWE Tagging**:
   - Broken Authentication / Token Forgery: Set `cwe="CWE-287"`.
   - Missing Authentication for Critical Function: Set `cwe="CWE-306"`.
+---
+
+## 2FA & Multi-Factor Challenge Protocol
+
+When assessing authentication gateways protected by 2FA / MFA:
+1. **Never Silently Abort**: Do not terminate with "no access to 2FA/OTP".
+2. **Execute Pre-Auth Probes**: Probe whether issued pre-auth JWTs carry full permissions or bypass claims (e.g. `mfa_verified: false` ignored by downstream microservices).
+3. **Interactive OTP Request**: If testing live session issuance or OTP replay, use `wait_for_user(reason="Requesting 2FA/OTP code from user")` to collaborate with the tester.

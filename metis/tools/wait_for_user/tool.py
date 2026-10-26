@@ -98,6 +98,11 @@ async def wait_for_user(ctx: RunContextWrapper, reason: str | None = None) -> st
             default=str,
         )
 
+    async with coordinator._lock:
+        if me not in coordinator.metadata:
+            coordinator.metadata[me] = {}
+        coordinator.metadata[me]["called_wait_for_user"] = True
+
     await coordinator.park_waiting(me, wait_kind="user")
     res: dict[str, Any] = {
         "success": True,

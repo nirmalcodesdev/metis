@@ -134,3 +134,38 @@ When your goal is to authenticate *through* MFA (e.g. logging into a newly disco
 - Full account takeover when the second factor is bypassable or side-doored
 - Persistent access via unbound device trust or reusable backup codes
 - Downgrade of the authentication strength the product claims to users and auditors
+---
+
+## Mandatory Interactive Collaboration Protocol for 2FA/OTP (DO NOT SILENTLY COMPLETE)
+
+When assigned to test MFA or authentication bypass, **YOU ARE STRICTLY FORBIDDEN from saying "I don't have access to 2FA/OTP, so I mark as complete"**. 
+
+### 1. Zero-Credential Bypasses (Execute FIRST Before Requiring Any OTP)
+Before asking for an OTP code, systematically test the vulnerabilities that do NOT require a valid code:
+1. **Pre-MFA Step-Skipping**:
+   - Submit username and password.
+   - Capture the pre-auth session cookie or token (e.g. `pre_auth_token`, `partial_session`).
+   - Immediately send requests with that cookie to sensitive post-auth endpoints: `/api/me`, `/dashboard`, `/api/users`, `/settings`.
+   - If data returns without 2FA, MFA is only enforced client-side!
+2. **Response Manipulation**:
+   - Submit a dummy code: `000000`.
+   - Intercept the failure response (e.g. `{"success": false, "mfa": false}` or `401 Unauthorized`).
+   - Tamper response to `{"success": true, "mfa": true}` or `200 OK`.
+   - Check if the single-page application unlocks the dashboard and allows API calls.
+3. **HTTP Verb / Method Tampering**:
+   - If `/api/mfa/verify` is `POST`, send `GET`, `PUT`, `PATCH`, or `DELETE` with the pre-auth session.
+4. **Rate-Limit / Lockout Absence**:
+   - Spray 20–30 invalid 6-digit codes.
+   - If the server never responds with HTTP 429, CAPTCHA, or temporary lockout, report **CWE-307: Missing Rate Limiting on MFA Verification** (brute-forceable space of 10^6).
+
+### 2. Live User Assistance via `wait_for_user` (For Replay & Race Condition Testing)
+If the zero-credential tests do not bypass MFA, you NEED a valid code to test **OTP Replay** and **OTP Concurrency Race Conditions**:
+- **In Interactive Mode**:
+  - Output a clear message to the user:
+    *"I have tested step-skipping and response manipulation on the 2FA gateway. To test OTP replay, race conditions, and session binding, please provide the current 2FA/OTP code (or complete the MFA prompt on your device)."*
+  - Call `wait_for_user(reason="Awaiting 2FA/OTP code from user for <target_url>")`.
+  - **DO NOT** call `agent_finish` claiming lack of access.
+- **When User Supplies the Code**:
+  - **Legitimate Login**: Complete login and verify the full session token.
+  - **OTP Replay**: Log out, immediately re-submit the same OTP code. If accepted, file **CWE-287 / CWE-294: Reusable One-Time Password**.
+  - **OTP Race Burst**: Send 20–30 concurrent requests of the same code using `send_race_burst(..., synchronize_last_byte=True)`. If multiple sessions or auth tokens are issued, file **CWE-362 / CWE-287: Race Condition in MFA Code Invalidation**.

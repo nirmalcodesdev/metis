@@ -773,6 +773,69 @@ async def agent_finish(
             default=str,
         )
 
+    interactive = bool(inner.get("interactive", False))
+    if interactive:
+        async with coordinator._lock:
+            called_user = bool(
+                coordinator.metadata.get(me, {}).get("called_wait_for_user", False)
+            )
+
+        if not called_user:
+            combined_text = (
+                f"{result_summary} {' '.join(open_items or [])} {' '.join(findings or [])}"
+            ).lower()
+            access_blockers = (
+                "don't have access",
+                "do not have access",
+                "no access",
+                "cannot access",
+                "unable to access",
+                "lacking access",
+                "lack of access",
+                "without access",
+                "needs 2fa",
+                "need 2fa",
+                "needs otp",
+                "need otp",
+                "requires 2fa",
+                "requires otp",
+                "blocked by 2fa",
+                "blocked by otp",
+                "blocked by mfa",
+                "requires authenticator",
+            )
+            auth_targets = (
+                "2fa",
+                "otp",
+                "totp",
+                "mfa",
+                "authenticator",
+                "sms code",
+                "verification code",
+                "two-factor",
+                "second factor",
+            )
+            if any(blocker in combined_text for blocker in access_blockers) and any(
+                target in combined_text for target in auth_targets
+            ):
+                return json.dumps(
+                    {
+                        "success": False,
+                        "error": (
+                            "Cannot complete task by claiming lack of access to 2FA/OTP while in "
+                            "interactive mode! The user is actively running this session and can "
+                            "provide the 2FA/OTP code or complete the challenge. First, test "
+                            "step-skipping and response manipulation (which do not require valid "
+                            "OTP). Then, write a message to the user explaining what you need and "
+                            "call `wait_for_user(reason=...)` to request the live code or "
+                            "assistance. Only call agent_finish after attempting these tests "
+                            "or if the user explicitly declines."
+                        ),
+                    },
+                    ensure_ascii=False,
+                    default=str,
+                )
+
     filed_reports = _filed_reports_by(me)
     filed_report_ids = [str(r.get("id")) for r in filed_reports]
 

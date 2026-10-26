@@ -529,8 +529,12 @@ def child_initial_input(
         )
     parts.append(
         f"You are agent {name} ({child_id}); your parent is {parent_id}. "
-        "Maintain your own identity. Call agent_finish when your task "
-        "is complete.",
+        "Maintain your own identity. "
+        "IMPORTANT: If you encounter an authentication, 2FA/OTP, or CAPTCHA prompt, "
+        "DO NOT quit or mark your task complete claiming lack of access. In interactive mode, "
+        "the user is available to assist you — call wait_for_user to ask for the live "
+        "code or help! Call agent_finish only when your assigned security testing is "
+        "genuinely complete.",
     )
     parts.append(task)
     return [{"role": "user", "content": "\n\n".join(parts)}]

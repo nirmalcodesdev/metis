@@ -256,3 +256,50 @@ async def test_agent_finish_without_report_state_still_completes() -> None:
 
     assert result["success"] is True
     assert result["filed_report_ids"] == []
+
+@pytest.mark.asyncio
+async def test_agent_finish_rejects_silent_2fa_abandonment_in_interactive_mode() -> None:
+    coordinator = await _graph(interactive=True)
+
+    # Subagent claims no access to 2FA / OTP without calling wait_for_user
+    result = await _call(
+        agent_finish,
+        coordinator,
+        "child",
+        {
+            "result_summary": (
+                "I don't have access to 2FA / OTP for this account, so I mark as complete"
+            ),
+            "findings": [],
+        },
+        parent_id="root",
+        interactive=True,
+    )
+
+    assert result["success"] is False
+    assert "Cannot complete task by claiming lack of access to 2FA/OTP" in result["error"]
+    assert "wait_for_user" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_agent_finish_allows_completion_after_wait_for_user_in_interactive_mode() -> None:
+    coordinator = await _graph(interactive=True)
+    coordinator.metadata["child"]["called_wait_for_user"] = True
+
+    result = await _call(
+        agent_finish,
+        coordinator,
+        "child",
+        {
+            "result_summary": (
+                "Tested OTP replay and race conditions after user provided OTP; "
+                "both were securely rejected"
+            ),
+            "findings": ["MFA correctly validated"],
+        },
+        parent_id="root",
+        interactive=True,
+    )
+
+    assert result["success"] is True
+
