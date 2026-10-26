@@ -26,6 +26,10 @@ Improper file path handling and dynamic inclusion enable sensitive file disclosu
 - Server/proxy differences (nginx alias/root, upstream decoders)
 - OS-specific paths: Windows separators, device names, UNC, NT paths, alternate data streams
 
+> [!TIP]
+> **Use Automated Parameter Fuzzing**: Call `fuzz_parameter(request_id="...", parameter_name="...", vulnerability_classes=["lfi"])` to test Unix `/etc/passwd`, Windows `win.ini`, and nested bypasses in parallel. It automatically detects `/etc/passwd` root entries and `win.ini` signatures.
+> For deterministic reporting, verify the result using `verify_canary_or_math(probe_request_id="...", baseline_request_id="...", signature_type="etc_passwd")` or `signature_type="win_ini"`.
+
 ## High-Value Targets
 
 **Unix**

@@ -6,6 +6,7 @@ import asyncio
 import difflib
 import json
 import os
+import re
 import secrets
 import time
 import urllib.request
@@ -551,6 +552,187 @@ def detect_waf_block(
     return None
 
 
+_DATABASE_ERROR_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "PostgreSQL",
+        re.compile(
+            r"""(?:psycopg2\.errors\.|PG::SyntaxError|syntax error at or near\s+['"]|"""
+            r"""PostgreSQL query failed|unterminated quoted string at or near|"""
+            r"""current transaction is aborted|operator does not exist:)""",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "MySQL/MariaDB",
+        re.compile(
+            r"""(?:You have an error in your SQL syntax|Warning:\s+mysqli?_|"""
+            r"""mysql_fetch_array|check the manual that corresponds to your (?:MySQL|MariaDB)|"""
+            r"""Operand should contain 1 column\(s\))""",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "SQLite",
+        re.compile(
+            r"""(?:sqlite3\.OperationalError:|SQLite3::SQLException|unrecognized token:\s*['"]|"""
+            r"""near\s+['"][^'"]+['"]:\s+syntax error|no such (?:table|column):)""",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Microsoft SQL Server",
+        re.compile(
+            r"""(?:Unclosed quotation mark before the character string|"""
+            r"""Line \d+: Incorrect syntax near|Microsoft OLE DB Provider for SQL Server|"""
+            r"""Conversion failed when converting the varchar value)""",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Oracle",
+        re.compile(
+            r"""(?:ORA-00933:\s*SQL command not properly ended|"""
+            r"""ORA-00936:\s*missing expression|"""
+            r"""ORA-01756:\s*quoted string not properly terminated)""",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "MongoDB / NoSQL",
+        re.compile(
+            r"""(?:MongoError:|BSONTypeError:|can't convert from BSON type|"""
+            r"""SyntaxError:\s*Unexpected identifier|Cast to ObjectId failed for value)""",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "GraphQL",
+        re.compile(
+            r"""(?:Syntax Error: Unexpected|Field "[^"]+" is not defined by type|"""
+            r"""Cannot query field "[^"]+" on type|Variable "\$[^"]+" of required type)""",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+_STACK_TRACE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "Python/Django",
+        re.compile(
+            r"""(?:Traceback \(most recent call last\):|django\.core\.exceptions\.|"""
+            r"""ZeroDivisionError:|NameError:\s*name\s*['"]\w+['"]\s*is not defined)""",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Python/Flask/Werkzeug",
+        re.compile(
+            r"""(?:Werkzeug Debugger|Builtin traceback:|<div class="traceback">)""",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Java/Spring",
+        re.compile(
+            r"""(?:org\.springframework\.|java\.lang\.\w+Exception|"""
+            r"""Whitelabel Error Page|at java\.base\/|Servlet\.service\(\) for servlet)""",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Node.js/Express",
+        re.compile(
+            r"""(?:ReferenceError:\s*\w+ is not defined|"""
+            r"""TypeError:\s*Cannot read propert\w+ of (?:undefined|null)|"""
+            r"""UnhandledPromiseRejection|at Module\._compile|at Function\.Module\._load)""",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "PHP",
+        re.compile(
+            r"""(?:Fatal error:|Parse error:\s*syntax error|"""
+            r"""Warning:\s*include\([^)]*\): failed to open stream|Exception in \/var\/www\/)""",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "Ruby on Rails",
+        re.compile(
+            r"""(?:ActionController::RoutingError|ActiveRecord::RecordNotFound|"""
+            r"""ActionView::Template::Error)""",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "ASP.NET",
+        re.compile(
+            r"""(?:Server Error in '/' Application|System\.Web\.HttpException|"""
+            r"""System\.NullReferenceException)""",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+_INTERNAL_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"""(?:\/var\/www\/[a-zA-Z0-9_\-\.\/]+|\/home\/[a-zA-Z0-9_\-\.]+\/[a-zA-Z0-9_\-\.\/]+|"""
+        r"""\/app\/[a-zA-Z0-9_\-\.\/]+)"""
+    ),
+    re.compile(
+        r"[a-zA-Z]:\\(?:inetpub|Users|Windows|Program Files)\\[a-zA-Z0-9_\-\.\\]+"
+    ),
+)
+
+
+def detect_runtime_anomalies(
+    status_code: int,
+    headers: dict[str, str] | None,
+    body: str,
+) -> dict[str, Any] | None:
+    """Detect database syntax errors, framework stack traces, and internal path leaks."""
+    _ = (status_code, headers)
+    if not body:
+        return None
+    sample = body[:16384]
+
+    db_errors: list[dict[str, str]] = []
+    for engine, pattern in _DATABASE_ERROR_PATTERNS:
+        match = pattern.search(sample)
+        if match:
+            db_errors.append({"engine": engine, "snippet": match.group(0)[:160]})
+
+    stack_traces: list[dict[str, str]] = []
+    for framework, pattern in _STACK_TRACE_PATTERNS:
+        match = pattern.search(sample)
+        if match:
+            stack_traces.append({"framework": framework, "snippet": match.group(0)[:160]})
+
+    internal_paths: list[str] = []
+    for pattern in _INTERNAL_PATH_PATTERNS:
+        matches = pattern.findall(sample)
+        for m in matches:
+            if m not in internal_paths:
+                internal_paths.append(m[:120])
+            if len(internal_paths) >= 5:
+                break
+        if len(internal_paths) >= 5:
+            break
+
+    if not db_errors and not stack_traces and not internal_paths:
+        return None
+
+    return {
+        "database_syntax_errors": db_errors,
+        "stack_traces": stack_traces,
+        "internal_path_leaks": internal_paths,
+        "diagnostic_summary": (
+            f"Detected {len(db_errors)} database error(s), {len(stack_traces)} stack trace(s), "
+            f"and {len(internal_paths)} internal path leak(s) in response."
+        ),
+    }
+
+
 def compute_response_diff(
     baseline_resp: dict[str, Any] | None,
     replay_resp: dict[str, Any] | None,
@@ -606,6 +788,10 @@ def compute_response_diff(
     waf = detect_waf_block(rep_status, replay_resp.get("headers"), rep_body)
     if waf:
         diff["waf_detection"] = waf
+
+    anomalies = detect_runtime_anomalies(rep_status, replay_resp.get("headers"), rep_body)
+    if anomalies:
+        diff["runtime_anomalies"] = anomalies
 
     return diff
 

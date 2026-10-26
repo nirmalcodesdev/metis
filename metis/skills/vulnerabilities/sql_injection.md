@@ -12,9 +12,10 @@ SQL injection occurs when user-supplied input alters the structure of database q
 1. **Never Self-Certify Ambiguous Status Codes**:
    A `500 Internal Server Error` is NOT proof of SQL injection. It often indicates a generic unhandled exception, syntax error in a JSON parser, or network failure. You MUST prove the database executed your injected logic using a deterministic oracle.
 2. **Use Built-In Metis Verification Tools**:
-   - For **Boolean-Blind SQLi**: Use `verify_boolean_differential` to prove the 3-way truth table.
-   - For **Time-Blind SQLi**: Use `verify_timing_differential` to prove controlled delay over network jitter.
-   - For **Canary/Math Expressions**: Use `verify_canary_or_math` to confirm arithmetic evaluation.
+   - For **Automated High-Signal Probing**: Call `fuzz_parameter(request_id="...", parameter_name="...", vulnerability_classes=["sqli"])` on candidate parameters. It runs syntax probes, boolean true/false conditions, and union tests in parallel, automatically scanning for database errors (Postgres, MySQL, SQLite, MSSQL, Oracle, Mongo) and boolean divergence.
+   - For **Boolean-Blind SQLi**: Pass Caido request IDs directly into `verify_boolean_differential(baseline_request_id="...", true_request_id="...", false_request_id="...")` to prove the 3-way truth table without token bloat.
+   - For **Time-Blind SQLi**: Pass Caido request IDs into `verify_timing_differential(control_request_ids=[...], injected_request_ids=[...], expected_delay_ms=3000)`.
+   - For **Canary/Math Expressions**: Use `verify_canary_or_math` with `probe_request_id` and `baseline_request_id` to confirm arithmetic evaluation.
 3. **Capture Exact HTTP Exchange IDs**:
    Always record the Caido `request_id` from `repeat_request` for the baseline, true probe, and false probe to attach to `http_exchange_ids` when filing `create_vulnerability_report`.
 

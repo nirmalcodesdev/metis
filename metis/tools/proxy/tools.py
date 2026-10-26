@@ -52,8 +52,12 @@ ScopeAction = Literal["get", "list", "create", "update", "delete"]
 _CAIDO_CALL_LOCK = asyncio.Lock()
 
 
-async def _ctx_client(ctx: RunContextWrapper) -> Client | None:
-    inner: dict[str, Any] = ctx.context if isinstance(ctx.context, dict) else {}
+async def _ctx_client(ctx: RunContextWrapper | None) -> Client | None:
+    if ctx is None:
+        return None
+    inner: dict[str, Any] = (
+        ctx.context if hasattr(ctx, "context") and isinstance(ctx.context, dict) else {}
+    )
     client: Client | CaidoBootstrapHandle | None = inner.get("caido_client")
     if isinstance(client, CaidoBootstrapHandle):
         try:
@@ -514,6 +518,10 @@ def _format_replay_tool_result(replay: dict[str, Any]) -> str:
         if waf_diff:
             payload["blocked_by_waf"] = True
             payload["waf_detection"] = waf_diff
+        anom_diff = replay["diff_from_baseline"].get("runtime_anomalies")
+        if anom_diff:
+            payload["high_impact_anomaly_detected"] = True
+            payload["runtime_anomalies"] = anom_diff
     elif response:
         waf = caido_api.detect_waf_block(
             int(response.get("status_code") or 0),
@@ -523,6 +531,14 @@ def _format_replay_tool_result(replay: dict[str, Any]) -> str:
         if waf:
             payload["blocked_by_waf"] = True
             payload["waf_detection"] = waf
+        anom = caido_api.detect_runtime_anomalies(
+            int(response.get("status_code") or 0),
+            response.get("headers"),
+            str(response.get("body") or ""),
+        )
+        if anom:
+            payload["high_impact_anomaly_detected"] = True
+            payload["runtime_anomalies"] = anom
     if replay.get("error"):
         payload["error"] = replay["error"]
     return json.dumps(payload, ensure_ascii=False, default=str)
@@ -930,3 +946,316 @@ def generate_waf_evasion_variants(
         ensure_ascii=False,
         default=str,
     )
+_FUZZ_PROBES: tuple[dict[str, Any], ...] = (
+    # SQL Injection probes
+    {"vulnerability": "sqli", "payload": "'", "desc": "Single quote syntax error probe"},
+    {"vulnerability": "sqli", "payload": '"', "desc": "Double quote syntax error probe"},
+    {"vulnerability": "sqli", "payload": "1' AND '1'='1", "desc": "Boolean-true SQLi condition"},
+    {"vulnerability": "sqli", "payload": "1' AND '1'='2", "desc": "Boolean-false SQLi condition"},
+    {"vulnerability": "sqli", "payload": "1 AND 1=1", "desc": "Numeric boolean-true SQLi"},
+    {"vulnerability": "sqli", "payload": "1 AND 1=2", "desc": "Numeric boolean-false SQLi"},
+    {"vulnerability": "sqli", "payload": "1' UNION SELECT NULL--", "desc": "Union SQLi probe"},
+    # SSTI (Server-Side Template Injection) probes
+    {"vulnerability": "ssti", "payload": "{{77*88}}", "desc": "Jinja2/Twig/Nunjucks math (6776)"},
+    {"vulnerability": "ssti", "payload": "${77*88}", "desc": "Mako/EL/Freemarker math (6776)"},
+    {"vulnerability": "ssti", "payload": "#{77*88}", "desc": "Ruby/SpEL math probe (6776)"},
+    {"vulnerability": "ssti", "payload": "<%= 77*88 %>", "desc": "ERB/EJS template probe (6776)"},
+    # Command Injection / RCE probes
+    {"vulnerability": "cmd_injection", "payload": ";echo metis_probe_8472;", "desc": "Semicolon"},
+    {"vulnerability": "cmd_injection", "payload": "|echo metis_probe_8472", "desc": "Pipe"},
+    {"vulnerability": "cmd_injection", "payload": "`echo metis_probe_8472`", "desc": "Backtick"},
+    {"vulnerability": "cmd_injection", "payload": "$(echo metis_probe_8472)", "desc": "Subshell"},
+    # Path Traversal / LFI probes
+    {"vulnerability": "lfi", "payload": "../../../../../../../../etc/passwd", "desc": "Passwd LFI"},
+    {"vulnerability": "lfi", "payload": "....//....//....//....//etc/passwd", "desc": "Nested LFI"},
+    {"vulnerability": "lfi", "payload": "..\\..\\..\\..\\windows\\win.ini", "desc": "Win.ini LFI"},
+    # XSS context break
+    {"vulnerability": "xss", "payload": "'\"><metis_xss_probe>", "desc": "Context-breaking tag"},
+)
+
+
+def _extract_fuzz_anomalies(
+    probe_results: list[dict[str, Any]],
+    base_status: int,
+    base_body: str,
+    request_id: str,
+) -> list[dict[str, Any]]:
+    """Detect injection anomalies and error disclosures from fuzzing probe results."""
+    anomalies: list[dict[str, Any]] = []
+    for item in probe_results:
+        p_info = item["probe"]
+        v_class = p_info["vulnerability"]
+        payload_str = p_info["payload"]
+        p_body = item["body"]
+        diff = item.get("diff") or {}
+
+        # 1. Database syntax errors & stack traces
+        anom = diff.get("runtime_anomalies")
+        if anom and anom.get("database_syntax_errors"):
+            anomalies.extend(
+                {
+                    "vulnerability_class": "sqli",
+                    "confidence": "high",
+                    "payload": payload_str,
+                    "request_id": item.get("request_id"),
+                    "indicator": f"Database syntax error: {err['engine']} ({err['snippet']})",
+                    "diff": {
+                        "status_code": item["status_code"],
+                        "length_delta": diff.get("length_delta"),
+                    },
+                }
+                for err in anom["database_syntax_errors"]
+            )
+        elif anom and anom.get("stack_traces") and v_class in {"sqli", "cmd_injection", "ssti"}:
+            anomalies.extend(
+                {
+                    "vulnerability_class": v_class,
+                    "confidence": "medium",
+                    "payload": payload_str,
+                    "request_id": item.get("request_id"),
+                    "indicator": f"Framework stack trace: {st['framework']} ({st['snippet']})",
+                    "diff": {
+                        "status_code": item["status_code"],
+                        "length_delta": diff.get("length_delta"),
+                    },
+                }
+                for st in anom["stack_traces"]
+            )
+
+        # 2. SSTI evaluation
+        if v_class == "ssti" and "6776" in p_body and "6776" not in base_body:
+            anomalies.append(
+                {
+                    "vulnerability_class": "ssti",
+                    "confidence": "high",
+                    "payload": payload_str,
+                    "request_id": item.get("request_id"),
+                    "indicator": "Mathematical 77*88 evaluated to 6776 in response",
+                    "diff": {
+                        "status_code": item["status_code"],
+                        "length_delta": diff.get("length_delta"),
+                    },
+                }
+            )
+
+        # 3. Command Injection canary
+        if (
+            v_class == "cmd_injection"
+            and "metis_probe_8472" in p_body
+            and "metis_probe_8472" not in base_body
+        ):
+            anomalies.append(
+                {
+                    "vulnerability_class": "rce",
+                    "confidence": "critical",
+                    "payload": payload_str,
+                    "request_id": item.get("request_id"),
+                    "indicator": "Executed canary 'metis_probe_8472' appeared in response",
+                    "diff": {
+                        "status_code": item["status_code"],
+                        "length_delta": diff.get("length_delta"),
+                    },
+                }
+            )
+
+        # 4. LFI / Path Traversal signatures
+        if v_class == "lfi":
+            if "root:x:0:0:" in p_body or "root:*:" in p_body:
+                anomalies.append(
+                    {
+                        "vulnerability_class": "path_traversal_lfi_rfi",
+                        "confidence": "critical",
+                        "payload": payload_str,
+                        "request_id": item.get("request_id"),
+                        "indicator": "Linux /etc/passwd root user disclosed in response",
+                        "diff": {
+                            "status_code": item["status_code"],
+                            "length_delta": diff.get("length_delta"),
+                        },
+                    }
+                )
+            elif "[fonts]" in p_body.lower() or "for 16-bit app support" in p_body.lower():
+                anomalies.append(
+                    {
+                        "vulnerability_class": "path_traversal_lfi_rfi",
+                        "confidence": "critical",
+                        "payload": payload_str,
+                        "request_id": item.get("request_id"),
+                        "indicator": "Windows win.ini system file disclosed in response",
+                        "diff": {
+                            "status_code": item["status_code"],
+                            "length_delta": diff.get("length_delta"),
+                        },
+                    }
+                )
+
+        # 5. XSS unencoded reflection
+        if (
+            v_class == "xss"
+            and "'><metis_xss_probe>" in p_body
+            and "'><metis_xss_probe>" not in base_body
+        ):
+            anomalies.append(
+                {
+                    "vulnerability_class": "xss",
+                    "confidence": "high",
+                    "payload": payload_str,
+                    "request_id": item.get("request_id"),
+                    "indicator": "Unencoded '<metis_xss_probe>' reflected in response",
+                    "diff": {
+                        "status_code": item["status_code"],
+                        "length_delta": diff.get("length_delta"),
+                    },
+                }
+            )
+
+    # Check for boolean-blind differential pairs (1=1 vs 1=2)
+    b_true = next((x for x in probe_results if x["probe"]["payload"] == "1' AND '1'='1"), None)
+    b_false = next((x for x in probe_results if x["probe"]["payload"] == "1' AND '1'='2"), None)
+    if b_true and b_false:
+        sim_true = (b_true.get("diff") or {}).get("body_similarity_ratio", 1.0)
+        sim_false = (b_false.get("diff") or {}).get("body_similarity_ratio", 1.0)
+        stat_true = b_true.get("status_code")
+        stat_false = b_false.get("status_code")
+        if (sim_true >= 0.88 and sim_false <= 0.75) or (
+            stat_true == base_status and stat_false != stat_true
+        ):
+            anomalies.append(
+                {
+                    "vulnerability_class": "sqli",
+                    "confidence": "high",
+                    "payload": "1' AND '1'='1 vs 1' AND '1'='2",
+                    "request_id": b_true.get("request_id"),
+                    "indicator": (
+                        f"Boolean SQLi divergence: True condition (sim={sim_true:.2f}) matches "
+                        f"baseline while False condition (sim={sim_false:.2f}) diverges"
+                    ),
+                    "diff": {
+                        "baseline_request_id": request_id,
+                        "true_request_id": b_true.get("request_id"),
+                        "false_request_id": b_false.get("request_id"),
+                    },
+                }
+            )
+
+    return anomalies
+
+
+@function_tool(timeout=120)
+async def fuzz_parameter(
+    ctx: RunContextWrapper,
+    request_id: str,
+    parameter_name: str,
+    parameter_location: str = "query",
+    vulnerability_classes: list[str] | None = None,
+) -> str:
+    """Fuzz an HTTP parameter with high-signal differential & error-triggering probes.
+
+    Executes 15-20 specialized probes sequentially through Caido and automatically
+    detects database syntax errors, SSTI mathematical evaluation, command injection
+    canaries, LFI signatures, boolean-blind divergences, and XSS reflections.
+
+    Args:
+        request_id: ID of the baseline request from ``list_requests``.
+        parameter_name: Name of the parameter to test (e.g. ``id``, ``user``, ``search``).
+        parameter_location: Where the parameter lives (``query``, ``body``, or ``json``).
+            Default ``query``.
+        vulnerability_classes: Optional list of vulnerability types to target (e.g.
+            ``["sqli", "ssti", "cmd_injection", "lfi", "xss"]``). Defaults to all.
+    """
+    client = await _ctx_client(ctx)
+    if client is None:
+        return _no_client()
+
+    async def _do_fuzz(caido_client: Client) -> dict[str, Any] | None:
+        orig = await caido_api.get_request_with_client(
+            caido_client, request_id, part="request"
+        )
+        if orig is None or orig.request.raw is None:
+            return None
+
+        raw_str = orig.request.raw.decode("utf-8", errors="replace")
+        components = caido_api.parse_raw_request(raw_str)
+        full_url = caido_api.full_url_from_components(orig.request, components, {})
+        baseline_resp_raw = (
+            orig.response.raw if getattr(orig, "response", None) is not None else None
+        )
+        baseline_parsed = caido_api.parse_raw_response(baseline_resp_raw) or {}
+        base_status = int(baseline_parsed.get("status_code") or 0)
+        base_body = str(baseline_parsed.get("body") or "")
+
+        target_vulns = set(
+            vulnerability_classes or ["sqli", "ssti", "cmd_injection", "lfi", "xss"]
+        )
+        active_probes = [p for p in _FUZZ_PROBES if p["vulnerability"] in target_vulns]
+
+        probe_results: list[dict[str, Any]] = []
+        for probe_item in active_probes:
+            payload_val = probe_item["payload"]
+            mods: dict[str, Any] = {}
+            if parameter_location == "body":
+                mods["params"] = {parameter_name: payload_val}
+                mods["transmute_zone"] = "form"
+            elif parameter_location == "json":
+                mods["params"] = {parameter_name: payload_val}
+                mods["transmute_zone"] = "json"
+            else:
+                mods["params"] = {parameter_name: payload_val}
+
+            modified = caido_api.apply_modifications(components, mods, full_url)
+            conn, raw_bytes = caido_api.build_raw_request(
+                method=modified["method"],
+                url=modified["url"],
+                headers=modified["headers"],
+                body=modified["body"],
+            )
+            replay_res = await caido_api.replay_send_raw(
+                caido_client, raw=raw_bytes, connection=conn
+            )
+            parsed_resp = caido_api.parse_raw_response(replay_res.get("response_raw")) or {}
+            diff = caido_api.compute_response_diff(baseline_parsed, parsed_resp, mods)
+            probe_results.append(
+                {
+                    "probe": probe_item,
+                    "request_id": replay_res.get("request_id"),
+                    "session_id": replay_res.get("session_id"),
+                    "status_code": int(parsed_resp.get("status_code") or 0),
+                    "body": str(parsed_resp.get("body") or ""),
+                    "length": int(parsed_resp.get("length") or 0),
+                    "diff": diff,
+                }
+            )
+
+        anomalies = _extract_fuzz_anomalies(
+            probe_results,
+            base_status=base_status,
+            base_body=base_body,
+            request_id=request_id,
+        )
+
+        return {
+            "success": True,
+            "target_parameter": parameter_name,
+            "parameter_location": parameter_location,
+            "baseline_status_code": base_status,
+            "baseline_length": len(base_body),
+            "total_probes_evaluated": len(probe_results),
+            "anomalies_detected": anomalies,
+            "summary": (
+                f"Fuzzing completed: {len(anomalies)} high-signal anomal(ies) detected across "
+                f"{len(probe_results)} probes."
+            ),
+        }
+
+    try:
+        res = await _call(client, _do_fuzz)
+    except Exception as exc:  # noqa: BLE001
+        return _err("fuzz_parameter", exc)
+
+    if res is None:
+        return json.dumps(
+            {"success": False, "error": f"Request {request_id} not found"},
+            ensure_ascii=False,
+            default=str,
+        )
+    return json.dumps(res, ensure_ascii=False, default=str)

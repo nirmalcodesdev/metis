@@ -16,11 +16,9 @@ causing service outages, file system destruction, or system instability.
    NEVER execute destructive shell commands (`rm`, `mkfs`, `dd`, `kill`, `shutdown`, or overwriting
    system files). All proofs of execution MUST be safe, non-destructive, and reversible.
 2. **Deterministic Mathematical & Timing Oracles**:
-   - For **Output-Visible Execution**: Inject arithmetic expressions that compute a unique product
-     never found in static content (e.g. `echo $((94817*83719))` $\rightarrow$ `7937984423`, or
-     SSTI `{{ 94817 * 83719 }}`). Verify using `verify_canary_or_math`.
-   - For **Blind Execution**: Use statistical delays (e.g. `sleep 5` vs `sleep 0`). Verify using
-     `verify_timing_differential` to mathematically rule out network jitter.
+   - For **Automated Command Injection Fuzzing**: Call `fuzz_parameter(request_id="...", parameter_name="...", vulnerability_classes=["cmd_injection"])`. It fires command separators (`;`, `|`, ```` ` ````, `$()`) with canary probes in parallel, checking for canary execution in responses.
+   - For **Output-Visible Execution**: Inject arithmetic expressions or canaries and verify using `verify_canary_or_math(probe_request_id="...", baseline_request_id="...", operand_a=..., operand_b=...)` or `expected_canary="metis_probe_8472"`.
+   - For **Blind Execution**: Use statistical delays (e.g. `sleep 5` vs `sleep 0`) and verify using `verify_timing_differential(control_request_ids=[...], injected_request_ids=[...])` to rule out network jitter.
    - For **Out-of-Band (OAST) Callbacks**: Use callback endpoints when egress traffic is permitted.
 3. **Never Self-Certify Crashes or 500 Errors**:
    An application crash or unhandled exception is not proof of code execution. You MUST prove the

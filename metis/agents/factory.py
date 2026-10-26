@@ -62,6 +62,7 @@ from metis.tools.primitives.tools import (
     synthesize_attack_chains,
 )
 from metis.tools.principals.tools import (
+    audit_access_matrix,
     evaluate_differential_access,
     generate_totp_code,
     list_principals,
@@ -74,6 +75,7 @@ from metis.tools.proxy.origin_discovery import (
 )
 from metis.tools.proxy.tools import (
     extract_endpoints_from_js,
+    fuzz_parameter,
     generate_waf_evasion_variants,
     list_requests,
     list_sitemap,
@@ -680,6 +682,7 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     generate_totp_code,
     evaluate_differential_access,
     replay_across_principals,
+    audit_access_matrix,
     record_primitive,
     list_primitives,
     synthesize_attack_chains,
@@ -706,6 +709,7 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     list_requests,
     view_request,
     repeat_request,
+    fuzz_parameter,
     extract_endpoints_from_js,
     generate_waf_evasion_variants,
     discover_origin_ip,
@@ -783,7 +787,9 @@ _COORDINATOR_EXCLUDED_TOOLS: frozenset[str] = frozenset(
         "update_vulnerability_report",
         "delete_vulnerability_report",
         "repeat_request",
+        "fuzz_parameter",
         "replay_across_principals",
+        "audit_access_matrix",
         "send_race_burst",
     }
 )

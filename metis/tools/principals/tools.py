@@ -1053,3 +1053,185 @@ async def replay_across_principals(
         ensure_ascii=False,
         default=str,
     )
+async def _audit_single_request(
+    caido_client: Any,
+    req_id: str,
+    owner_rec: dict[str, Any],
+    attacker_rec: dict[str, Any],
+    include_unauth: bool,
+    canaries: list[str],
+) -> dict[str, Any] | None:
+    """Audit one request across owner, attacker, and unauth principals."""
+    orig = await caido_api.get_request_with_client(caido_client, req_id, part="request")
+    if orig is None or orig.request.raw is None:
+        return None
+    raw_str = orig.request.raw.decode("utf-8", errors="replace")
+    components = caido_api.parse_raw_request(raw_str)
+    full_url = caido_api.full_url_from_components(orig.request, components, {})
+
+    async def _send_for(rec: dict[str, Any] | None) -> dict[str, Any]:
+        hdrs = _overlay_principal_headers(components["headers"], rec, target_url=full_url)
+        body = components["body"]
+        if rec is not None and rec.get("name") != owner_rec.get("name"):
+            hdrs, body = _substitute_principal_tokens(hdrs, body, owner_rec, rec)
+        conn, raw_bytes = caido_api.build_raw_request(
+            method=components["method"],
+            url=full_url,
+            headers=hdrs,
+            body=body,
+        )
+        replay_res = await caido_api.replay_send_raw(
+            caido_client, raw=raw_bytes, connection=conn
+        )
+        parsed_resp = caido_api.parse_raw_response(replay_res.get("response_raw")) or {}
+        return {
+            "request_id": replay_res.get("request_id"),
+            "status_code": int(parsed_resp.get("status_code") or 0),
+            "body": str(parsed_resp.get("body") or ""),
+            "length": int(parsed_resp.get("length") or 0),
+        }
+
+    owner_probe = await _send_for(owner_rec)
+    attacker_probe = await _send_for(attacker_rec)
+    unauth_probe = await _send_for(None) if include_unauth else None
+
+    analysis = analyze_differential_responses(
+        owner_status=owner_probe["status_code"],
+        owner_body=owner_probe["body"],
+        attacker_status=attacker_probe["status_code"],
+        attacker_body=attacker_probe["body"],
+        unauth_status=unauth_probe["status_code"] if unauth_probe else None,
+        unauth_body=unauth_probe["body"] if unauth_probe else None,
+        owner_canaries=canaries,
+    )
+    exchange_ids = [
+        rid
+        for rid in (
+            owner_probe.get("request_id"),
+            attacker_probe.get("request_id"),
+            unauth_probe.get("request_id") if unauth_probe else None,
+        )
+        if rid
+    ]
+    return {
+        "request_id": req_id,
+        "method": components["method"],
+        "url": full_url,
+        "is_vulnerable": analysis.get("is_vulnerable", False),
+        "verdict": analysis.get("verdict", "inconclusive"),
+        "reason": analysis.get("reason", ""),
+        "leaked_canaries": analysis.get("leaked_canaries", []),
+        "owner_status": owner_probe["status_code"],
+        "attacker_status": attacker_probe["status_code"],
+        "unauth_status": unauth_probe["status_code"] if unauth_probe else None,
+        "http_exchange_ids": exchange_ids,
+    }
+
+
+@function_tool(timeout=180)
+async def audit_access_matrix(
+    ctx: RunContextWrapper,
+    request_ids: list[str],
+    owner_principal: str,
+    attacker_principal: str,
+    include_unauth: bool = True,
+    extra_owner_canaries: list[str] | None = None,
+) -> str:
+    """Audit captured HTTP endpoints across owner, attacker, and unauth principals in batch.
+
+    Iterates through candidate ``request_ids``, automatically resolves origin-scoped
+    credentials for ``owner_principal`` and ``attacker_principal``, replays them via
+    Caido, and groups results into vulnerable BOLA/IDOR endpoints, properly enforced
+    endpoints, and public resources.
+
+    Args:
+        request_ids: List of Caido request IDs to audit (up to 50 per call).
+        owner_principal: Registered name of the resource owner (e.g. ``user_b``).
+        attacker_principal: Registered name of the cross-account tester (e.g. ``user_a``).
+        include_unauth: Whether to send unauthenticated replays to rule out public endpoints.
+            Default ``True``.
+        extra_owner_canaries: Optional additional private strings/IDs belonging to the
+            owner to check for leakage in attacker responses.
+    """
+    owner_rec = get_principal_record(owner_principal)
+    attacker_rec = get_principal_record(attacker_principal)
+    if owner_rec is None:
+        return json.dumps(
+            {
+                "success": False,
+                "error": f"Owner principal '{owner_principal}' is not registered.",
+            }
+        )
+    if attacker_rec is None:
+        return json.dumps(
+            {
+                "success": False,
+                "error": f"Attacker principal '{attacker_principal}' is not registered.",
+            }
+        )
+
+    client = await _ctx_client(ctx)
+    if client is None:
+        return json.dumps({"success": False, "error": "Caido client not available in run context"})
+
+    canaries = list(owner_rec.get("owned_canaries") or [])
+    for item in extra_owner_canaries or []:
+        cand = str(item).strip()
+        if cand and cand not in canaries:
+            canaries.append(cand)
+
+    capped_ids = [str(rid).strip() for rid in (request_ids or []) if str(rid).strip()][:50]
+    if not capped_ids:
+        return json.dumps({"success": False, "error": "No request_ids provided to audit"})
+
+    async def _run_matrix(caido_client: Any) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        for rid in capped_ids:
+            rec = await _audit_single_request(
+                caido_client,
+                rid,
+                owner_rec=owner_rec,
+                attacker_rec=attacker_rec,
+                include_unauth=include_unauth,
+                canaries=canaries,
+            )
+            if rec is not None:
+                results.append(rec)
+        return results
+
+    try:
+        matrix_results = await _caido_call(client, _run_matrix)
+    except Exception as exc:  # noqa: BLE001
+        return json.dumps({"success": False, "error": f"audit_access_matrix failed: {exc}"})
+
+    vulnerable_endpoints = [r for r in matrix_results if r["is_vulnerable"]]
+    enforced_endpoints = [
+        r for r in matrix_results if r["verdict"] in {"enforced", "attacker_denied"}
+    ]
+    public_endpoints = [r for r in matrix_results if r["verdict"] == "public_resource"]
+    inconclusive_endpoints = [
+        r
+        for r in matrix_results
+        if not r["is_vulnerable"] and r not in enforced_endpoints and r not in public_endpoints
+    ]
+
+    summary = (
+        f"Audited {len(matrix_results)} endpoint(s): {len(vulnerable_endpoints)} vulnerable "
+        f"(BOLA/IDOR), {len(enforced_endpoints)} enforced, {len(public_endpoints)} public."
+    )
+
+    return json.dumps(
+        {
+            "success": True,
+            "owner_principal": owner_rec["name"],
+            "attacker_principal": attacker_rec["name"],
+            "total_audited": len(matrix_results),
+            "vulnerable_endpoints": vulnerable_endpoints,
+            "enforced_endpoints": enforced_endpoints,
+            "public_endpoints": public_endpoints,
+            "inconclusive_endpoints": inconclusive_endpoints,
+            "summary": summary,
+        },
+        ensure_ascii=False,
+        default=str,
+    )

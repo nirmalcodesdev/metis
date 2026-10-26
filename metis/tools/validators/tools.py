@@ -15,7 +15,11 @@ import re
 import secrets
 from typing import Any
 
-from agents import function_tool
+from agents import RunContextWrapper, function_tool
+
+from metis.tools.proxy import caido_api
+from metis.tools.proxy.tools import _call as _caido_call
+from metis.tools.proxy.tools import _ctx_client
 
 
 _DYNAMIC_TOKEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -400,42 +404,84 @@ def evaluate_canary_or_math(  # noqa: PLR0911
             "canary": fresh_canary,
         },
     }
-
-
 @function_tool(strict_mode=False)
-def verify_boolean_differential(
-    baseline_status: int,
-    baseline_body: str,
-    true_status: int,
-    true_body: str,
-    false_status: int,
-    false_body: str,
+async def verify_boolean_differential(
+    ctx: RunContextWrapper,
+    baseline_status: int | None = None,
+    baseline_body: str | None = None,
+    true_status: int | None = None,
+    true_body: str | None = None,
+    false_status: int | None = None,
+    false_body: str | None = None,
+    baseline_request_id: str | None = None,
+    true_request_id: str | None = None,
+    false_request_id: str | None = None,
     injected_true_token: str | None = None,
     injected_false_token: str | None = None,
 ) -> str:
     """Deterministically verify a 3-way boolean-blind differential (SQLi, NoSQLi, LDAP, XPath).
 
+    Accepts either raw responses or Caido request IDs (``baseline_request_id``,
+    ``true_request_id``, ``false_request_id``) directly to avoid context token bloat.
     Strips dynamic tokens (UUIDs, timestamps, hex nonces) and verifies that the
     True-condition response matches the Baseline response while the False-condition
     response diverges significantly.
 
     Args:
-        baseline_status: HTTP status code of the unmodified baseline request.
-        baseline_body: Response body of the unmodified baseline request.
-        true_status: HTTP status code of the True-condition payload (e.g. ``AND 1=1``).
-        true_body: Response body of the True-condition payload.
-        false_status: HTTP status code of the False-condition payload (e.g. ``AND 1=2``).
-        false_body: Response body of the False-condition payload.
+        ctx: Run context wrapper (injected automatically).
+        baseline_status: Optional HTTP status code of the unmodified baseline request.
+        baseline_body: Optional response body of the unmodified baseline request.
+        true_status: Optional HTTP status code of the True-condition payload (e.g. ``AND 1=1``).
+        true_body: Optional response body of the True-condition payload.
+        false_status: Optional HTTP status code of the False-condition payload (e.g. ``AND 1=2``).
+        false_body: Optional response body of the False-condition payload.
+        baseline_request_id: Optional Caido request ID for baseline (fetched automatically).
+        true_request_id: Optional Caido request ID for True probe (fetched automatically).
+        false_request_id: Optional Caido request ID for False probe (fetched automatically).
         injected_true_token: Optional raw True payload string to strip before comparison.
         injected_false_token: Optional raw False payload string to strip before comparison.
     """
+    client = await _ctx_client(ctx) if ctx is not None else None
+
+    async def _fetch_req(rid: str) -> tuple[int, str]:
+        if not client:
+            return 0, ""
+        r = await caido_api.get_request_with_client(client, rid, part="response")
+        if r is None or getattr(r, "response", None) is None:
+            return 0, ""
+        parsed = caido_api.parse_raw_response(r.response.raw) or {}
+        return int(parsed.get("status_code") or 0), str(parsed.get("body") or "")
+
+    b_stat, b_body = baseline_status, baseline_body
+    t_stat, t_body = true_status, true_body
+    f_stat, f_body = false_status, false_body
+
+    if client:
+        if baseline_request_id and (b_stat is None or b_body is None):
+            b_stat, b_body = await _caido_call(client, lambda _c: _fetch_req(baseline_request_id))
+        if true_request_id and (t_stat is None or t_body is None):
+            t_stat, t_body = await _caido_call(client, lambda _c: _fetch_req(true_request_id))
+        if false_request_id and (f_stat is None or f_body is None):
+            f_stat, f_body = await _caido_call(client, lambda _c: _fetch_req(false_request_id))
+
+    if b_stat is None or t_stat is None or f_stat is None:
+        return json.dumps(
+            {
+                "success": False,
+                "error": (
+                    "Missing baseline, true, or false response data. Provide either "
+                    "request IDs or status/body arguments."
+                ),
+            }
+        )
+
     result = evaluate_boolean_differential(
-        baseline_status=int(baseline_status),
-        baseline_body=baseline_body or "",
-        true_status=int(true_status),
-        true_body=true_body or "",
-        false_status=int(false_status),
-        false_body=false_body or "",
+        baseline_status=int(b_stat),
+        baseline_body=b_body or "",
+        true_status=int(t_stat),
+        true_body=t_body or "",
+        false_status=int(f_stat),
+        false_body=f_body or "",
         injected_true_token=injected_true_token,
         injected_false_token=injected_false_token,
     )
@@ -443,34 +489,66 @@ def verify_boolean_differential(
 
 
 @function_tool(strict_mode=False)
-def verify_timing_differential(
-    control_samples_ms: list[float],
-    injected_samples_ms: list[float],
+async def verify_timing_differential(
+    ctx: RunContextWrapper,
+    control_samples_ms: list[float] | None = None,
+    injected_samples_ms: list[float] | None = None,
+    control_request_ids: list[str] | None = None,
+    injected_request_ids: list[str] | None = None,
     expected_delay_ms: float = 3000.0,
 ) -> str:
     """Deterministically verify a time-based blind injection using interleaved latency samples.
 
-    Checks that at least 3 control (``sleep(0)``) and 3 injected (``sleep(T)``)
-    samples exhibit non-overlapping latency distributions, low control jitter,
+    Accepts either raw latency sample arrays or Caido request IDs (``control_request_ids``,
+    ``injected_request_ids``). Checks that at least 3 control (``sleep(0)``) and 3 injected
+    (``sleep(T)``) samples exhibit non-overlapping latency distributions, low control jitter,
     and a mean delta proportional to ``expected_delay_ms`` with >= 3-sigma separation.
 
     Args:
+        ctx: Run context wrapper (injected automatically).
         control_samples_ms: Response times in ms for control/baseline requests (at least 3).
         injected_samples_ms: Response times in ms for delay-injected requests (at least 3).
+        control_request_ids: Optional Caido request IDs for control requests.
+        injected_request_ids: Optional Caido request IDs for injected requests.
         expected_delay_ms: Target delay injected by the payload in ms (e.g. ``3000``).
     """
+    client = await _ctx_client(ctx) if ctx is not None else None
+    c_samples = list(control_samples_ms or [])
+    i_samples = list(injected_samples_ms or [])
+
+    if client:
+        async def _fetch_latencies(rids: list[str]) -> list[float]:
+            lats: list[float] = []
+            for rid in rids:
+                r = await caido_api.get_request_with_client(client, rid, part="response")
+                if r is not None and getattr(r, "response", None) is not None:
+                    rt = getattr(r.response, "roundtrip_time", None)
+                    if rt is not None and float(rt) >= 0:
+                        lats.append(float(rt))
+            return lats
+
+        if control_request_ids:
+            fetched_c = await _caido_call(client, lambda _c: _fetch_latencies(control_request_ids))
+            c_samples.extend(fetched_c)
+        if injected_request_ids:
+            fetched_i = await _caido_call(client, lambda _c: _fetch_latencies(injected_request_ids))
+            i_samples.extend(fetched_i)
+
     result = evaluate_timing_differential(
-        control_samples_ms=control_samples_ms or [],
-        injected_samples_ms=injected_samples_ms or [],
+        control_samples_ms=c_samples,
+        injected_samples_ms=i_samples,
         expected_delay_ms=float(expected_delay_ms),
     )
     return json.dumps({"success": True, **result})
 
 
 @function_tool(strict_mode=False)
-def verify_canary_or_math(
-    probe_body: str,
+async def verify_canary_or_math(
+    ctx: RunContextWrapper,
+    probe_body: str | None = None,
     baseline_body: str = "",
+    probe_request_id: str | None = None,
+    baseline_request_id: str | None = None,
     operand_a: int | None = None,
     operand_b: int | None = None,
     expected_canary: str | None = None,
@@ -478,23 +556,44 @@ def verify_canary_or_math(
 ) -> str:
     """Deterministically verify SSTI math evaluation, RCE canary output, or file signatures.
 
-    Pass ``operand_a`` and ``operand_b`` to verify SSTI/RCE arithmetic evaluation,
-    ``expected_canary`` to verify command/reflection output, or ``signature_type``
-    (``etc_passwd``, ``win_ini``, ``proc_self_environ``, ``cloud_metadata``, ``private_key``)
-    to verify file/metadata disclosure. Omit all three to generate a fresh challenge.
+    Pass ``probe_request_id`` and ``baseline_request_id`` to load bodies directly from Caido,
+    or supply ``probe_body`` and ``baseline_body`` as strings. Pass ``operand_a`` and
+    ``operand_b`` for arithmetic proof, ``expected_canary`` for execution output, or
+    ``signature_type`` (``etc_passwd``, ``win_ini``, ``proc_self_environ``, ``cloud_metadata``,
+    ``private_key``) for ground-truth disclosures. Omit all to generate a challenge.
 
     Args:
-        probe_body: Response body from the exploit probe (or ``""`` to generate a challenge).
+        ctx: Run context wrapper (injected automatically).
+        probe_body: Response body from the exploit probe (or ``None`` if using request ID).
         baseline_body: Response body from the benign baseline request.
+        probe_request_id: Optional Caido request ID for probe response.
+        baseline_request_id: Optional Caido request ID for baseline response.
         operand_a: First integer operand for SSTI/RCE multiplication proof (e.g. ``94817``).
         operand_b: Second integer operand for SSTI/RCE multiplication proof (e.g. ``83719``).
-        expected_canary: High-entropy canary string expected in ``probe_body``.
+        expected_canary: High-entropy canary string expected in probe body.
         signature_type: Ground-truth signature to match (``etc_passwd``, ``win_ini``,
             ``proc_self_environ``, ``cloud_metadata``, or ``private_key``).
     """
+    client = await _ctx_client(ctx) if ctx is not None else None
+    p_body = probe_body
+    b_body = baseline_body
+
+    if client:
+        async def _fetch_body(rid: str) -> str:
+            r = await caido_api.get_request_with_client(client, rid, part="response")
+            if r is None or getattr(r, "response", None) is None:
+                return ""
+            parsed = caido_api.parse_raw_response(r.response.raw) or {}
+            return str(parsed.get("body") or "")
+
+        if probe_request_id and not p_body:
+            p_body = await _caido_call(client, lambda _c: _fetch_body(probe_request_id))
+        if baseline_request_id and not b_body:
+            b_body = await _caido_call(client, lambda _c: _fetch_body(baseline_request_id))
+
     result = evaluate_canary_or_math(
-        probe_body=probe_body,
-        baseline_body=baseline_body,
+        probe_body=p_body or "",
+        baseline_body=b_body or "",
         operand_a=operand_a,
         operand_b=operand_b,
         expected_canary=expected_canary,

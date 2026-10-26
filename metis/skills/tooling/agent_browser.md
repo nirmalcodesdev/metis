@@ -259,6 +259,31 @@ Prefer `eval --stdin` (heredoc) or `eval -b <base64>` for any JS with
 quotes or special characters. Inline `agent-browser eval "..."` works
 only for simple expressions.
 
+### Deterministic DOM XSS & Dialog Telemetry
+
+Headless Chrome automatically dismisses unhandled modal dialogs (`alert()`, `confirm()`, `prompt()`), which can obscure proof of XSS. Before navigating to a suspected XSS URL or triggering a reflected/stored payload, install this non-destructive telemetry hook:
+
+```bash
+cat <<'EOF' | agent-browser eval --stdin
+window.__metis_xss_captured = window.__metis_xss_captured || [];
+['alert', 'confirm', 'prompt'].forEach(fn => {
+  const orig = window[fn];
+  window[fn] = function(msg) {
+    window.__metis_xss_captured.push({type: fn, message: String(msg), stack: new Error().stack});
+    document.title = "METIS_XSS_TRIGGERED:" + msg;
+    try { return orig(msg); } catch(e) { return true; }
+  };
+});
+EOF
+```
+
+After navigating or submitting input, check for execution:
+```bash
+agent-browser get title
+agent-browser eval "window.__metis_xss_captured"
+```
+If the page title contains `METIS_XSS_TRIGGERED:` or the captured array has entries, XSS execution is mathematically proven.
+
 ### Screenshot
 
 `agent-browser screenshot` writes a PNG to disk in the sandbox.

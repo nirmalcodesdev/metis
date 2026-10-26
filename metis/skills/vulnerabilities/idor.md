@@ -34,9 +34,9 @@ evidence, and document horizontal, vertical, and cross-tenant IDOR vulnerabiliti
      deleted.
 4. **Use Built-In Metis Principal Vault Tools**:
    - Query `list_principals()` to retrieve stored credentials.
-   - Use `replay_across_principals` to automatically replay Caido HTTP requests across distinct
-     user sessions.
-   - Capture Caido `request_id` values for both the owner baseline and the cross-account probe.
+   - Use `audit_access_matrix(request_ids=[...], owner_principal="user_b", attacker_principal="user_a")` to audit candidate endpoints in batch across authenticated sessions without manual one-by-one turns.
+   - Use `replay_across_principals` for detailed single-request BOLA/IDOR deep dives with canary leakage tracking.
+   - Capture Caido `http_exchange_ids` for owner baseline and attacker probes to attach to `create_vulnerability_report`.
 
 ---
 

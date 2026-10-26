@@ -49,6 +49,10 @@ SSTI happens when user input reaches a template engine as syntax instead of as d
 
 ### Engine Fingerprinting
 
+> [!TIP]
+> **Use Automated Parameter Fuzzing**: Call `fuzz_parameter(request_id="...", parameter_name="...", vulnerability_classes=["ssti"])`. It fires `{{77*88}}`, `${77*88}`, `#{77*88}`, `<%= 77*88 %>` in parallel and automatically flags math evaluation to `6776`.
+> For deterministic reporting, verify the result using `verify_canary_or_math(probe_request_id="...", baseline_request_id="...", operand_a=77, operand_b=88)`.
+
 The classic differential probe — most engines evaluate exactly one of these, identifying themselves:
 
 | Probe | Renders to | Engine family |
