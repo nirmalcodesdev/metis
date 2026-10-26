@@ -8,6 +8,7 @@ import functools
 import json
 import logging
 import re
+import secrets
 import urllib.parse
 from dataclasses import is_dataclass
 from datetime import datetime
@@ -17,6 +18,10 @@ from agents import RunContextWrapper, function_tool
 from caido_sdk_client import BaseError
 
 from metis.runtime.caido_handle import CaidoBootstrapHandle
+from metis.tools.callbacks.tools import (
+    get_recorded_hits,
+    register_callback_route,
+)
 from metis.tools.nullish import clean_optional
 from metis.tools.proxy import caido_api, evasion
 
@@ -791,9 +796,8 @@ _SECRET_PATTERN = re.compile(
 
 _PARAM_PATTERNS = [
     re.compile(r"""[?&]([a-zA-Z0-9_\-]{2,32})="""),
-    re.compile(
-        r"""\b(?:searchParams|params|url|query|req|request|\w+)\.get\(['"]([a-zA-Z0-9_\-]{2,32})['"]\)"""
-    ),
+    re.compile(r"""\.get\(['"]([a-zA-Z0-9_\-]{2,32})['"]\)"""),
+    re.compile(r"""\b(?:params|query|searchParams)\[['"]([a-zA-Z0-9_\-]{2,32})['"]\]"""),
 ]
 
 
@@ -837,6 +841,106 @@ def _scan_js_secrets(content: str) -> list[dict[str, Any]]:
         if len(secrets) >= 10:
             break
     return secrets
+
+
+_GRAPHQL_OP_PATTERNS = [
+    re.compile(
+        r"""\b(?:query|mutation|subscription)\s+([A-Za-z0-9_]{2,64})\b\s*(?:\([^)]*\))?\s*\{"""
+    ),
+    re.compile(
+        r"""operationName\s*[:=]\s*["']([A-Za-z0-9_]{2,64})["']"""
+    ),
+    re.compile(
+        r"""name\s*:\s*["']([A-Za-z0-9_]{2,64})["'],\s*kind\s*:\s*["']OperationDefinition["']"""
+    ),
+]
+
+_GQL_IGNORE_NAMES = frozenset(
+    {"webpack", "default", "undefined", "function", "anonymous", "null", "query", "mutation"}
+)
+
+
+def _scan_js_graphql_ops(content: str) -> list[str]:
+    ops: set[str] = set()
+    for pattern in _GRAPHQL_OP_PATTERNS:
+        for match in pattern.finditer(content):
+            name = match.group(1).strip()
+            if 2 <= len(name) <= 64 and name.lower() not in _GQL_IGNORE_NAMES:
+                ops.add(name)
+    return sorted(ops)[:100]
+
+
+def _categorize_endpoints(endpoints: list[str]) -> dict[str, list[str]]:
+    high_impact: list[str] = []
+    mutations: list[str] = []
+    export_and_files: list[str] = []
+    general: list[str] = []
+
+    high_impact_keywords = (
+        "admin", "auth", "login", "oauth", "token", "user", "account", "role",
+        "permission", "privilege", "internal", "secret", "config", "settings",
+        "tenant", "billing", "subscription", "profile", "password", "session",
+        "sso", "saml", "invite", "credential", "vault", "graphql"
+    )
+    mutation_keywords = (
+        "create", "update", "delete", "post", "put", "patch", "remove", "add",
+        "destroy", "insert", "modify", "edit", "revoke", "grant", "save", "set"
+    )
+    export_keywords = (
+        "export", "download", "backup", "dump", "report", "file", "document", "upload"
+    )
+
+    for ep in endpoints:
+        lower = ep.lower()
+        matched = False
+        if any(k in lower for k in high_impact_keywords):
+            high_impact.append(ep)
+            matched = True
+        if any(k in lower for k in mutation_keywords):
+            mutations.append(ep)
+            matched = True
+        if any(k in lower for k in export_keywords):
+            export_and_files.append(ep)
+            matched = True
+        if not matched:
+            general.append(ep)
+
+    return {
+        "high_impact_candidates": high_impact,
+        "data_mutation_candidates": mutations,
+        "export_and_file_candidates": export_and_files,
+        "general_endpoints": general,
+    }
+
+
+def _categorize_params(params: list[str]) -> dict[str, list[str]]:
+    sensitive_keywords = (
+        "id", "uuid", "user", "account", "tenant", "org", "site", "role",
+        "token", "key", "secret", "auth", "email", "redirect", "url", "dest",
+        "path", "file", "query", "filter", "search", "cmd", "exec", "target"
+    )
+    sensitive = [p for p in params if any(k in p.lower() for k in sensitive_keywords)]
+    return {
+        "sensitive_parameters": sensitive,
+        "all_parameters": params,
+    }
+
+
+_STANDARD_ROOT_PROBES: tuple[tuple[str, str], ...] = (
+    ("me", "query { me { id email name role } }"),
+    ("viewer", "query { viewer { id email role permissions } }"),
+    ("currentUser", "query { currentUser { id email role } }"),
+    ("user", "query { user { id email } }"),
+    ("users", "query { users { id email } }"),
+    ("account", "query { account { id name } }"),
+    ("accounts", "query { accounts { id name } }"),
+    ("organization", "query { organization { id name } }"),
+    ("organizations", "query { organizations { id name } }"),
+    ("invitations", "query { invitations { id email token } }"),
+    ("systemStatus", "query { systemStatus }"),
+    ("version", "query { version }"),
+    ("health", "query { health }"),
+)
 
 
 @function_tool(timeout=60)
@@ -894,14 +998,24 @@ async def extract_endpoints_from_js(
         endpoints = _scan_js_endpoints(content, base_url)
         params = _scan_js_params(content)
         secrets = _scan_js_secrets(content)
+        graphql_ops = _scan_js_graphql_ops(content)
+        categorized_endpoints = _categorize_endpoints(endpoints)
+        categorized_params = _categorize_params(params)
 
         return json.dumps(
             {
                 "success": True,
                 "total_endpoints": len(endpoints),
                 "endpoints": endpoints,
+                "high_impact_endpoints": categorized_endpoints["high_impact_candidates"][:50],
+                "data_mutation_candidates": categorized_endpoints["data_mutation_candidates"][:50],
+                "export_and_file_candidates": (
+                    categorized_endpoints["export_and_file_candidates"][:25]
+                ),
+                "graphql_operations": graphql_ops,
                 "total_parameters": len(params),
                 "parameters": params,
+                "sensitive_parameters": categorized_params["sensitive_parameters"][:50],
                 "potential_secrets": secrets,
             },
             ensure_ascii=False,
@@ -909,6 +1023,718 @@ async def extract_endpoints_from_js(
         )
     except Exception as exc:  # noqa: BLE001
         return _err("extract_endpoints_from_js", exc)
+
+
+async def _fetch_js_edges(caido_client: Client, max_files: int) -> list[Any]:
+    edges: list[Any] = []
+    try:
+        conn = await caido_api.list_requests_with_client(
+            caido_client,
+            httpql_filter='req.ext.eq:"js" OR req.path.cont:".js"',
+            first=max_files,
+            sort_by="timestamp",
+            sort_order="desc",
+        )
+        edges = list(getattr(conn, "edges", []) or [])
+    except Exception:  # noqa: BLE001
+        edges = []
+
+    if not edges:
+        try:
+            conn_all = await caido_api.list_requests_with_client(
+                caido_client,
+                first=50,
+                sort_by="timestamp",
+                sort_order="desc",
+            )
+            for edge in getattr(conn_all, "edges", []) or []:
+                req_obj = getattr(edge, "node", None) and getattr(edge.node, "request", None)
+                path = str(getattr(req_obj, "path", "") or "")
+                if ".js" in path.lower():
+                    edges.append(edge)
+        except Exception:  # noqa: BLE001
+            logger.debug("Fallback JS edge search failed", exc_info=True)
+    return edges
+
+
+async def _process_js_edge(
+    caido_client: Client,
+    edge: Any,
+    inferred_base_url: str | None,
+) -> tuple[set[str], set[str], set[str], list[dict[str, Any]], str | None]:
+    node = getattr(edge, "node", None)
+    req = getattr(node, "request", None) if node else None
+    if req is None or not getattr(req, "id", None):
+        return set(), set(), set(), [], inferred_base_url
+    req_id = req.id
+
+    if not inferred_base_url:
+        host = getattr(req, "host", "")
+        is_tls = getattr(req, "is_tls", True)
+        port = getattr(req, "port", 443 if is_tls else 80)
+        if host:
+            scheme = "https" if is_tls else "http"
+            port_str = (
+                f":{port}"
+                if (is_tls and port != 443) or (not is_tls and port != 80)
+                else ""
+            )
+            inferred_base_url = f"{scheme}://{host}{port_str}"
+
+    req_data = await caido_api.get_request_with_client(caido_client, req_id, part="response")
+    if (
+        req_data is None
+        or getattr(req_data, "response", None) is None
+        or getattr(req_data.response, "raw", None) is None
+    ):
+        return set(), set(), set(), [], inferred_base_url
+
+    resp_parsed = caido_api.parse_raw_response(req_data.response.raw)
+    content = resp_parsed.get("body") if resp_parsed else None
+    if not content:
+        content = req_data.response.raw.decode("utf-8", errors="replace")
+
+    if not content or len(content.strip()) < 20:
+        return set(), set(), set(), [], inferred_base_url
+
+    eps = set(_scan_js_endpoints(content, inferred_base_url))
+    params = set(_scan_js_params(content))
+    ops = set(_scan_js_graphql_ops(content))
+    secrets = _scan_js_secrets(content)
+    return eps, params, ops, secrets, inferred_base_url
+
+
+@function_tool(timeout=120)
+async def discover_api_surface(
+    ctx: RunContextWrapper,
+    base_url: str | None = None,
+    max_js_files: int = 30,
+) -> str:
+    """Discover hidden API surface, GraphQL operations, and sensitive parameters across JS bundles.
+
+    Automatically scans captured JavaScript responses in Caido proxy history in a single turn.
+    Extracts REST endpoints, GraphQL queries and mutations, query/body parameters, and API secrets,
+    categorizing them into high-priority attack targets for authorization (BOLA/IDOR),
+    fuzzing, and SSRF auditing.
+
+    Args:
+        base_url: Optional base URL (e.g. "https://app.target.com") used to resolve
+            relative paths to full URLs.
+        max_js_files: Maximum number of JavaScript responses to fetch and analyze (default 30).
+    """
+    client = await _ctx_client(ctx)
+    if client is None:
+        return _no_client()
+
+    max_files = max(1, min(100, int(max_js_files)))
+
+    async def _do_discover(caido_client: Client) -> dict[str, Any]:
+        edges = await _fetch_js_edges(caido_client, max_files)
+        if not edges:
+            return {
+                "success": True,
+                "message": (
+                    "No JavaScript files found in proxy history yet. Navigate the target "
+                    "in agent_browser or crawl pages to capture JS assets."
+                ),
+                "total_js_files_scanned": 0,
+                "total_endpoints_discovered": 0,
+                "high_impact_endpoints": [],
+                "data_mutation_candidates": [],
+                "graphql_operations": [],
+                "sensitive_parameters": [],
+                "potential_secrets": [],
+            }
+
+        all_endpoints: set[str] = set()
+        all_params: set[str] = set()
+        all_graphql_ops: set[str] = set()
+        all_secrets: list[dict[str, Any]] = []
+        scanned_count = 0
+        inferred_base = base_url
+
+        for edge in edges[:max_files]:
+            eps, params, ops, secrets, inferred_base = await _process_js_edge(
+                caido_client, edge, inferred_base
+            )
+            if eps or params or ops or secrets:
+                scanned_count += 1
+                all_endpoints.update(eps)
+                all_params.update(params)
+                all_graphql_ops.update(ops)
+                for s in secrets:
+                    if len(all_secrets) < 20 and not any(
+                        x.get("masked_preview") == s.get("masked_preview") for x in all_secrets
+                    ):
+                        all_secrets.append(s)
+
+        sorted_endpoints = sorted(all_endpoints)
+        categorized_endpoints = _categorize_endpoints(sorted_endpoints)
+        categorized_params = _categorize_params(sorted(all_params))
+
+        return {
+            "success": True,
+            "total_js_files_scanned": scanned_count,
+            "total_endpoints_discovered": len(sorted_endpoints),
+            "high_impact_endpoints": categorized_endpoints["high_impact_candidates"][:50],
+            "data_mutation_candidates": categorized_endpoints["data_mutation_candidates"][:50],
+            "export_and_file_candidates": (
+                categorized_endpoints["export_and_file_candidates"][:25]
+            ),
+            "graphql_operations": sorted(all_graphql_ops)[:50],
+            "sensitive_parameters": categorized_params["sensitive_parameters"][:50],
+            "potential_secrets": all_secrets,
+            "next_steps": (
+                "Pass high_impact_endpoints and data_mutation_candidates to 'audit_access_matrix' "
+                "for BOLA/IDOR auditing across user roles. If graphql_operations are present, "
+                "run 'audit_graphql_surface' against the target GraphQL endpoint."
+            ),
+        }
+
+    try:
+        res = await _call(client, _do_discover)
+    except Exception as exc:  # noqa: BLE001
+        return _err("discover_api_surface", exc)
+
+    return json.dumps(res, ensure_ascii=False, default=str)
+
+
+def _evaluate_graphql_findings(
+    unbound: list[dict[str, Any]],
+    alias_mux: bool,
+    array_batch: bool,
+    intro: bool,
+    type_count: int,
+) -> list[dict[str, Any]]:
+    findings: list[dict[str, Any]] = []
+    if unbound:
+        findings.append(
+            {
+                "severity": "high",
+                "title": "GraphQL Unbound Root Field Authorization Bypass",
+                "description": (
+                    f"Unbound root queries ({[r['field'] for r in unbound]}) "
+                    "returned data directly without enforcing tenant or site boundaries."
+                ),
+            }
+        )
+    if alias_mux:
+        findings.append(
+            {
+                "severity": "medium",
+                "title": "GraphQL Alias Multiplexing / Batching Query Amplification",
+                "description": (
+                    "The GraphQL gateway accepts unbounded alias multiplexing, allowing "
+                    "attackers to batch brute-force or authorization probes in single requests."
+                ),
+            }
+        )
+    if array_batch:
+        findings.append(
+            {
+                "severity": "medium",
+                "title": "GraphQL JSON Array Batching Enabled",
+                "description": (
+                    "Multiple distinct GraphQL operations can be submitted as an array, "
+                    "bypassing rate limiters and WAF per-request rules."
+                ),
+            }
+        )
+    if intro:
+        findings.append(
+            {
+                "severity": "low",
+                "title": "GraphQL Schema Introspection Enabled in Production",
+                "description": (
+                    f"Schema introspection is enabled, exposing {type_count} types."
+                ),
+            }
+        )
+    return findings
+
+
+async def _send_graphql_query(
+    caido_client: Client,
+    endpoint_url: str,
+    headers: dict[str, str],
+    payload: dict[str, Any] | list[Any],
+) -> tuple[int, str, Any, dict[str, str]]:
+    body_str = json.dumps(payload)
+    conn, raw_bytes = caido_api.build_raw_request(
+        method="POST",
+        url=endpoint_url,
+        headers=headers,
+        body=body_str,
+    )
+    replay_res = await caido_api.replay_send_raw(caido_client, raw=raw_bytes, connection=conn)
+    parsed = caido_api.parse_raw_response(replay_res.get("response_raw")) or {}
+    st = int(parsed.get("status_code") or 0)
+    b = str(parsed.get("body") or "")
+    rh = {str(k).lower(): str(v) for k, v in (parsed.get("headers") or {}).items()}
+    pj: Any = None
+    try:
+        pj = json.loads(b)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        pj = None
+    return st, b, pj, rh
+
+
+async def _probe_unbound_roots(
+    caido_client: Client,
+    endpoint_url: str,
+    headers: dict[str, str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    accessible: list[dict[str, Any]] = []
+    gated: list[dict[str, Any]] = []
+    for field_name, q_str in _STANDARD_ROOT_PROBES:
+        st, _, pj, _ = await _send_graphql_query(
+            caido_client, endpoint_url, headers, {"query": q_str}
+        )
+        if st == 200 and isinstance(pj, dict):
+            data_dict = pj.get("data")
+            errors = pj.get("errors")
+            if isinstance(data_dict, dict) and data_dict.get(field_name) is not None:
+                accessible.append(
+                    {
+                        "field": field_name,
+                        "status": "data_returned",
+                        "sample": str(data_dict.get(field_name))[:120],
+                    }
+                )
+            elif errors and isinstance(errors, list):
+                err_text = json.dumps(errors).lower()
+                if not any(
+                    sub in err_text
+                    for sub in ("cannot query field", "does not exist", "unknown field")
+                ):
+                    msg = (
+                        errors[0].get("message")
+                        if isinstance(errors[0], dict)
+                        else str(errors[0])
+                    )
+                    gated.append(
+                        {
+                            "field": field_name,
+                            "status": "schema_field_gated",
+                            "message": str(msg)[:100],
+                        }
+                    )
+    return accessible, gated
+
+
+@function_tool(timeout=120)
+async def audit_graphql_surface(
+    ctx: RunContextWrapper,
+    endpoint_url: str,
+    request_id: str | None = None,
+    test_alias_multiplexing: bool = True,
+    test_batching: bool = True,
+) -> str:
+    """Audit a GraphQL endpoint for introspection, unbound roots, alias multiplexing, and batching.
+
+    Tests GraphQL security posture and identifies tenancy/authorization bypass vectors:
+    1. Schema Introspection & Field Suggestions: Tests if __schema or suggestions leak schema.
+    2. Unbound Root Discovery: Probes root fields outside tenant chokepoints (e.g. 'me', 'viewer',
+       'users', 'invitations', 'organizations', 'account', 'systemStatus').
+    3. Alias Multiplexing: Tests if multiple aliased operations in one document are permitted
+       (bypassing query limits or enabling batch brute-force/BOLA).
+    4. JSON Array Batching: Tests if '[{query: ...}, {query: ...}]' array batching is enabled.
+
+    Args:
+        endpoint_url: Full URL of the GraphQL endpoint (e.g. "https://target.com/graphql").
+        request_id: Optional ID of a captured Caido request to inherit headers/cookies.
+        test_alias_multiplexing: Whether to test alias multiplexing query limits (default True).
+        test_batching: Whether to test JSON array query batching (default True).
+    """
+    client = await _ctx_client(ctx)
+    if client is None:
+        return _no_client()
+
+    async def _do_audit(caido_client: Client) -> dict[str, Any]:
+        base_headers: dict[str, str] = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/plain, */*",
+        }
+
+        if request_id:
+            orig = await caido_api.get_request_with_client(
+                caido_client, request_id, part="request"
+            )
+            if orig is not None and getattr(orig.request, "raw", None) is not None:
+                parsed_req = caido_api.parse_raw_request(
+                    orig.request.raw.decode("utf-8", errors="replace")
+                )
+                base_headers.update(
+                    {
+                        hk: hv
+                        for hk, hv in (parsed_req.get("headers") or {}).items()
+                        if hk.lower() not in ("content-length", "host")
+                    }
+                )
+
+        # 1. Introspection test
+        intro_query = {
+            "query": (
+                "query IntrospectSchema { __schema { queryType { name } mutationType { name } "
+                "types { name kind } } }"
+            )
+        }
+        st_intro, _, pj_intro, _ = await _send_graphql_query(
+            caido_client, endpoint_url, base_headers, intro_query
+        )
+        introspection_enabled = False
+        type_count = 0
+        if (
+            st_intro == 200
+            and isinstance(pj_intro, dict)
+            and "__schema" in pj_intro.get("data", {})
+        ):
+            introspection_enabled = True
+            type_count = len(pj_intro["data"]["__schema"].get("types") or [])
+
+        # 2. Field suggestions leak test
+        leak_query = {"query": "query ProbeSuggestionLeak { __schema_leak_probe_metis }"}
+        _, body_leak, _, _ = await _send_graphql_query(
+            caido_client, endpoint_url, base_headers, leak_query
+        )
+        field_suggestions_enabled = (
+            "did you mean" in body_leak.lower() or "suggestion" in body_leak.lower()
+        )
+
+        # 3. Unbound root fields test
+        unbound_roots, gated_roots = await _probe_unbound_roots(
+            caido_client, endpoint_url, base_headers
+        )
+
+        # 4. Alias Multiplexing test
+        alias_multiplexing_supported = False
+        if test_alias_multiplexing:
+            alias_query = {
+                "query": (
+                    "query TestAliasMultiplex { a1: __typename a2: __typename a3: __typename "
+                    "a4: __typename a5: __typename a6: __typename a7: __typename a8: __typename "
+                    "a9: __typename a10: __typename }"
+                )
+            }
+            st_alias, _, pj_alias, _ = await _send_graphql_query(
+                caido_client, endpoint_url, base_headers, alias_query
+            )
+            if (
+                st_alias == 200
+                and isinstance(pj_alias, dict)
+                and isinstance(pj_alias.get("data"), dict)
+            ):
+                d = pj_alias["data"]
+                if all(f"a{i}" in d for i in range(1, 11)):
+                    alias_multiplexing_supported = True
+
+        # 5. JSON Array Batching test
+        array_batching_supported = False
+        if test_batching:
+            batch_payload = [
+                {"query": "query Batch1 { __typename }"},
+                {"query": "query Batch2 { __typename }"},
+            ]
+            st_batch, _, pj_batch, _ = await _send_graphql_query(
+                caido_client, endpoint_url, base_headers, batch_payload
+            )
+            if st_batch == 200 and isinstance(pj_batch, list) and len(pj_batch) == 2:
+                array_batching_supported = True
+
+        findings = _evaluate_graphql_findings(
+            unbound_roots,
+            alias_multiplexing_supported,
+            array_batching_supported,
+            introspection_enabled,
+            type_count,
+        )
+
+        return {
+            "success": True,
+            "endpoint_url": endpoint_url,
+            "introspection_enabled": introspection_enabled,
+            "total_schema_types": type_count if introspection_enabled else None,
+            "field_suggestions_enabled": field_suggestions_enabled,
+            "alias_multiplexing_supported": alias_multiplexing_supported,
+            "array_batching_supported": array_batching_supported,
+            "accessible_unbound_roots": unbound_roots,
+            "gated_root_fields_detected": gated_roots,
+            "findings_indicators": findings,
+            "summary": (
+                f"GraphQL audit completed for {endpoint_url}: "
+                f"Introspection={introspection_enabled}, "
+                f"AliasMultiplexing={alias_multiplexing_supported}, "
+                f"ArrayBatching={array_batching_supported}, "
+                f"UnboundRootsFound={len(unbound_roots)}."
+            ),
+        }
+
+    try:
+        res = await _call(client, _do_audit)
+    except Exception as exc:  # noqa: BLE001
+        return _err("audit_graphql_surface", exc)
+
+    return json.dumps(res, ensure_ascii=False, default=str)
+
+
+def _evaluate_ssrf_findings(
+    param_name: str,
+    direct_cb: bool,
+    redir_followed: bool,
+    filter_bypass: bool,
+    client_fp: str | None,
+) -> list[dict[str, Any]]:
+    findings: list[dict[str, Any]] = []
+    if direct_cb and redir_followed:
+        findings.append(
+            {
+                "severity": "critical",
+                "title": (
+                    "SSRF via HTTP 302 Redirect Following to Cloud Metadata / Internal Hosts"
+                ),
+                "description": (
+                    f"Parameter '{param_name}' fetches external URLs and follows "
+                    "HTTP 302 redirects into internal destinations (http://169.254.169.254/). "
+                    "In cloud environments, this allows IAM credential theft."
+                ),
+                "client_library": client_fp,
+            }
+        )
+    elif direct_cb:
+        findings.append(
+            {
+                "severity": "high" if filter_bypass else "medium",
+                "title": "Out-of-Band SSRF / Webhook Callback Dereferencing",
+                "description": (
+                    f"Parameter '{param_name}' reliably triggers outbound HTTP requests "
+                    f"to external servers. Client library: {client_fp or 'unknown'}."
+                ),
+                "filter_bypass_detected": filter_bypass,
+            }
+        )
+    elif filter_bypass:
+        findings.append(
+            {
+                "severity": "medium",
+                "title": "SSRF Input Validation Filter Bypass",
+                "description": (
+                    f"Parameter '{param_name}' blocks standard 127.0.0.1 but accepts "
+                    "alternate IP notations (decimal/hex/nip.io wildcard)."
+                ),
+            }
+        )
+    return findings
+
+
+async def _execute_ip_bypass_probes(
+    replay_fn: Any,
+) -> tuple[list[dict[str, Any]], bool]:
+    bypass_probes = (
+        ("ip_standard_localhost", "http://127.0.0.1/"),
+        ("ip_decimal_notation", "http://2130706433/"),
+        ("ip_hex_notation", "http://0x7f000001/"),
+        ("dns_wildcard_nip", "http://127.0.0.1.nip.io/"),
+        ("ipv6_mapped_ipv4", "http://[::ffff:127.0.0.1]/"),
+    )
+    bypass_results: list[dict[str, Any]] = []
+    filter_bypass_detected = False
+    base_error_status = 0
+
+    for probe_label, probe_url in bypass_probes:
+        res_probe = await replay_fn(probe_url)
+        st = res_probe["status_code"]
+        b_sample = res_probe["body"][:120]
+        if probe_label == "ip_standard_localhost":
+            base_error_status = st
+        elif base_error_status in (400, 403, 422) and st in (200, 201, 202, 502, 504):
+            filter_bypass_detected = True
+
+        bypass_results.append(
+            {
+                "probe": probe_label,
+                "target_url": probe_url,
+                "status_code": st,
+                "response_preview": b_sample,
+            }
+        )
+    return bypass_results, filter_bypass_detected
+
+
+async def _probe_oob_callbacks(
+    direct_route: dict[str, Any],
+    redir_route: dict[str, Any],
+    replay_fn: Any,
+) -> tuple[bool, bool, str | None]:
+    direct_callback_received = False
+    client_fingerprint: str | None = None
+    direct_tok = direct_route["correlation_token"]
+    redir_tok = redir_route["correlation_token"]
+
+    await replay_fn(direct_route["tokenized_docker_gateway_url"])
+    await asyncio.sleep(0.5)
+    hits_direct = get_recorded_hits(token_filter=direct_tok)
+    if not hits_direct:
+        await replay_fn(direct_route["tokenized_callback_url"])
+        await asyncio.sleep(0.5)
+        hits_direct = get_recorded_hits(token_filter=direct_tok)
+
+    if hits_direct:
+        direct_callback_received = True
+        hdrs = hits_direct[0].get("headers") or {}
+        for hk, hv in hdrs.items():
+            if hk.lower() == "user-agent":
+                client_fingerprint = str(hv)
+                break
+
+    redirect_followed = False
+    await replay_fn(redir_route["tokenized_docker_gateway_url"])
+    await asyncio.sleep(0.5)
+    hits_redir = get_recorded_hits(token_filter=redir_tok)
+    if not hits_redir:
+        await replay_fn(redir_route["tokenized_callback_url"])
+        await asyncio.sleep(0.5)
+        hits_redir = get_recorded_hits(token_filter=redir_tok)
+
+    if hits_redir:
+        redirect_followed = True
+
+    return direct_callback_received, redirect_followed, client_fingerprint
+
+
+@function_tool(timeout=120)
+async def audit_ssrf_boundary(
+    ctx: RunContextWrapper,
+    request_id: str,
+    url_parameter_name: str,
+    parameter_location: str = "auto",
+) -> str:
+    """Audit an endpoint accepting URLs or webhooks for SSRF, redirect bypasses, and DNS rebinding.
+
+    Validates whether an input parameter accepting external URLs is vulnerable to SSRF
+    by systematically testing defense layers:
+    1. Direct OOB Callback: Probes if the backend sends HTTP requests to external URLs.
+    2. HTTP 302 Redirect Following: Probes if the backend follows redirects from an external URL
+       to private IP destinations (e.g. 169.254.169.254 or 127.0.0.1).
+    3. Alternative IP Encodings: Probes decimal (http://2130706433), hex (http://0x7f000001),
+       and DNS rebinding domains.
+    4. HTTP Client Fingerprinting: Correlates incoming OOB callback headers/User-Agent to identify
+       the underlying client library (e.g. curl, python-requests, axios, urllib).
+
+    Args:
+        request_id: ID of the baseline request in Caido that accepts a URL/webhook parameter.
+        url_parameter_name: Name of the URL or webhook parameter (e.g. 'webhook_url', 'url').
+        parameter_location: Location of the parameter: "auto", "json", "body", or "query".
+    """
+    client = await _ctx_client(ctx)
+    if client is None:
+        return _no_client()
+
+    async def _do_ssrf_audit(caido_client: Client) -> dict[str, Any] | None:
+        orig = await caido_api.get_request_with_client(caido_client, request_id, part="request")
+        if orig is None or orig.request.raw is None:
+            return None
+
+        raw_str = orig.request.raw.decode("utf-8", errors="replace")
+        components = caido_api.parse_raw_request(raw_str)
+        full_url = caido_api.full_url_from_components(orig.request, components, {})
+
+        # 1. Register Direct OOB Route and 302 Redirect Route
+        direct_tok = f"ssrf-direct-{secrets.token_hex(4)}"
+        direct_route = await register_callback_route(
+            path=f"/{direct_tok}",
+            response_body="METIS_SSRF_PROBE_OK",
+            status_code=200,
+            correlation_token=direct_tok,
+        )
+
+        redir_tok = f"ssrf-redir-{secrets.token_hex(4)}"
+        redir_route = await register_callback_route(
+            path=f"/{redir_tok}",
+            response_body="",
+            status_code=302,
+            redirect_location="http://169.254.169.254/latest/meta-data/",
+            correlation_token=redir_tok,
+        )
+
+        async def _replay_with_param(param_val: str) -> dict[str, Any]:
+            mods: dict[str, Any] = {}
+            if parameter_location == "body":
+                mods["params"] = {url_parameter_name: param_val}
+                mods["transmute_zone"] = "form"
+            elif parameter_location == "json":
+                mods["params"] = {url_parameter_name: param_val}
+                mods["transmute_zone"] = "json"
+            else:
+                mods["params"] = {url_parameter_name: param_val}
+
+            modified = caido_api.apply_modifications(components, mods, full_url)
+            conn, raw_bytes = caido_api.build_raw_request(
+                method=modified["method"],
+                url=modified["url"],
+                headers=modified["headers"],
+                body=modified["body"],
+            )
+            replay_res = await caido_api.replay_send_raw(
+                caido_client, raw=raw_bytes, connection=conn
+            )
+            parsed_resp = caido_api.parse_raw_response(replay_res.get("response_raw")) or {}
+            return {
+                "status_code": int(parsed_resp.get("status_code") or 0),
+                "body": str(parsed_resp.get("body") or ""),
+                "request_id": replay_res.get("request_id"),
+            }
+
+        # 2. Probe Direct & 302 Redirect Callbacks
+        (
+            direct_callback_received,
+            redirect_followed,
+            client_fingerprint,
+        ) = await _probe_oob_callbacks(direct_route, redir_route, _replay_with_param)
+
+        # 3. Probe IP Obfuscation / Input Validation Bypass
+        bypass_results, filter_bypass_detected = await _execute_ip_bypass_probes(
+            _replay_with_param
+        )
+
+        # 4. Risk Assessment
+        findings = _evaluate_ssrf_findings(
+            url_parameter_name,
+            direct_callback_received,
+            redirect_followed,
+            filter_bypass_detected,
+            client_fingerprint,
+        )
+
+        return {
+            "success": True,
+            "url_parameter": url_parameter_name,
+            "direct_callback_received": direct_callback_received,
+            "redirect_followed": redirect_followed,
+            "client_user_agent": client_fingerprint,
+            "filter_bypass_detected": filter_bypass_detected,
+            "ip_obfuscation_probes": bypass_results,
+            "findings_indicators": findings,
+            "summary": (
+                f"SSRF audit completed for '{url_parameter_name}': "
+                f"DirectCallback={direct_callback_received}, "
+                f"RedirectFollowed={redirect_followed}, "
+                f"FilterBypassDetected={filter_bypass_detected}, "
+                f"Client='{client_fingerprint or 'none'}'."
+            ),
+        }
+
+    try:
+        res = await _call(client, _do_ssrf_audit)
+    except Exception as exc:  # noqa: BLE001
+        return _err("audit_ssrf_boundary", exc)
+
+    if res is None:
+        return json.dumps(
+            {"success": False, "error": f"Request {request_id} not found"},
+            ensure_ascii=False,
+            default=str,
+        )
+    return json.dumps(res, ensure_ascii=False, default=str)
 
 
 @function_tool(strict_mode=False)

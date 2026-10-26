@@ -19,7 +19,12 @@ from metis.tools.proxy.caido_api import (
     compute_response_diff,
     detect_runtime_anomalies,
 )
-from metis.tools.proxy.tools import fuzz_parameter
+from metis.tools.proxy.tools import (
+    audit_graphql_surface,
+    audit_ssrf_boundary,
+    discover_api_surface,
+    fuzz_parameter,
+)
 from metis.tools.validators.tools import (
     verify_boolean_differential,
     verify_canary_or_math,
@@ -409,3 +414,274 @@ async def test_verify_canary_or_math_with_request_ids(
     assert res["success"] is True
     assert res["is_verified"] is True
     assert res["verdict"] == "verified_math_evaluation"
+
+
+# ---------------------------------------------------------------------------
+# 5. Advanced Attack Surface Discovery & Auditing Tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_discover_api_surface_extracts_and_categorizes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = MagicMock()
+
+    @dataclass
+    class _MockNodeReq:
+        id: str
+        host: str
+        port: int
+        path: str
+        is_tls: bool
+        method: str = "GET"
+
+    @dataclass
+    class _MockNode:
+        request: _MockNodeReq
+
+    @dataclass
+    class _MockEdge:
+        node: _MockNode
+
+    @dataclass
+    class _MockConn:
+        edges: list[_MockEdge]
+
+    edge1 = _MockEdge(
+        node=_MockNode(
+            request=_MockNodeReq(
+                id="req_js_1",
+                host="app.example.com",
+                port=443,
+                path="/static/js/main.chunk.js",
+                is_tls=True,
+            )
+        )
+    )
+    edge2 = _MockEdge(
+        node=_MockNode(
+            request=_MockNodeReq(
+                id="req_js_2",
+                host="app.example.com",
+                port=443,
+                path="/static/js/admin.chunk.js",
+                is_tls=True,
+            )
+        )
+    )
+
+    async def _mock_list_requests(*_args: Any, **_kwargs: Any) -> Any:
+        return _MockConn(edges=[edge1, edge2])
+
+    async def _mock_get_request(_c: Any, rid: str, part: str = "response") -> Any:
+        _ = part
+        if rid == "req_js_1":
+            body = (
+                b"HTTP/1.1 200 OK\r\n\r\n"
+                b"function fetchUsers() { return fetch('/api/v1/users'); }\n"
+                b"function deleteUser(id) { return fetch('/api/v1/users/' + id + '/delete'); }\n"
+                b"const query = `query GetUsersList { users { id email } }`;\n"
+                b"const secret = \"api_key = 'abcdef1234567890abcdef1234567890'\";\n"
+                b"const id = new URLSearchParams(window.location.search).get('user_id');"
+            )
+        else:
+            body = (
+                b"HTTP/1.1 200 OK\r\n\r\n"
+                b"function exportTenant() { return fetch('/api/v1/tenant/export'); }\n"
+                b"const mutation = `mutation UpdateUserRole($id: ID!) { updateRole { ok } }`;"
+            )
+        return _MockHistoryItem(request=_MockReq(raw=b""), response=_MockResp(raw=body))
+
+    monkeypatch.setattr(
+        "metis.tools.proxy.caido_api.list_requests_with_client", _mock_list_requests
+    )
+    monkeypatch.setattr(
+        "metis.tools.proxy.caido_api.get_request_with_client", _mock_get_request
+    )
+
+    ctx = MagicMock()
+    ctx.context = {"caido_client": client}
+
+    res_json = await discover_api_surface.on_invoke_tool(ctx, json.dumps({}))
+    res = json.loads(res_json)
+
+    assert res["success"] is True
+    assert res["total_js_files_scanned"] == 2
+    assert res["total_endpoints_discovered"] >= 2
+    assert any("users" in ep.lower() for ep in res["high_impact_endpoints"])
+    assert any("export" in ep.lower() for ep in res["export_and_file_candidates"])
+    assert "GetUsersList" in res["graphql_operations"]
+    assert "UpdateUserRole" in res["graphql_operations"]
+    assert "user_id" in res["sensitive_parameters"]
+    assert len(res["potential_secrets"]) >= 1
+
+
+@pytest.mark.asyncio
+async def test_audit_graphql_surface_introspection_unbound_and_aliases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = MagicMock()
+
+    async def _mock_replay(_c: Any, raw: bytes, connection: Any) -> dict[str, Any]:
+        _ = connection
+        raw_str = raw.decode("utf-8", errors="replace")
+        if "__schema_leak_probe" in raw_str:
+            resp_body = json.dumps(
+                {
+                    "errors": [
+                        {
+                            "message": (
+                                'Cannot query field "__schema_leak_probe_metis" on type "Query". '
+                                'Did you mean "__schema"?'
+                            )
+                        }
+                    ]
+                }
+            )
+        elif "__schema" in raw_str:
+            resp_body = json.dumps(
+                {
+                    "data": {
+                        "__schema": {
+                            "queryType": {"name": "Query"},
+                            "mutationType": {"name": "Mutation"},
+                            "types": [
+                                {"name": "User", "kind": "OBJECT"},
+                                {"name": "Site", "kind": "OBJECT"},
+                            ],
+                        }
+                    }
+                }
+            )
+        elif "me {" in raw_str:
+            resp_body = json.dumps(
+                {
+                    "data": {
+                        "me": {
+                            "id": "usr_999",
+                            "email": "victim@example.com",
+                            "role": "admin",
+                        }
+                    }
+                }
+            )
+        elif "users {" in raw_str:
+            resp_body = json.dumps({"errors": [{"message": "SITE_FORBIDDEN"}]})
+        elif "TestAliasMultiplex" in raw_str:
+            resp_body = json.dumps(
+                {
+                    "data": {
+                        "a1": "Query",
+                        "a2": "Query",
+                        "a3": "Query",
+                        "a4": "Query",
+                        "a5": "Query",
+                        "a6": "Query",
+                        "a7": "Query",
+                        "a8": "Query",
+                        "a9": "Query",
+                        "a10": "Query",
+                    }
+                }
+            )
+        elif "Batch1" in raw_str:
+            resp_body = json.dumps(
+                [{"data": {"__typename": "Query"}}, {"data": {"__typename": "Query"}}]
+            )
+        else:
+            resp_body = json.dumps({"errors": [{"message": "unknown field"}]})
+
+        raw_resp = (
+            f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{resp_body}".encode()
+        )
+        return {"request_id": "gql_req_1", "session_id": "sess_1", "response_raw": raw_resp}
+
+    monkeypatch.setattr("metis.tools.proxy.caido_api.replay_send_raw", _mock_replay)
+
+    ctx = MagicMock()
+    ctx.context = {"caido_client": client}
+
+    res_json = await audit_graphql_surface.on_invoke_tool(
+        ctx,
+        json.dumps({"endpoint_url": "https://app.example.com/graphql"}),
+    )
+    res = json.loads(res_json)
+
+    assert res["success"] is True
+    assert res["introspection_enabled"] is True
+    assert res["total_schema_types"] == 2
+    assert res["field_suggestions_enabled"] is True
+    assert res["alias_multiplexing_supported"] is True
+    assert res["array_batching_supported"] is True
+    assert any(
+        r["field"] == "me" and r["status"] == "data_returned"
+        for r in res["accessible_unbound_roots"]
+    )
+    assert any(g["field"] == "users" for g in res["gated_root_fields_detected"])
+    assert any(f["severity"] == "high" for f in res["findings_indicators"])
+
+
+@pytest.mark.asyncio
+async def test_audit_ssrf_boundary_direct_and_redirect_following(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = MagicMock()
+
+    base_raw = (
+        b"POST /api/v1/webhooks HTTP/1.1\r\n"
+        b"Host: target.com\r\n"
+        b"Content-Type: application/json\r\n\r\n"
+        b'{"webhook_url": "https://example.com/callback"}'
+    )
+    base_resp = b"HTTP/1.1 200 OK\r\n\r\nOK"
+
+    async def _mock_get(_c: Any, _rid: str, part: str = "request") -> Any:
+        _ = part
+        return _MockHistoryItem(
+            request=_MockReq(raw=base_raw), response=_MockResp(raw=base_resp)
+        )
+
+    monkeypatch.setattr("metis.tools.proxy.caido_api.get_request_with_client", _mock_get)
+
+    async def _mock_replay(_c: Any, raw: bytes, connection: Any) -> dict[str, Any]:
+        _ = connection
+        raw_str = raw.decode("utf-8", errors="replace")
+        if "127.0.0.1/" in raw_str:
+            raw_resp = b"HTTP/1.1 400 Bad Request\r\n\r\nInvalid private IP address"
+        elif "2130706433/" in raw_str:
+            raw_resp = b"HTTP/1.1 200 OK\r\n\r\nWebhook created successfully"
+        else:
+            raw_resp = b"HTTP/1.1 200 OK\r\n\r\nOK"
+        return {"request_id": "ssrf_rep_1", "session_id": "sess_1", "response_raw": raw_resp}
+
+    monkeypatch.setattr("metis.tools.proxy.caido_api.replay_send_raw", _mock_replay)
+
+    async def _mock_probe_oob(
+        _direct: Any, _redir: Any, _replay_fn: Any
+    ) -> tuple[bool, bool, str | None]:
+        return True, True, "python-requests/2.31.0"
+
+    monkeypatch.setattr("metis.tools.proxy.tools._probe_oob_callbacks", _mock_probe_oob)
+
+    ctx = MagicMock()
+    ctx.context = {"caido_client": client}
+
+    res_json = await audit_ssrf_boundary.on_invoke_tool(
+        ctx,
+        json.dumps(
+            {
+                "request_id": "req_hook",
+                "url_parameter_name": "webhook_url",
+                "parameter_location": "json",
+            }
+        ),
+    )
+    res = json.loads(res_json)
+
+    assert res["success"] is True
+    assert res["direct_callback_received"] is True
+    assert res["redirect_followed"] is True
+    assert res["filter_bypass_detected"] is True
+    assert res["client_user_agent"] == "python-requests/2.31.0"
+    assert any(f["severity"] == "critical" for f in res["findings_indicators"])

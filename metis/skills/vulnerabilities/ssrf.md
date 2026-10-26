@@ -202,7 +202,18 @@ When asset-creation events are disabled or restricted by account tier (e.g. unli
      ```json
      wait_for_user(prompt="Webhook destination validator accepted loopback/internal IP addresses (SSRF filter bypass confirmed). However, this free-tier account cannot trigger asset scan events. Please trigger an event from a licensed tenant or supply an active webhook event.")
      ```
-3. **Calibrated Reporting**:
+3. **Automated SSRF Boundary Auditing (`audit_ssrf_boundary`)**:
+   For any request parameter that accepts URLs or webhooks (e.g. `webhook_url`, `url`, `target`), call:
+   ```python
+   await audit_ssrf_boundary(
+       request_id="<caido_req_id>",
+       url_parameter_name="webhook_url",
+       parameter_location="auto",
+   )
+   ```
+   This automatically configures local OOB listeners, tests direct callback reachability, tests HTTP 302 redirect following to `http://169.254.169.254/latest/meta-data/`, and evaluates alternative IP notations (`2130706433`, `0x7f000001`, `127.0.0.1.nip.io`).
+
+4. **Calibrated Reporting**:
    If event delivery remains blocked by licensing or environment restrictions:
    - Report the finding as **Medium** severity: `Server-Side Request Forgery Filter Bypass in Webhook Destination Validation` (`CWE-918` / `CWE-20`).
    - Document the exact payload accepted, the lack of DNS resolution, and the persistence in the webhook store.

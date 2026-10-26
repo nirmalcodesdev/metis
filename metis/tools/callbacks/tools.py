@@ -222,6 +222,75 @@ async def ensure_callback_server(port: int = 0) -> int:
         return actual_port
 
 
+async def register_callback_route(
+    path: str = "/oob",
+    response_body: str = "OK",
+    status_code: int = 200,
+    content_type: str = "text/plain",
+    redirect_location: str | None = None,
+    correlation_token: str | None = None,
+) -> dict[str, Any]:
+    """Register an HTTP route on the local callback server and return its endpoint info."""
+    norm_path = "/" + (path or "oob").strip().lstrip("/")
+    corr_token = correlation_token or f"oob-{secrets.token_hex(6)}"
+    actual_port = await ensure_callback_server(0)
+
+    status = int(status_code)
+    if redirect_location and status == 200:
+        status = 302
+
+    route_cfg: dict[str, Any] = {
+        "path": norm_path,
+        "response_body": response_body or "",
+        "status_code": status,
+        "content_type": content_type or "text/plain",
+        "redirect_location": (redirect_location or "").strip() or None,
+        "correlation_token": corr_token,
+    }
+    with _callbacks_lock:
+        _routes[norm_path] = route_cfg
+        _persist_locked()
+
+    base_url = f"http://127.0.0.1:{actual_port}{norm_path}"
+    docker_gateway_url = f"http://host.docker.internal:{actual_port}{norm_path}"
+    tokenized_url = f"{base_url}?token={corr_token}"
+    tokenized_docker_url = f"{docker_gateway_url}?token={corr_token}"
+
+    return {
+        "success": True,
+        "port": actual_port,
+        "endpoint_url": base_url,
+        "docker_gateway_url": docker_gateway_url,
+        "tokenized_callback_url": tokenized_url,
+        "tokenized_docker_gateway_url": tokenized_docker_url,
+        "correlation_token": corr_token,
+        "route": route_cfg,
+    }
+
+
+def get_recorded_hits(
+    path_filter: str | None = None,
+    token_filter: str | None = None,
+) -> list[dict[str, Any]]:
+    """Retrieve captured callback hits optionally filtered by path or token substring."""
+    with _callbacks_lock:
+        items = [dict(h) for h in _hits]
+    if path_filter and path_filter.strip():
+        sub = path_filter.strip().lower()
+        items = [h for h in items if sub in str(h.get("path") or "").lower()]
+    if token_filter and token_filter.strip():
+        tok = token_filter.strip().lower()
+        items = [
+            h
+            for h in items
+            if tok in str(h.get("query") or "").lower()
+            or tok in str(h.get("body") or "").lower()
+            or tok in str(h.get("path") or "").lower()
+            or tok in json.dumps(h.get("headers") or {}).lower()
+        ]
+    return items
+
+
 @function_tool(strict_mode=False)
 async def configure_callback_endpoint(
     path: str = "/oob",
@@ -246,43 +315,14 @@ async def configure_callback_endpoint(
         content_type: MIME ``Content-Type`` header (e.g. ``application/xml-dtd``).
         redirect_location: Optional target ``Location`` URL when serving a ``301/302/307`` redirect.
     """
-    norm_path = "/" + (path or "oob").strip().lstrip("/")
-    corr_token = f"oob-{secrets.token_hex(6)}"
-    actual_port = await ensure_callback_server(0)
-
-    status = int(status_code)
-    if redirect_location and status == 200:
-        status = 302
-
-    route_cfg: dict[str, Any] = {
-        "path": norm_path,
-        "response_body": response_body or "",
-        "status_code": status,
-        "content_type": content_type or "text/plain",
-        "redirect_location": (redirect_location or "").strip() or None,
-        "correlation_token": corr_token,
-    }
-    with _callbacks_lock:
-        _routes[norm_path] = route_cfg
-        _persist_locked()
-
-    base_url = f"http://127.0.0.1:{actual_port}{norm_path}"
-    docker_gateway_url = f"http://host.docker.internal:{actual_port}{norm_path}"
-    tokenized_url = f"{base_url}?token={corr_token}"
-    tokenized_docker_url = f"{docker_gateway_url}?token={corr_token}"
-
-    return json.dumps(
-        {
-            "success": True,
-            "port": actual_port,
-            "endpoint_url": base_url,
-            "docker_gateway_url": docker_gateway_url,
-            "tokenized_callback_url": tokenized_url,
-            "tokenized_docker_gateway_url": tokenized_docker_url,
-            "correlation_token": corr_token,
-            "route": route_cfg,
-        }
+    res = await register_callback_route(
+        path=path,
+        response_body=response_body,
+        status_code=status_code,
+        content_type=content_type,
+        redirect_location=redirect_location,
     )
+    return json.dumps(res)
 
 
 @function_tool(strict_mode=False)
@@ -296,21 +336,7 @@ def check_callback_hits(
         path_filter: Optional substring filter on the request path (e.g. ``/evil.dtd`` or ``/oob``).
         token_filter: Optional correlation token or substring to search across query/body/headers.
     """
-    with _callbacks_lock:
-        items = [dict(h) for h in _hits]
-    if path_filter and path_filter.strip():
-        sub = path_filter.strip().lower()
-        items = [h for h in items if sub in str(h.get("path") or "").lower()]
-    if token_filter and token_filter.strip():
-        tok = token_filter.strip().lower()
-        items = [
-            h
-            for h in items
-            if tok in str(h.get("query") or "").lower()
-            or tok in str(h.get("body") or "").lower()
-            or tok in str(h.get("path") or "").lower()
-            or tok in json.dumps(h.get("headers") or {}).lower()
-        ]
+    items = get_recorded_hits(path_filter=path_filter, token_filter=token_filter)
     return json.dumps(
         {
             "success": True,

@@ -74,6 +74,9 @@ from metis.tools.proxy.origin_discovery import (
     harvest_browser_telemetry_cookies,
 )
 from metis.tools.proxy.tools import (
+    audit_graphql_surface,
+    audit_ssrf_boundary,
+    discover_api_surface,
     extract_endpoints_from_js,
     fuzz_parameter,
     generate_waf_evasion_variants,
@@ -710,6 +713,9 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     view_request,
     repeat_request,
     fuzz_parameter,
+    discover_api_surface,
+    audit_graphql_surface,
+    audit_ssrf_boundary,
     extract_endpoints_from_js,
     generate_waf_evasion_variants,
     discover_origin_ip,
