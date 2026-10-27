@@ -181,6 +181,9 @@ func (m *Model) refreshViewport() {
 	if !m.snapshot.SetupMode {
 		content = m.chatContent()
 	}
+	if content == m.viewportContent {
+		return
+	}
 	m.viewportContent = content
 	m.viewport.SetContent(content)
 	if m.followOutput && wasBottom {

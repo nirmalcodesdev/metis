@@ -78,3 +78,49 @@ func TestFirstKeyNeverCountsAsPaste(t *testing.T) {
 		t.Fatalf("first-key enter left %q in the composer, want a submit", got)
 	}
 }
+
+func TestLargeTextPasteInSetupModeKeepsEverythingInComposer(t *testing.T) {
+	model := inputModel(t)
+	model.focus = focusInput
+	model.snapshot.SetupMode = true
+
+	largeText := "Scan target https://app.example.com/api\nPerform full deep penetration test covering OWASP Top 10\nInclude CORS, IDOR, SSRF, and RCE testing.\n"
+
+	m := tea.Model(model)
+	for _, ch := range largeText {
+		if ch == '\n' {
+			m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		} else {
+			m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{ch}})
+		}
+	}
+
+	res := m.(Model)
+	if !res.snapshot.SetupMode {
+		t.Fatalf("large text paste triggered submit and exited SetupMode")
+	}
+	got := res.input.Value()
+	if got != largeText {
+		t.Fatalf("large paste produced %q, want %q with all lines preserved and no submit", got, largeText)
+	}
+}
+
+func TestCtrlVPasteInsertsClipboardContent(t *testing.T) {
+	model := inputModel(t)
+	model.focus = focusInput
+
+	origReadClipboard := readClipboard
+	t.Cleanup(func() { readClipboard = origReadClipboard })
+	readClipboard = func() (string, error) {
+		return "https://target.test/api\r\ninstructions here", nil
+	}
+
+	// Press Ctrl+V
+	m2, _ := model.Update(tea.KeyMsg{Type: tea.KeyCtrlV})
+
+	got := m2.(Model).input.Value()
+	want := "https://target.test/api\ninstructions here"
+	if got != want {
+		t.Fatalf("ctrl+v produced %q, want %q", got, want)
+	}
+}

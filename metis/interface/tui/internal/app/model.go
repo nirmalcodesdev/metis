@@ -27,7 +27,10 @@ type splashTickMsg time.Time
 type sweepTickMsg time.Time
 type vulnerabilityCopiedMsg struct{ err error }
 
-var writeClipboard = clipboard.WriteAll
+var (
+	writeClipboard = clipboard.WriteAll
+	readClipboard  = clipboard.ReadAll
+)
 
 type collectionAssembly struct {
 	kind         string
@@ -91,6 +94,7 @@ type Model struct {
 	width, height          int
 	lastKeyAt              time.Time
 	enterIsPaste           bool
+	pasteBurstCount        int
 	snapshot               protocol.Snapshot
 	windowTitle            string
 	input                  textarea.Model
@@ -199,9 +203,15 @@ const (
 // insert a newline.
 // pasteEnterGap is the maximum gap between two key records that is still
 // treated as one paste burst. Windows console input delivers a paste as
-// individual key records within a few milliseconds of each other, while no
-// human types two keys that close together.
-const pasteEnterGap = 20 * time.Millisecond
+// individual key records within a few milliseconds of each other. Under load
+// or with large pastes, processing latency and Windows 15.6ms timer tick
+// resolution can space keys up to ~100-200ms apart.
+// pasteBurstEnterGap provides an extended threshold once a burst is active
+// (pasteBurstCount >= 2) so that large multi-line pastes never falsely submit.
+const (
+	pasteEnterGap      = 100 * time.Millisecond
+	pasteBurstEnterGap = 350 * time.Millisecond
+)
 
 func newChatInput() textarea.Model {
 	input := textarea.New()
@@ -263,19 +273,16 @@ func (m *Model) syncInputHeight() {
 
 // composerHeight is how many rows the composer needs to show all of its
 // content, capped at maxInputLines. Soft-wrapped rows count: a single long
-// line still grows the box. LineCount only counts hard newlines, and the
-// wrapped height the textarea does report covers just the line the cursor is
-// on, so a scratch copy measures each line with the composer's own wrapping.
+// line still grows the box.
 func composerHeight(input textarea.Model) int {
-	probe, rows := input, 0
+	rows := 0
+	width := input.Width()
 	for _, line := range strings.Split(input.Value(), "\n") {
-		// A line narrower than the text column cannot wrap, which is the case
-		// for nearly every keystroke; only measure the ones that might.
-		if ansi.StringWidth(line) < input.Width() {
+		w := ansi.StringWidth(line)
+		if width <= 0 || w < width {
 			rows++
 		} else {
-			probe.SetValue(line)
-			rows += probe.LineInfo().Height
+			rows += (w + width - 1) / width
 		}
 		if rows >= maxInputLines {
 			return maxInputLines
@@ -420,7 +427,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// after the previous key. Measure the gap before dispatching so the
 		// composer can insert instead of submit.
 		now := time.Now()
-		m.enterIsPaste = !m.lastKeyAt.IsZero() && now.Sub(m.lastKeyAt) < pasteEnterGap
+		elapsed := time.Duration(0)
+		if !m.lastKeyAt.IsZero() {
+			elapsed = now.Sub(m.lastKeyAt)
+		}
+		gapThreshold := pasteEnterGap
+		if m.pasteBurstCount >= 2 {
+			gapThreshold = pasteBurstEnterGap
+		}
+		isRapid := !m.lastKeyAt.IsZero() && elapsed < gapThreshold
+		if isRapid {
+			m.pasteBurstCount++
+		} else {
+			m.pasteBurstCount = 0
+		}
+		m.enterIsPaste = isRapid
 		m.lastKeyAt = now
 		if m.modal != modalNone {
 			return m.updateModal(msg)

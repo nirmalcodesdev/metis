@@ -24,6 +24,16 @@ func (m Model) updateMain(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "ctrl+o":
 		return m, send(m.client, "viewer.open", map[string]any{})
+	case "ctrl+v":
+		if m.focus == focusInput {
+			if text, err := readClipboard(); err == nil && text != "" {
+				text = strings.ReplaceAll(text, "\r\n", "\n")
+				text = strings.ReplaceAll(text, "\r", "\n")
+				m.input.InsertString(text)
+				m.resizeViewport()
+				return m, nil
+			}
+		}
 	case "tab":
 		m.cycleFocus(1)
 		return m, nil
