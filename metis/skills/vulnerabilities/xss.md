@@ -158,6 +158,27 @@ When `repeat_request` returns `blocked_by_waf: true` or a `403 Forbidden` respon
 
 ## 4. Defense Evasion & Modern Framework Nuances
 
+### Out-of-the-Box Thinking (XBOW Methodology)
+Autonomous agents that discover high-impact XSS bugs look beyond direct `<script>` tag reflections. High-value targets require probing for DOM flows, client prototype pollution, and messaging vulnerabilities:
+
+1. **Client-Side Prototype Pollution (CSPP) to DOM XSS**:
+   - Query parameters or JSON request bodies that populate frontend state can pollute `Object.prototype`.
+   - Probes: `?__proto__[src]=data:...`, `?__proto__[url]=javascript:...`, `?constructor[prototype][src]=...`.
+   - Look for gadget chains in libraries like jQuery (`$.getScript`), Lodash (`template`), or DataTables. If `__proto__` is reflected into global object properties, test for DOM XSS escalation.
+
+2. **`postMessage` Handler Auditing & Relay Exploitation**:
+   - Inspect captured JS bundles or source maps using `extract_endpoints_from_js` and `harvest_source_maps` for `dom_xss_sinks` and `postmessage_handlers`.
+   - **Missing Origin Check**: If `addEventListener("message", ...)` processes `event.data` without checking `event.origin`, embed an `iframe` with `postMessage()` to pass crafted malicious payloads into client sinks (`eval`, `innerHTML`, `location.href`).
+   - **Loose Regex Check**: Checks like `event.origin.indexOf("example.com") !== -1` or `.endsWith("example.com")` can be bypassed via `https://attacker-example.com` or `https://example.com.attacker.com`.
+
+3. **DOM XSS Sink & Source Tracing**:
+   - Correlate tainted sources (`location.search`, `location.hash`, `document.referrer`, `window.name`, `event.data`) with execution sinks (`innerHTML`, `outerHTML`, `eval()`, `document.write()`, `location.href`).
+   - Use `agent-browser` to navigate with hash-based or query-based payloads and inspect the DOM or console events.
+
+4. **Mutation XSS (mXSS) via Namespace Switching**:
+   - Modern sanitizers (DOMPurify, framework HTML filters) parse markup in the HTML namespace.
+   - Injecting SVG or MathML elements (`<math><mtext><table><mglyph><style><img src=x onerror=...>`, `<svg><script>...`) forces the browser parser to toggle namespaces, triggering mXSS where the sanitized output re-mutates into executable scripts upon DOM insertion.
+
 ### Modern Single-Page Applications (React, Vue, Angular)
 - **React**: React automatically escapes strings rendered in JSX (`<div>{name}</div>`).
   Look specifically for `dangerouslySetInnerHTML={{ __html: user_input }}` or `href` attributes

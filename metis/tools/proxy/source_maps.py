@@ -18,8 +18,14 @@ from agents import RunContextWrapper, function_tool
 
 from metis.tools.primitives.tools import add_primitive
 from metis.tools.proxy import caido_api
-from metis.tools.proxy.tools import _call as _caido_call
-from metis.tools.proxy.tools import _ctx_client
+from metis.tools.proxy.tools import (
+    _call as _caido_call,
+)
+from metis.tools.proxy.tools import (
+    _ctx_client,
+    _scan_dom_xss_sinks,
+    _scan_postmessage_handlers,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -99,6 +105,39 @@ def _scan_routes_and_secrets(
                 secrets.append({"type": sec_name, "file": src_path, "match": snippet})
 
     return sorted(routes), sorted(admin_routes), secrets[:25]
+
+
+def _scan_source_client_vulnerabilities(
+    sources: list[str],
+    sources_content: list[str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Scan recovered source files for client DOM XSS sinks and insecure postMessage handlers."""
+    dom_sinks: list[dict[str, Any]] = []
+    postmessage_handlers: list[dict[str, Any]] = []
+
+    for i, content in enumerate(sources_content):
+        src_path = sources[i] if i < len(sources) else "unknown"
+        if not content:
+            continue
+
+        for sink in _scan_dom_xss_sinks(content):
+            sink_copy = dict(sink)
+            sink_copy["file"] = src_path
+            dom_sinks.append(sink_copy)
+            if len(dom_sinks) >= 25:
+                break
+
+        for pm in _scan_postmessage_handlers(content):
+            pm_copy = dict(pm)
+            pm_copy["file"] = src_path
+            postmessage_handlers.append(pm_copy)
+            if len(postmessage_handlers) >= 20:
+                break
+
+        if len(dom_sinks) >= 25 and len(postmessage_handlers) >= 20:
+            break
+
+    return dom_sinks, postmessage_handlers
 
 
 async def _fetch_url_via_caido(caido_client: Any, target_url: str) -> str | None:
@@ -232,6 +271,7 @@ async def harvest_source_maps(
     sources = [str(s) for s in (map_data.get("sources") or [])]
     sources_content = [str(c) for c in (map_data.get("sourcesContent") or [])]
     routes, admin_routes, secrets = _scan_routes_and_secrets(sources, sources_content)
+    dom_sinks, pm_handlers = _scan_source_client_vulnerabilities(sources, sources_content)
 
     if admin_routes:
         try:
@@ -258,10 +298,15 @@ async def harvest_source_maps(
             "admin_routes": admin_routes[:40],
             "secrets_detected_count": len(secrets),
             "secrets_detected": secrets,
+            "dom_xss_sinks_count": len(dom_sinks),
+            "dom_xss_sinks": dom_sinks,
+            "postmessage_handlers_count": len(pm_handlers),
+            "postmessage_handlers": pm_handlers,
             "summary": (
                 f"Source map harvested: {len(sources)} source files recovered, "
                 f"{len(routes)} API routes ({len(admin_routes)} admin/internal), "
-                f"{len(secrets)} potential secrets identified."
+                f"{len(secrets)} potential secrets, {len(dom_sinks)} DOM XSS sinks, "
+                f"{len(pm_handlers)} postMessage handlers identified."
             ),
         },
         ensure_ascii=False,

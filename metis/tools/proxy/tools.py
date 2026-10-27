@@ -943,6 +943,115 @@ def _scan_js_graphql_ops(content: str) -> list[str]:
     return sorted(ops)[:100]
 
 
+_DOM_XSS_SINKS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("eval_execution", re.compile(r"""\b(?:eval|Function)\s*\(([^)]+)\)""")),
+    ("document_write", re.compile(r"""\bdocument\.write(?:ln)?\s*\(([^)]+)\)""")),
+    ("inner_outer_html", re.compile(r"""\.(?:innerHTML|outerHTML)\s*=\s*([^;\n]+)""")),
+    (
+        "location_navigation",
+        re.compile(r"""(?:window\.)?location\.(?:href|replace|assign)\s*=\s*([^;\n]+)"""),
+    ),
+    ("jquery_html", re.compile(r"""\$\([^)]+\)\.(?:html|append|prepend)\s*\(([^)]+)\)""")),
+)
+
+_DOM_SOURCES = (
+    "location.search",
+    "location.hash",
+    "location.href",
+    "document.referrer",
+    "window.name",
+    "document.cookie",
+    "event.data",
+)
+
+
+def _scan_dom_xss_sinks(content: str) -> list[dict[str, Any]]:
+    """Detect client-side DOM execution sinks and DOM source flows in JavaScript."""
+    findings: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    for sink_type, pattern in _DOM_XSS_SINKS:
+        for match in pattern.finditer(content):
+            snippet = match.group(0).strip()[:100]
+            arg = match.group(1).strip() if match.lastindex and match.lastindex >= 1 else ""
+            if snippet in seen:
+                continue
+            seen.add(snippet)
+
+            matched_sources = [src for src in _DOM_SOURCES if src in arg or src in snippet]
+            severity = "critical" if matched_sources else "medium"
+            findings.append(
+                {
+                    "sink_type": sink_type,
+                    "snippet": snippet,
+                    "sources_detected": matched_sources,
+                    "severity": severity,
+                }
+            )
+            if len(findings) >= 20:
+                break
+        if len(findings) >= 20:
+            break
+    return findings
+
+
+_POSTMESSAGE_PATTERN = re.compile(
+    r"""(?:window\.)?addEventListener\s*\(\s*["']message["']\s*,\s*(?:function\s*\(([a-zA-Z0-9_,\s]*)\)|(?:\(?([a-zA-Z0-9_]+)\)?\s*=>))\s*\{([\s\S]{1,600}?)\}"""
+)
+
+
+def _scan_postmessage_handlers(content: str) -> list[dict[str, Any]]:
+    """Analyze postMessage event listeners for missing or insecure origin validation."""
+    handlers: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    for match in _POSTMESSAGE_PATTERN.finditer(content):
+        param_name = (match.group(1) or match.group(2) or "e").strip().split(",")[0].strip()
+        body = match.group(3)
+        preview = match.group(0)[:120]
+        if preview in seen:
+            continue
+        seen.add(preview)
+
+        has_origin_check = f"{param_name}.origin" in body or "origin" in body.lower()
+        loose_regex_check = bool(
+            re.search(rf"""{param_name}\.origin\.(?:indexOf|includes|endsWith)\s*\(""", body)
+        )
+        has_sink = any(
+            sink in body
+            for sink in ("eval(", ".innerHTML", "location.href", "document.write")
+        )
+
+        if not has_origin_check:
+            handlers.append(
+                {
+                    "issue": "missing_origin_validation",
+                    "severity": "critical" if has_sink else "high",
+                    "snippet": preview,
+                    "has_execution_sink": has_sink,
+                    "description": (
+                        "postMessage handler processes messages without verifying event.origin."
+                    ),
+                }
+            )
+        elif loose_regex_check:
+            handlers.append(
+                {
+                    "issue": "loose_origin_validation",
+                    "severity": "high" if has_sink else "medium",
+                    "snippet": preview,
+                    "has_execution_sink": has_sink,
+                    "description": (
+                        "postMessage handler uses weak origin check "
+                        "(.indexOf/.includes/.endsWith) susceptible to spoofing."
+                    ),
+                }
+            )
+        if len(handlers) >= 15:
+            break
+    return handlers
+
+
 def _categorize_endpoints(endpoints: list[str]) -> dict[str, list[str]]:
     high_impact: list[str] = []
     mutations: list[str] = []
@@ -1072,6 +1181,8 @@ async def extract_endpoints_from_js(
         params = _scan_js_params(content)
         secrets = _scan_js_secrets(content)
         graphql_ops = _scan_js_graphql_ops(content)
+        dom_xss_sinks = _scan_dom_xss_sinks(content)
+        postmessage_handlers = _scan_postmessage_handlers(content)
         categorized_endpoints = _categorize_endpoints(endpoints)
         categorized_params = _categorize_params(params)
 
@@ -1090,6 +1201,8 @@ async def extract_endpoints_from_js(
                 "parameters": params,
                 "sensitive_parameters": categorized_params["sensitive_parameters"][:50],
                 "potential_secrets": secrets,
+                "dom_xss_sinks": dom_xss_sinks,
+                "postmessage_handlers": postmessage_handlers,
             },
             ensure_ascii=False,
             default=str,
@@ -1134,11 +1247,19 @@ async def _process_js_edge(
     caido_client: Client,
     edge: Any,
     inferred_base_url: str | None,
-) -> tuple[set[str], set[str], set[str], list[dict[str, Any]], str | None]:
+) -> tuple[
+    set[str],
+    set[str],
+    set[str],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    str | None,
+]:
     node = getattr(edge, "node", None)
     req = getattr(node, "request", None) if node else None
     if req is None or not getattr(req, "id", None):
-        return set(), set(), set(), [], inferred_base_url
+        return set(), set(), set(), [], [], [], inferred_base_url
     req_id = req.id
 
     if not inferred_base_url:
@@ -1160,7 +1281,7 @@ async def _process_js_edge(
         or getattr(req_data, "response", None) is None
         or getattr(req_data.response, "raw", None) is None
     ):
-        return set(), set(), set(), [], inferred_base_url
+        return set(), set(), set(), [], [], [], inferred_base_url
 
     resp_parsed = caido_api.parse_raw_response(req_data.response.raw)
     content = resp_parsed.get("body") if resp_parsed else None
@@ -1168,13 +1289,15 @@ async def _process_js_edge(
         content = req_data.response.raw.decode("utf-8", errors="replace")
 
     if not content or len(content.strip()) < 20:
-        return set(), set(), set(), [], inferred_base_url
+        return set(), set(), set(), [], [], [], inferred_base_url
 
     eps = set(_scan_js_endpoints(content, inferred_base_url))
     params = set(_scan_js_params(content))
     ops = set(_scan_js_graphql_ops(content))
     secrets = _scan_js_secrets(content)
-    return eps, params, ops, secrets, inferred_base_url
+    dom_sinks = _scan_dom_xss_sinks(content)
+    pm_handlers = _scan_postmessage_handlers(content)
+    return eps, params, ops, secrets, dom_sinks, pm_handlers, inferred_base_url
 
 
 @function_tool(timeout=120)
@@ -1223,14 +1346,16 @@ async def discover_api_surface(
         all_params: set[str] = set()
         all_graphql_ops: set[str] = set()
         all_secrets: list[dict[str, Any]] = []
+        all_dom_sinks: list[dict[str, Any]] = []
+        all_pm_handlers: list[dict[str, Any]] = []
         scanned_count = 0
         inferred_base = base_url
 
         for edge in edges[:max_files]:
-            eps, params, ops, secrets, inferred_base = await _process_js_edge(
-                caido_client, edge, inferred_base
+            eps, params, ops, secrets, dom_sinks, pm_handlers, inferred_base = (
+                await _process_js_edge(caido_client, edge, inferred_base)
             )
-            if eps or params or ops or secrets:
+            if eps or params or ops or secrets or dom_sinks or pm_handlers:
                 scanned_count += 1
                 all_endpoints.update(eps)
                 all_params.update(params)
@@ -1240,6 +1365,16 @@ async def discover_api_surface(
                         x.get("masked_preview") == s.get("masked_preview") for x in all_secrets
                     ):
                         all_secrets.append(s)
+                for ds in dom_sinks:
+                    if len(all_dom_sinks) < 20 and not any(
+                        x.get("snippet") == ds.get("snippet") for x in all_dom_sinks
+                    ):
+                        all_dom_sinks.append(ds)
+                for pm in pm_handlers:
+                    if len(all_pm_handlers) < 20 and not any(
+                        x.get("snippet") == pm.get("snippet") for x in all_pm_handlers
+                    ):
+                        all_pm_handlers.append(pm)
 
         sorted_endpoints = sorted(all_endpoints)
         categorized_endpoints = _categorize_endpoints(sorted_endpoints)
@@ -1257,6 +1392,8 @@ async def discover_api_surface(
             "graphql_operations": sorted(all_graphql_ops)[:50],
             "sensitive_parameters": categorized_params["sensitive_parameters"][:50],
             "potential_secrets": all_secrets,
+            "dom_xss_sinks": all_dom_sinks,
+            "postmessage_handlers": all_pm_handlers,
             "next_steps": (
                 "Pass high_impact_endpoints and data_mutation_candidates to 'audit_access_matrix' "
                 "for BOLA/IDOR auditing across user roles. If graphql_operations are present, "
@@ -1893,6 +2030,58 @@ _FUZZ_PROBES: tuple[dict[str, Any], ...] = (
         "payload": "%0aecho metis_probe_8472%0a",
         "desc": "Newline separator",
     },
+    # Out-of-the-Box RCE Probes (Arithmetic subshell, CLI argument injection, brace expansion)
+    {
+        "vulnerability": "cmd_injection",
+        "payload": "$(echo $((7919*8191)))",
+        "desc": "Subshell arithmetic evaluation (64864529)",
+    },
+    {
+        "vulnerability": "cmd_injection",
+        "payload": "`expr 7919 \\* 8191`",
+        "desc": "Backtick expr evaluation (64864529)",
+    },
+    {
+        "vulnerability": "cmd_injection",
+        "payload": "{echo,metis_probe_8472}",
+        "desc": "Brace expansion space bypass",
+    },
+    {
+        "vulnerability": "cmd_injection",
+        "payload": "--help",
+        "desc": "CLI argument injection probe",
+    },
+    {
+        "vulnerability": "cmd_injection",
+        "payload": "--version",
+        "desc": "CLI argument version probe",
+    },
+    # Out-of-the-Box XSS Probes (Attribute breakouts, JS strings, Prototype pollution, mXSS)
+    {
+        "vulnerability": "xss",
+        "payload": '" autofocus onfocus=metis_xss_probe x="',
+        "desc": "Double quote attribute breakout",
+    },
+    {
+        "vulnerability": "xss",
+        "payload": "' autofocus onfocus=metis_xss_probe x='",
+        "desc": "Single quote attribute breakout",
+    },
+    {
+        "vulnerability": "xss",
+        "payload": "'-metis_xss_probe-'",
+        "desc": "JS string expression breakout",
+    },
+    {
+        "vulnerability": "xss",
+        "payload": "__proto__[metis_polluted]=metis_pp_val",
+        "desc": "Client prototype pollution probe",
+    },
+    {
+        "vulnerability": "xss",
+        "payload": "<svg><script>metis_xss_probe</script></svg>",
+        "desc": "SVG script tag probe",
+    },
     # URL-encoded LFI traversal probes
     {
         "vulnerability": "lfi",
@@ -1905,6 +2094,178 @@ _FUZZ_PROBES: tuple[dict[str, Any], ...] = (
         "desc": "Nested win.ini LFI",
     },
 )
+
+
+def _detect_cmd_anomalies(
+    payload_str: str,
+    p_body: str,
+    base_body: str,
+    item: dict[str, Any],
+    diff: dict[str, Any],
+) -> list[dict[str, Any]]:
+    anomalies: list[dict[str, Any]] = []
+    if "metis_probe_8472" in p_body and "metis_probe_8472" not in base_body:
+        anomalies.append(
+            {
+                "vulnerability_class": "rce",
+                "confidence": "critical",
+                "payload": payload_str,
+                "request_id": item.get("request_id"),
+                "indicator": "Executed canary 'metis_probe_8472' appeared in response",
+                "diff": {
+                    "status_code": item["status_code"],
+                    "length_delta": diff.get("length_delta"),
+                },
+            }
+        )
+    elif "64864529" in p_body and "64864529" not in base_body:
+        anomalies.append(
+            {
+                "vulnerability_class": "rce",
+                "confidence": "critical",
+                "payload": payload_str,
+                "request_id": item.get("request_id"),
+                "indicator": "Mathematical 7919*8191 evaluated to 64864529 via shell execution",
+                "diff": {
+                    "status_code": item["status_code"],
+                    "length_delta": diff.get("length_delta"),
+                },
+            }
+        )
+    elif payload_str in {"--help", "--version"}:
+        lower_body = p_body.lower()
+        base_lower = base_body.lower()
+        cli_sigs = (
+            "usage: ",
+            "options:",
+            "[options]",
+            "unrecognized option",
+            "unknown option",
+            "invalid option",
+            "flag provided but not defined",
+            "show this help message",
+            "gnu coreutils",
+            "illegal option",
+        )
+        for sig in cli_sigs:
+            if sig in lower_body and sig not in base_lower:
+                anomalies.append(
+                    {
+                        "vulnerability_class": "argument_injection",
+                        "confidence": "high",
+                        "payload": payload_str,
+                        "request_id": item.get("request_id"),
+                        "indicator": (
+                            f"CLI argument injection confirmed: Command help/usage "
+                            f"signature '{sig}' in response"
+                        ),
+                        "diff": {
+                            "status_code": item["status_code"],
+                            "length_delta": diff.get("length_delta"),
+                        },
+                    }
+                )
+                break
+    return anomalies
+
+
+def _detect_lfi_anomalies(
+    payload_str: str,
+    p_body: str,
+    item: dict[str, Any],
+    diff: dict[str, Any],
+) -> list[dict[str, Any]]:
+    anomalies: list[dict[str, Any]] = []
+    if "root:x:0:0:" in p_body or "root:*:" in p_body:
+        anomalies.append(
+            {
+                "vulnerability_class": "path_traversal_lfi_rfi",
+                "confidence": "critical",
+                "payload": payload_str,
+                "request_id": item.get("request_id"),
+                "indicator": "Linux /etc/passwd root user disclosed in response",
+                "diff": {
+                    "status_code": item["status_code"],
+                    "length_delta": diff.get("length_delta"),
+                },
+            }
+        )
+    elif "[fonts]" in p_body.lower() or "for 16-bit app support" in p_body.lower():
+        anomalies.append(
+            {
+                "vulnerability_class": "path_traversal_lfi_rfi",
+                "confidence": "critical",
+                "payload": payload_str,
+                "request_id": item.get("request_id"),
+                "indicator": "Windows win.ini system file disclosed in response",
+                "diff": {
+                    "status_code": item["status_code"],
+                    "length_delta": diff.get("length_delta"),
+                },
+            }
+        )
+    return anomalies
+
+
+def _detect_xss_anomalies(
+    payload_str: str,
+    p_body: str,
+    base_body: str,
+    item: dict[str, Any],
+    diff: dict[str, Any],
+) -> list[dict[str, Any]]:
+    anomalies: list[dict[str, Any]] = []
+    if "'><metis_xss_probe>" in p_body and "'><metis_xss_probe>" not in base_body:
+        anomalies.append(
+            {
+                "vulnerability_class": "xss",
+                "confidence": "high",
+                "payload": payload_str,
+                "request_id": item.get("request_id"),
+                "indicator": "Unencoded '<metis_xss_probe>' reflected in response",
+                "diff": {
+                    "status_code": item["status_code"],
+                    "length_delta": diff.get("length_delta"),
+                },
+            }
+        )
+    elif "metis_xss_probe" in p_body and "metis_xss_probe" not in base_body:
+        anomalies.append(
+            {
+                "vulnerability_class": "xss",
+                "confidence": "high",
+                "payload": payload_str,
+                "request_id": item.get("request_id"),
+                "indicator": (
+                    f"Unescaped XSS probe '{payload_str}' reflected in response context"
+                ),
+                "diff": {
+                    "status_code": item["status_code"],
+                    "length_delta": diff.get("length_delta"),
+                },
+            }
+        )
+    elif (
+        "metis_polluted" in p_body
+        and "metis_polluted" not in base_body
+        and ("prototype" in payload_str.lower() or "__proto__" in payload_str.lower())
+    ):
+        anomalies.append(
+            {
+                "vulnerability_class": "prototype_pollution",
+                "confidence": "high",
+                "payload": payload_str,
+                "request_id": item.get("request_id"),
+                "indicator": (
+                    "Client-side prototype pollution key 'metis_polluted' reflected in response"
+                ),
+                "diff": {
+                    "status_code": item["status_code"],
+                    "length_delta": diff.get("length_delta"),
+                },
+            }
+        )
+    return anomalies
 
 
 def _extract_fuzz_anomalies(
@@ -1978,76 +2339,17 @@ def _extract_fuzz_anomalies(
                 )
                 break
 
-        # 3. Command Injection canary
-        if (
-            v_class == "cmd_injection"
-            and "metis_probe_8472" in p_body
-            and "metis_probe_8472" not in base_body
-        ):
-            anomalies.append(
-                {
-                    "vulnerability_class": "rce",
-                    "confidence": "critical",
-                    "payload": payload_str,
-                    "request_id": item.get("request_id"),
-                    "indicator": "Executed canary 'metis_probe_8472' appeared in response",
-                    "diff": {
-                        "status_code": item["status_code"],
-                        "length_delta": diff.get("length_delta"),
-                    },
-                }
-            )
+        # 3. Command Injection & CLI Argument Injection
+        if v_class == "cmd_injection":
+            anomalies.extend(_detect_cmd_anomalies(payload_str, p_body, base_body, item, diff))
 
         # 4. LFI / Path Traversal signatures
         if v_class == "lfi":
-            if "root:x:0:0:" in p_body or "root:*:" in p_body:
-                anomalies.append(
-                    {
-                        "vulnerability_class": "path_traversal_lfi_rfi",
-                        "confidence": "critical",
-                        "payload": payload_str,
-                        "request_id": item.get("request_id"),
-                        "indicator": "Linux /etc/passwd root user disclosed in response",
-                        "diff": {
-                            "status_code": item["status_code"],
-                            "length_delta": diff.get("length_delta"),
-                        },
-                    }
-                )
-            elif "[fonts]" in p_body.lower() or "for 16-bit app support" in p_body.lower():
-                anomalies.append(
-                    {
-                        "vulnerability_class": "path_traversal_lfi_rfi",
-                        "confidence": "critical",
-                        "payload": payload_str,
-                        "request_id": item.get("request_id"),
-                        "indicator": "Windows win.ini system file disclosed in response",
-                        "diff": {
-                            "status_code": item["status_code"],
-                            "length_delta": diff.get("length_delta"),
-                        },
-                    }
-                )
+            anomalies.extend(_detect_lfi_anomalies(payload_str, p_body, item, diff))
 
-        # 5. XSS unencoded reflection
-        if (
-            v_class == "xss"
-            and "'><metis_xss_probe>" in p_body
-            and "'><metis_xss_probe>" not in base_body
-        ):
-            anomalies.append(
-                {
-                    "vulnerability_class": "xss",
-                    "confidence": "high",
-                    "payload": payload_str,
-                    "request_id": item.get("request_id"),
-                    "indicator": "Unencoded '<metis_xss_probe>' reflected in response",
-                    "diff": {
-                        "status_code": item["status_code"],
-                        "length_delta": diff.get("length_delta"),
-                    },
-                }
-            )
+        # 5. XSS unencoded reflection & Prototype Pollution
+        if v_class == "xss":
+            anomalies.extend(_detect_xss_anomalies(payload_str, p_body, base_body, item, diff))
 
     # Check for boolean-blind differential pairs (1=1 vs 1=2)
     b_true = next((x for x in probe_results if x["probe"]["payload"] == "1' AND '1'='1"), None)
@@ -2127,6 +2429,10 @@ async def fuzz_parameter(  # noqa: PLR0915
         target_vulns = set(
             vulnerability_classes or ["sqli", "ssti", "cmd_injection", "lfi", "xss"]
         )
+        if "argument_injection" in target_vulns:
+            target_vulns.add("cmd_injection")
+        if "prototype_pollution" in target_vulns:
+            target_vulns.add("xss")
         active_probes = [p for p in _FUZZ_PROBES if p["vulnerability"] in target_vulns]
 
         probe_results: list[dict[str, Any]] = []
