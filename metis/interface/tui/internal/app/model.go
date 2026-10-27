@@ -268,7 +268,10 @@ func (m Model) composerBounds() (floor, ceiling int) {
 // floor and ceiling.
 func (m *Model) syncInputHeight() {
 	floor, ceiling := m.composerBounds()
-	m.input.SetHeight(max(floor, min(composerHeight(m.input), ceiling)))
+	target := max(floor, min(composerHeight(m.input), ceiling))
+	if m.input.Height() != target {
+		m.input.SetHeight(target)
+	}
 }
 
 // composerHeight is how many rows the composer needs to show all of its

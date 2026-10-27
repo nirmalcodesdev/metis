@@ -102,8 +102,12 @@ func (m Model) updateMain(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 				// One of the newlines inside pasted text on Windows, not a
 				// send: the composer's keymap deliberately does not insert
 				// on plain enter, so add the line break here.
+				prevHeight := m.input.Height()
 				m.input.InsertString("\n")
-				m.resizeViewport()
+				m.syncInputHeight()
+				if m.input.Height() != prevHeight {
+					m.resizeViewport()
+				}
 				return m, nil
 			}
 			value := strings.TrimSpace(m.input.Value())
@@ -165,9 +169,13 @@ func (m Model) updateMain(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	var cmd tea.Cmd
+	prevHeight := m.input.Height()
 	m.input, cmd = m.input.Update(key)
-	// Typing changes how far the composer wraps, so refit it.
-	m.resizeViewport()
+	m.syncInputHeight()
+	// Only refit viewport if the composer height actually changed.
+	if m.input.Height() != prevHeight {
+		m.resizeViewport()
+	}
 	return m, cmd
 }
 
