@@ -263,49 +263,62 @@ def _apply_single_update(
     return None
 
 
-@function_tool(timeout=30)
-async def create_todo(ctx: RunContextWrapper, todos: str) -> str:
+@function_tool(timeout=30, strict_mode=False)
+async def create_todo(
+    ctx: RunContextWrapper,
+    todos: list[dict[str, Any]] | list[str] | dict[str, Any] | str | None = None,
+    title: str | None = None,
+    description: str | None = None,
+    priority: str | None = None,
+) -> str:
     """Create one or many todos for the current agent.
 
-    Always pass a list, even for a single todo (wrap it in a one-item array).
+    Flexible input formats:
+    - Single todo: pass ``title="...", priority="high", description="..."``.
+    - Batch todos: pass ``todos=[{"title": "..."}, {"title": "..."}]`` as a native list of objects.
+    - Simple list of titles: pass ``todos=["Task 1", "Task 2"]`` or bulleted text string.
 
     Each agent (including subagents) has its **own private todo list** —
     your todos don't leak to other agents and vice versa.
 
     When to use:
-
     - Planning multi-step assessments with parallel workstreams.
     - Tracking work you'll come back to later.
     - Breaking down complex scopes (per-endpoint, per-target, per-vuln-class).
 
     When NOT to use:
-
     - Simple linear workflows where progress is obvious.
     - Single quick task — just do it.
 
     Args:
-        todos: JSON array of todo objects. For one todo, pass a one-item
-            list. Each object's fields:
-
-            - ``title`` (str, **required**): short actionable title,
-              e.g. ``"Test /api/admin for IDOR"``.
-            - ``description`` (str, optional): extra context or
-              acceptance criteria.
-            - ``priority`` (str, optional): one of ``"low"`` /
-              ``"normal"`` / ``"high"`` / ``"critical"``. Anything else,
-              including omitting it, falls back to ``"normal"`` rather
-              than failing.
-
-            Example: ``[{"title": "Probe /admin", "priority": "high"},
-            {"title": "Check JWT alg=none"}]``.
-
-        A title already on the list, or repeated within this call, is
-        skipped rather than duplicated; skipped titles come back under
-        ``skipped``.
+        todos: List of todo objects (or list of titles, or single object, or JSON string).
+        title: Short actionable title for single-todo creation
+            (e.g. ``"Test /api/admin for IDOR"``).
+        description: Optional extra context or acceptance criteria.
+        priority: Optional priority (``"low"`` / ``"normal"`` / ``"high"`` / ``"critical"``).
     """
     agent_id = _agent_id_from(ctx)
     try:
-        tasks = _normalize_bulk_todos(todos)
+        if title and title.strip():
+            tasks = [
+                {
+                    "title": title.strip(),
+                    "description": description.strip() if description else None,
+                    "priority": priority,
+                }
+            ]
+        elif todos is not None:
+            tasks = _normalize_bulk_todos(todos)
+        else:
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": "Provide either 'title' or a non-empty 'todos' list to create",
+                },
+                ensure_ascii=False,
+                default=str,
+            )
+
         if not tasks:
             return json.dumps(
                 {"success": False, "error": "Provide a non-empty 'todos' list to create"},
@@ -359,7 +372,7 @@ async def create_todo(ctx: RunContextWrapper, todos: str) -> str:
     )
 
 
-@function_tool(timeout=30)
+@function_tool(timeout=30, strict_mode=False)
 async def list_todos(
     ctx: RunContextWrapper,
     status: str | None = None,
@@ -424,42 +437,55 @@ async def list_todos(
     )
 
 
-@function_tool(timeout=30)
-async def update_todo(ctx: RunContextWrapper, updates: str) -> str:
+@function_tool(timeout=30, strict_mode=False)
+async def update_todo(
+    ctx: RunContextWrapper,
+    updates: list[dict[str, Any]] | dict[str, Any] | str | None = None,
+    todo_id: str | None = None,
+    title: str | None = None,
+    description: str | None = None,
+    priority: str | None = None,
+    status: str | None = None,
+) -> str:
     """Update one or many todos.
 
-    Always pass a list, even for a single update (wrap it in a one-item
-    array).
-
-    For toggling status only, prefer the dedicated ``mark_todo_done`` /
-    ``mark_todo_pending`` tools — they're simpler and accept the same
-    list-of-ids form.
+    Flexible input formats:
+    - Single task: pass ``todo_id="abc"`` with optional ``title``, ``description``, etc.
+    - Batch updates: pass ``updates=[{"todo_id": "abc", "status": "done"}]``.
 
     Args:
-        updates: JSON array of update objects. For one update, pass a
-            one-item list. Each object's fields:
-
-            - ``todo_id`` (str, **required**): ID returned by
-              ``create_todo``.
-            - ``title`` (str, optional): new title.
-            - ``description`` (str, optional): new description (empty
-              string clears it).
-            - ``priority`` (str, optional): one of ``"low"`` /
-              ``"normal"`` / ``"high"`` / ``"critical"``.
-            - ``status`` (str, optional): one of ``"pending"`` /
-              ``"in_progress"`` / ``"done"``.
-
-            Omitted fields stay unchanged. Example:
-            ``[{"todo_id": "abc", "status": "in_progress",
-            "priority": "high"}]``.
+        updates: Optional list or JSON array of update objects.
+        todo_id: Optional single todo ID to update directly.
+        title: Optional new title.
+        description: Optional new description.
+        priority: Optional new priority ("low", "normal", "high", "critical").
+        status: Optional new status ("pending", "in_progress", "done").
     """
     agent_id = _agent_id_from(ctx)
     try:
         agent_todos = _get_agent_todos(agent_id)
-        updates_to_apply = _normalize_bulk_updates(updates)
+        if todo_id and str(todo_id).strip():
+            updates_to_apply = [
+                {
+                    "todo_id": str(todo_id).strip(),
+                    "title": title,
+                    "description": description,
+                    "priority": priority,
+                    "status": status,
+                }
+            ]
+        elif updates is not None:
+            updates_to_apply = _normalize_bulk_updates(updates)
+        else:
+            return json.dumps(
+                {"success": False, "error": "Provide either 'todo_id' or 'updates' to update"},
+                ensure_ascii=False,
+                default=str,
+            )
+
         if not updates_to_apply:
             return json.dumps(
-                {"success": False, "error": "Provide a non-empty 'updates' list"},
+                {"success": False, "error": "Provide a non-empty 'updates' list or 'todo_id'"},
                 ensure_ascii=False,
                 default=str,
             )
@@ -496,12 +522,21 @@ async def update_todo(ctx: RunContextWrapper, updates: str) -> str:
     return json.dumps(response, ensure_ascii=False, default=str)
 
 
-def _mark(*, agent_id: str, todo_ids: str, new_status: str) -> str:
+def _mark(
+    *,
+    agent_id: str,
+    todo_ids: list[str] | str | None = None,
+    todo_id: str | None = None,
+    new_status: str,
+) -> str:
     try:
         agent_todos = _get_agent_todos(agent_id)
-        ids = _normalize_todo_ids(todo_ids)
+        if todo_id and str(todo_id).strip():
+            ids = [str(todo_id).strip()]
+        else:
+            ids = _normalize_todo_ids(todo_ids)
         if not ids:
-            msg = f"Provide a non-empty 'todo_ids' list to mark as {new_status}"
+            msg = f"Provide a non-empty 'todo_ids' list or 'todo_id' to mark as {new_status}"
             return json.dumps({"success": False, "error": msg}, ensure_ascii=False, default=str)
 
         marked: list[str] = []
@@ -534,49 +569,56 @@ def _mark(*, agent_id: str, todo_ids: str, new_status: str) -> str:
     return json.dumps(response, ensure_ascii=False, default=str)
 
 
-@function_tool(timeout=30)
-async def mark_todo_done(ctx: RunContextWrapper, todo_ids: str) -> str:
-    """Mark one or many todos as done.
-
-    Always pass a list, even for a single ID (wrap it in a one-item array).
-
-    Args:
-        todo_ids: JSON array of todo IDs to mark done. For one todo,
-            pass a one-item list.
-    """
-    return _mark(agent_id=_agent_id_from(ctx), todo_ids=todo_ids, new_status="done")
-
-
-@function_tool(timeout=30)
-async def mark_todo_pending(ctx: RunContextWrapper, todo_ids: str) -> str:
-    """Reset one or many todos to pending (e.g., to retry a failed task).
-
-    Always pass a list, even for a single ID (wrap it in a one-item array).
-
-    Args:
-        todo_ids: JSON array of todo IDs to reset to pending. For one
-            todo, pass a one-item list.
-    """
-    return _mark(agent_id=_agent_id_from(ctx), todo_ids=todo_ids, new_status="pending")
+@function_tool(timeout=30, strict_mode=False)
+async def mark_todo_done(
+    ctx: RunContextWrapper,
+    todo_ids: list[str] | str | None = None,
+    todo_id: str | None = None,
+) -> str:
+    """Mark one or many todos as done. Accepts ``todo_id="abc"`` or ``todo_ids=["abc"]``."""
+    return _mark(
+        agent_id=_agent_id_from(ctx),
+        todo_ids=todo_ids,
+        todo_id=todo_id,
+        new_status="done",
+    )
 
 
-@function_tool(timeout=30)
-async def delete_todo(ctx: RunContextWrapper, todo_ids: str) -> str:
-    """Delete one or many todos. Removes them entirely (no soft-delete).
+@function_tool(timeout=30, strict_mode=False)
+async def mark_todo_pending(
+    ctx: RunContextWrapper,
+    todo_ids: list[str] | str | None = None,
+    todo_id: str | None = None,
+) -> str:
+    """Reset one or many todos to pending. Accepts ``todo_id="abc"`` or ``todo_ids=["abc"]``."""
+    return _mark(
+        agent_id=_agent_id_from(ctx),
+        todo_ids=todo_ids,
+        todo_id=todo_id,
+        new_status="pending",
+    )
 
-    Always pass a list, even for a single ID (wrap it in a one-item array).
 
-    Args:
-        todo_ids: JSON array of todo IDs to delete. For one todo, pass
-            a one-item list.
-    """
+@function_tool(timeout=30, strict_mode=False)
+async def delete_todo(
+    ctx: RunContextWrapper,
+    todo_ids: list[str] | str | None = None,
+    todo_id: str | None = None,
+) -> str:
+    """Delete one or many todos. Accepts either ``todo_id="abc"`` or ``todo_ids=["abc", "def"]``."""
     agent_id = _agent_id_from(ctx)
     try:
         agent_todos = _get_agent_todos(agent_id)
-        ids = _normalize_todo_ids(todo_ids)
+        if todo_id and str(todo_id).strip():
+            ids = [str(todo_id).strip()]
+        else:
+            ids = _normalize_todo_ids(todo_ids)
         if not ids:
             return json.dumps(
-                {"success": False, "error": "Provide a non-empty 'todo_ids' list to delete"},
+                {
+                    "success": False,
+                    "error": "Provide a non-empty 'todo_ids' or 'todo_id' to delete",
+                },
                 ensure_ascii=False,
                 default=str,
             )
