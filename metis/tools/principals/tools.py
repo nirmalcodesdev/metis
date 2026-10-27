@@ -933,7 +933,7 @@ def _substitute_principal_tokens(
     return new_headers, new_body
 
 
-@function_tool
+@function_tool(strict_mode=False)
 async def replay_across_principals(
     ctx: RunContextWrapper,
     request_id: str,
@@ -1011,23 +1011,35 @@ async def replay_across_principals(
                         source_principal=owner_rec["name"],
                         target_principal=rec["name"],
                     )
-            conn, raw_bytes = caido_api.build_raw_request(
-                method=components["method"],
-                url=target_url,
-                headers=hdrs,
-                body=body,
-            )
-            replay_res = await caido_api.replay_send_raw(
-                caido_client, raw=raw_bytes, connection=conn
-            )
-            parsed_resp = caido_api.parse_raw_response(replay_res.get("response_raw")) or {}
-            return {
-                "request_id": replay_res.get("request_id"),
-                "session_id": replay_res.get("session_id"),
-                "status_code": int(parsed_resp.get("status_code") or 0),
-                "body": str(parsed_resp.get("body") or ""),
-                "length": int(parsed_resp.get("length") or 0),
-            }
+            try:
+                conn, raw_bytes = caido_api.build_raw_request(
+                    method=components["method"],
+                    url=target_url,
+                    headers=hdrs,
+                    body=body,
+                )
+                replay_res = await caido_api.replay_send_raw(
+                    caido_client, raw=raw_bytes, connection=conn
+                )
+                parsed_resp = caido_api.parse_raw_response(replay_res.get("response_raw")) or {}
+                return {
+                    "request_id": replay_res.get("request_id"),
+                    "session_id": replay_res.get("session_id"),
+                    "status_code": int(parsed_resp.get("status_code") or 0),
+                    "body": str(parsed_resp.get("body") or ""),
+                    "length": int(parsed_resp.get("length") or 0),
+                    "error": replay_res.get("error"),
+                }
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("replay_across_principals probe failed for %s: %s", target_url, exc)
+                return {
+                    "request_id": None,
+                    "session_id": None,
+                    "status_code": 0,
+                    "body": "",
+                    "length": 0,
+                    "error": str(exc),
+                }
 
         owner_probe = await _send_for(owner_rec)
         attacker_probe = await _send_for(attacker_rec)
@@ -1136,26 +1148,62 @@ async def _audit_single_request(
                     source_principal=owner_rec["name"],
                     target_principal=rec["name"],
                 )
-        conn, raw_bytes = caido_api.build_raw_request(
-            method=components["method"],
-            url=target_url,
-            headers=hdrs,
-            body=body,
-        )
-        replay_res = await caido_api.replay_send_raw(
-            caido_client, raw=raw_bytes, connection=conn
-        )
-        parsed_resp = caido_api.parse_raw_response(replay_res.get("response_raw")) or {}
-        return {
-            "request_id": replay_res.get("request_id"),
-            "status_code": int(parsed_resp.get("status_code") or 0),
-            "body": str(parsed_resp.get("body") or ""),
-            "length": int(parsed_resp.get("length") or 0),
-        }
+        try:
+            conn, raw_bytes = caido_api.build_raw_request(
+                method=components["method"],
+                url=target_url,
+                headers=hdrs,
+                body=body,
+            )
+            replay_res = await caido_api.replay_send_raw(
+                caido_client, raw=raw_bytes, connection=conn
+            )
+            parsed_resp = caido_api.parse_raw_response(replay_res.get("response_raw")) or {}
+            return {
+                "request_id": replay_res.get("request_id"),
+                "status_code": int(parsed_resp.get("status_code") or 0),
+                "body": str(parsed_resp.get("body") or ""),
+                "length": int(parsed_resp.get("length") or 0),
+                "error": replay_res.get("error"),
+            }
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("audit_access_matrix probe failed for %s: %s", target_url, exc)
+            return {
+                "request_id": None,
+                "status_code": 0,
+                "body": "",
+                "length": 0,
+                "error": str(exc),
+            }
 
     owner_probe = await _send_for(owner_rec)
     attacker_probe = await _send_for(attacker_rec)
     unauth_probe = await _send_for(None) if include_unauth else None
+
+    # Handle transport/network failures gracefully
+    if owner_probe["status_code"] == 0 or attacker_probe["status_code"] == 0:
+        err_detail = owner_probe.get("error") or attacker_probe.get("error") or "Transport error"
+        return {
+            "request_id": req_id,
+            "method": components["method"],
+            "url": full_url,
+            "is_vulnerable": False,
+            "verdict": "transport_error",
+            "reason": f"Audit probe encountered transport error: {err_detail}",
+            "leaked_canaries": [],
+            "owner_status": owner_probe["status_code"],
+            "attacker_status": attacker_probe["status_code"],
+            "unauth_status": unauth_probe["status_code"] if unauth_probe else None,
+            "http_exchange_ids": [
+                rid
+                for rid in (
+                    owner_probe.get("request_id"),
+                    attacker_probe.get("request_id"),
+                    unauth_probe.get("request_id") if unauth_probe else None,
+                )
+                if rid
+            ],
+        }
 
     analysis = analyze_differential_responses(
         owner_status=owner_probe["status_code"],
@@ -1190,7 +1238,7 @@ async def _audit_single_request(
     }
 
 
-@function_tool(timeout=180)
+@function_tool(timeout=180, strict_mode=False)
 async def audit_access_matrix(
     ctx: RunContextWrapper,
     request_ids: list[str],
@@ -1254,17 +1302,35 @@ async def audit_access_matrix(
     async def _run_matrix(caido_client: Any) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         for rid in capped_ids:
-            rec = await _audit_single_request(
-                caido_client,
-                rid,
-                owner_rec=owner_rec,
-                attacker_rec=attacker_rec,
-                include_unauth=include_unauth,
-                canaries=canaries,
-                substitute_entities=substitute_entities,
-            )
-            if rec is not None:
-                results.append(rec)
+            try:
+                rec = await _audit_single_request(
+                    caido_client,
+                    rid,
+                    owner_rec=owner_rec,
+                    attacker_rec=attacker_rec,
+                    include_unauth=include_unauth,
+                    canaries=canaries,
+                    substitute_entities=substitute_entities,
+                )
+                if rec is not None:
+                    results.append(rec)
+            except Exception as req_exc:  # noqa: BLE001
+                logger.warning(
+                    "audit_access_matrix skipped failed request %s: %s", rid, req_exc
+                )
+                results.append({
+                    "request_id": rid,
+                    "method": "UNKNOWN",
+                    "url": "UNKNOWN",
+                    "is_vulnerable": False,
+                    "verdict": "transport_error",
+                    "reason": f"Audit of request {rid} encountered transport error: {req_exc!s}",
+                    "leaked_canaries": [],
+                    "owner_status": 0,
+                    "attacker_status": 0,
+                    "unauth_status": None,
+                    "http_exchange_ids": [],
+                })
         return results
 
     try:
@@ -1288,16 +1354,27 @@ async def audit_access_matrix(
         for r in matrix_results
         if r["verdict"] in {"public_resource", "false_positive_public_resource"}
     ]
+    failed_endpoints = [
+        r
+        for r in matrix_results
+        if r["verdict"] in {"transport_error", "error"}
+    ]
     inconclusive_endpoints = [
         r
         for r in matrix_results
-        if not r["is_vulnerable"] and r not in enforced_endpoints and r not in public_endpoints
+        if not r["is_vulnerable"]
+        and r not in enforced_endpoints
+        and r not in public_endpoints
+        and r not in failed_endpoints
     ]
 
-    summary = (
+    summary_parts = [
         f"Audited {len(matrix_results)} endpoint(s): {len(vulnerable_endpoints)} vulnerable "
         f"(BOLA/IDOR), {len(enforced_endpoints)} enforced, {len(public_endpoints)} public."
-    )
+    ]
+    if failed_endpoints:
+        summary_parts.append(f" {len(failed_endpoints)} failed with transport/network errors.")
+    summary = "".join(summary_parts)
 
     return json.dumps(
         {
@@ -1308,6 +1385,7 @@ async def audit_access_matrix(
             "vulnerable_endpoints": vulnerable_endpoints,
             "enforced_endpoints": enforced_endpoints,
             "public_endpoints": public_endpoints,
+            "failed_endpoints": failed_endpoints,
             "inconclusive_endpoints": inconclusive_endpoints,
             "summary": summary,
         },

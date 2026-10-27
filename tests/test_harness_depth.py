@@ -418,6 +418,81 @@ async def test_audit_access_matrix_classifies_silent_enforcement_and_public(
     assert len(res["inconclusive_endpoints"]) == 0
 
 
+@pytest.mark.asyncio
+async def test_audit_access_matrix_isolates_transport_error_and_completes_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_principals()
+    add_principal(
+        name="user_b",
+        role="member",
+        auth_headers={"Authorization": "Bearer token_b"},
+        owned_canaries=["VICTIM_CANARY_123"],
+    )
+    add_principal(
+        name="user_a",
+        role="member",
+        auth_headers={"Authorization": "Bearer token_a"},
+        owned_canaries=["ATTACKER_CANARY_999"],
+    )
+
+    req_ok_raw = b"GET /api/v1/profile HTTP/1.1\r\nHost: example.com\r\n\r\n"
+    req_bad_raw = b"GET /api/v1/unroutable HTTP/1.1\r\nHost: deadhost.local\r\n\r\n"
+
+    client = MagicMock()
+
+    async def _mock_get_req(_c: Any, rid: str, part: str = "request") -> Any:
+        _ = part
+        raw = req_bad_raw if rid == "34290_broken" else req_ok_raw
+        return _MockHistoryItem(request=_MockReq(raw=raw), response=_MockResp(raw=b""))
+
+    monkeypatch.setattr("metis.tools.proxy.caido_api.get_request_with_client", _mock_get_req)
+
+    async def _mock_replay(_c: Any, *, raw: bytes, connection: Any) -> dict[str, Any]:
+        _ = connection
+        raw_str = raw.decode("utf-8", errors="replace")
+        if "deadhost.local" in raw_str:
+            raise ConnectionResetError("[Errno 10054] Connection reset by peer")
+        if "Authorization" not in raw_str:
+            resp = b'HTTP/1.1 401 Unauthorized\r\n\r\n{"error": "auth_required"}'
+        else:
+            resp = b'HTTP/1.1 200 OK\r\n\r\n{"data": "VICTIM_CANARY_123"}'
+        return {
+            "status": "DONE",
+            "session_id": "sess_ok",
+            "request_id": "rep_ok",
+            "elapsed_ms": 10,
+            "response_raw": resp,
+        }
+
+    monkeypatch.setattr("metis.tools.proxy.caido_api.replay_send_raw", _mock_replay)
+
+    ctx = MagicMock()
+    ctx.context = {"caido_client": client}
+
+    raw_json = await audit_access_matrix.on_invoke_tool(
+        ctx,
+        json.dumps(
+            {
+                "request_ids": ["34290_broken", "34227_valid"],
+                "owner_principal": "user_b",
+                "attacker_principal": "user_a",
+                "include_unauth": True,
+            }
+        ),
+    )
+    res = json.loads(raw_json)
+    assert res["success"] is True
+    assert res["total_audited"] == 2
+    assert len(res["failed_endpoints"]) == 1
+    assert res["failed_endpoints"][0]["request_id"] == "34290_broken"
+    assert res["failed_endpoints"][0]["verdict"] == "transport_error"
+
+    assert len(res["vulnerable_endpoints"]) == 1
+    assert res["vulnerable_endpoints"][0]["request_id"] == "34227_valid"
+    assert "1 failed with transport/network errors" in res["summary"]
+
+
 # ---------------------------------------------------------------------------
 # 4. Caido Request ID Resolution in Deterministic Validators
 # ---------------------------------------------------------------------------

@@ -949,6 +949,16 @@ async def replay_send_raw(
             "elapsed_ms": elapsed_ms,
             "response_raw": None,
         }
+    except Exception as exc:  # noqa: BLE001
+        elapsed_ms = int((time.time() - started) * 1000)
+        return {
+            "session_id": str(session.id),
+            "request_id": None,
+            "status": "ERROR",
+            "error": f"Caido replay dispatch transport error: {exc!s}",
+            "elapsed_ms": elapsed_ms,
+            "response_raw": None,
+        }
     elapsed_ms = int((time.time() - started) * 1000)
     entry_req = getattr(result.entry, "request", None)
     entry_req_id = getattr(entry_req, "id", None) if entry_req is not None else None
