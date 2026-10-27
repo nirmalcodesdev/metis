@@ -230,8 +230,11 @@ rules apply to every class:
   baseline grep catches it.
 - **Body-diff, not status codes.** A bypass claim needs a response-*body*
   differential between the attack request and a control request. A 200 with
-  a byte-identical body to baseline is a non-event; a 403 on the attack says
-  the control stopped you, not that removing it would change the outcome.
+  a byte-identical body to baseline is a non-event; an initial 403 on an attack
+  confirms a restricted route exists. However, an endpoint cannot be marked
+  `ruled_out` on a single 403 until the 4-quadrant bypass suite (`test_403_bypass`)
+  has tested path normalization desyncs (`;`, `//`, `/%2e/`), proxy trust headers
+  (`X-Original-URL`, `X-Forwarded-For`), verb tampering, and client context.
 - **Statistics for timing claims.** A timing oracle needs interleaved
   trials — at least ten per group, attack and control alternating in the
   same run — with the attack mean at least two standard deviations above
@@ -242,11 +245,11 @@ rules apply to every class:
   JSON to a form endpoint dies in parsing before the payload is ever
   evaluated — the most common cause of a *missed* injection, which a
   lazy conclusion then records as "not vulnerable".
-- **Layer ordering.** A 400 or 422 on a tampered request does not mean
-  your modified field reached business logic. Re-send the simplest valid
-  body the parser accepts and confirm the response changed for the reason
-  you claim. Input-shape errors mean a parser or sanitizer layer stopped
-  you — they say nothing about the authorization check behind it.
+- **Layer ordering & Schema Oracle.** A 400 or 422 on a tampered request does not mean
+  your modified field reached business logic. Input-shape errors mean a parser or
+  sanitizer layer stopped you. Do NOT abandon the test: treat the 400 as an oracle
+  by calling `adapt_400_request` to parse the error body, satisfy missing field
+  constraints, and re-send until the request reaches the business logic layer.
 
 ## Recording Closure
 

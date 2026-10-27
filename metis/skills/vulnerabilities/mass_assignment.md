@@ -114,28 +114,27 @@ Mass assignment binds client-supplied fields directly into models/DTOs without f
 
 In mature applications, mass assignment is rarely obvious on primary fields. It is discovered by extracting model definitions from client code, transmuting input zones, and verifying state persistence.
 
-### 1. Model & Parameter Extraction from Bundles
-Do not guess parameter names blindly. Modern frontend bundles contain full TypeScript interfaces and form state models:
-- Download the application's compiled JavaScript bundles.
-- Invoke `extract_endpoints_from_js(js_content=bundle_code)` to harvest:
-  - Hidden model fields (e.g. `role`, `is_admin`, `verified`, `plan`, `tenant_id`, `permissions`, `quota`).
-  - API endpoint routes handling PUT/PATCH/POST requests.
+### 1. Source Map Model & Attribute Mining
+Do not guess parameter names blindly. Modern frontend bundles contain full TypeScript interfaces and DTO definitions:
+- Run `harvest_source_maps(script_url=...)` on client `.js` bundles to unpack original TypeScript sources from `.js.map` files.
+- Harvest hidden model attributes: `role`, `is_admin`, `isAdmin`, `verified`, `plan`, `tier`, `tenant_id`, `organization_role`, `permissions`, `quota`.
+- Extract API endpoint routes handling PUT/PATCH/POST requests.
 
-### 2. Zonal Transmutation & Content-Type Switching
-Many modern API gateways enforce strict JSON Schema validation on `application/json`, rejecting extra properties. However, backend controllers frequently accept alternate encodings:
-- Use `repeat_request(request_id, modifications={"transmute_zone": "multipart"})` to convert JSON bodies into multipart form data.
-- Use `repeat_request(request_id, modifications={"transmute_zone": "form"})` to send urlencoded forms with bracket notation (e.g. `user[is_admin]=true`).
-- Test JSON parameter pollution: send duplicate keys where the first satisfies schema validation and the second overrides backend ORM state.
+### 2. Automated Mass Assignment Probing via `test_mass_assignment`
+Use the dedicated semantic mutation engine to inject and verify privilege escalation attributes:
+- Call `test_mass_assignment(request_id="101", auto_elevate=True)`:
+  - Automatically injects standard administrative attributes (`role: "admin"`, `isAdmin: true`, `tier: "enterprise"`, `verified: true`, `permissions: ["*"]`).
+  - Replays against Caido, compares pre- and post-mutation responses, detects reflected or persisted attributes, and automatically records confirmed vectors as `mass_assignment_vector` exploit primitives.
+- Call `test_mass_assignment(request_id="101", custom_fields={"account_tier": "unlimited", "credits": 99999})` for custom domain attributes.
 
-### 3. Verification of Durable Persistence
-A `200 OK` on an update request does NOT prove mass assignment; many APIs silently drop unknown keys:
-- Execute a follow-up `GET` request on the affected resource using Caido `repeat_request`.
-- Normalize dynamic fields using `normalize_dynamic_response` and diff against the pre-modification state.
-- Check if the injected attribute persists in the authoritative response.
+### 3. JSON Schema Tampering & Type Juggling via `test_json_schema_tampering`
+Many modern API controllers fail when presented with alternate JSON data structures:
+- `test_json_schema_tampering(request_id="101", target_parameter="role", mutation_type="array_wrap")`: tests `{"role": ["admin"]}`.
+- `test_json_schema_tampering(request_id="101", target_parameter="status", mutation_type="null_injection")`: tests `{"status": null}` to reset account locks or verification requirements.
+- `test_json_schema_tampering(request_id="101", target_parameter="user_id", mutation_type="nosql_operator")`: tests `{"user_id": {"$ne": ""}}` for NoSQL auth bypass.
 
-### 4. Primitive Recording for Exploit Chaining
-When an unauthorized field modification is confirmed:
-- Invoke `record_primitive(primitive_type="mass_assignment_field", identifier="is_admin", endpoint="/api/user/profile", details={"payload": {"is_admin": true}})` to register the privilege escalation primitive on the blackboard for attack synthesis.
+### 4. HTTP Parameter Pollution via `test_http_parameter_pollution`
+- Test query vs body parameter precedence: `test_http_parameter_pollution(request_id="101", parameter="role", probe_value="admin")` to determine whether backend ORM binders take the attacker's value over sanitized gateway values.
 
 ## Testing Methodology
 

@@ -31,10 +31,35 @@ VALID_PRIMITIVE_TYPES: frozenset[str] = frozenset(
         "open_redirect",
         "cspt_sink",
         "file_read_primitive",
+        "lfi_readable_file",
         "cors_reflection",
         "mass_assignment_field",
         "ssrf_sink",
         "origin_ip_discovered",
+        "bfla_endpoint",
+        "workflow_anomaly",
+        "cache_poisoning",
+        "crypto_padding_oracle",
+        "csrf_bypass",
+        "header_injection",
+        "host_header_poisoning",
+        "request_smuggling_socket",
+        "deserialization_sink",
+        "file_upload_sink",
+        "ldap_injection",
+        "nosql_operator_injection",
+        "prototype_pollution",
+        "race_condition",
+        "argument_injection_primitive",
+        "semantic_parser_differential",
+        "shadow_api_endpoint",
+        "subdomain_takeover",
+        "compromised_credential",
+        "xss_sink",
+        "prompt_injection_sink",
+        "acl_path_bypass",
+        "waf_bypass_vector",
+        "schema_oracle_disclosure",
         "other",
     }
 )
@@ -72,6 +97,13 @@ _CHAIN_SUGGESTIONS: dict[str, list[str]] = {
         "Read `/proc/self/environ`, `.env`, or `settings.py` to extract signing keys.",
         "Read application source files to uncover hidden admin routes and deserialization sinks.",
     ],
+    "lfi_readable_file": [
+        "Read `/proc/self/environ`, `.env`, or configuration files to extract signing keys.",
+        (
+            "Chain with secret recovery for forged administrative session cookies or "
+            "deserialization RCE."
+        ),
+    ],
     "cors_reflection": [
         "Verify whether `Access-Control-Allow-Credentials: true` accompanies origin reflection.",
     ],
@@ -80,6 +112,102 @@ _CHAIN_SUGGESTIONS: dict[str, list[str]] = {
     ],
     "ssrf_sink": [
         "Probe cloud metadata (`169.254.169.254`), internal ports, or protocol wrappers.",
+    ],
+    "bfla_endpoint": [
+        "Send requests using unprivileged user tokens (`user_a`) to privileged admin routes.",
+        "Test vertical privilege escalation or role manipulation without admin credentials.",
+    ],
+    "workflow_anomaly": [
+        "Test multi-step state machine bypass: execute payment/fulfillment step before auth.",
+        "Test parameter tampering between workflow steps (e.g. price, quantity, coupon reuse).",
+    ],
+    "cache_poisoning": [
+        "Inject unkeyed headers (`X-Forwarded-Host`, `X-Original-URL`) to store poisoned cache.",
+        "Chain with stored XSS or defacement targeting cached responses for all visitors.",
+    ],
+    "crypto_padding_oracle": [
+        "Execute CBC padding oracle decryption or bit-flipping to decrypt or forge tokens.",
+        "Chain with authentication bypass or privileged cookie manipulation.",
+    ],
+    "csrf_bypass": [
+        "Test state-changing requests without CSRF tokens or with stripped anti-CSRF headers.",
+        "Chain with CSPT or open redirect to forge victim actions across origins.",
+    ],
+    "header_injection": [
+        "Inject CRLF (`\\r\\n`) characters to set arbitrary response headers or split responses.",
+        "Chain with cache poisoning, cross-site scripting, or cookie tossing.",
+    ],
+    "host_header_poisoning": [
+        "Manipulate `Host` or `X-Forwarded-Host` during password resets to hijack reset links.",
+        "Chain with web cache poisoning or SSRF via reverse proxy routing.",
+    ],
+    "request_smuggling_socket": [
+        "Exploit CL.TE / TE.CL desync to poison front-end pipeline sockets or steal requests.",
+        "Chain with credential capture or administrative route bypass.",
+    ],
+    "deserialization_sink": [
+        "Craft serialized gadget payloads (ysoserial, py-pickle) for remote code execution.",
+        "Chain with internal service compromise or persistence.",
+    ],
+    "file_upload_sink": [
+        "Upload executable web shells, polyglot scripts, or SVG files to gain RCE or stored XSS.",
+        "Test extension bypass, MIME sniffing, and directory traversal during file upload.",
+    ],
+    "ldap_injection": [
+        "Inject LDAP filter wildcards or operators (`*`, `)(|`) to bypass authentication.",
+        "Chain with administrative login bypass or sensitive user attribute enumeration.",
+    ],
+    "nosql_operator_injection": [
+        "Inject NoSQL query operators (`$gt`, `$ne`, `$where`) to bypass auth or extract data.",
+        "Chain with database exfiltration or password reset token extraction.",
+    ],
+    "prototype_pollution": [
+        "Inject `__proto__` or `constructor.prototype` properties to pollute Object prototypes.",
+        "Chain with client-side DOM XSS gadgets or server-side denial-of-service / RCE.",
+    ],
+    "race_condition": [
+        "Execute synchronized HTTP/2 single-packet bursts to double-spend or bypass limits.",
+        "Test TOCTOU race windows on coupon redemption, gift cards, or invite acceptance.",
+    ],
+    "argument_injection_primitive": [
+        "Inject command-line flags (`--output`, `--eval`, `-o`) into underlying system tools.",
+        "Chain with arbitrary file write or remote code execution.",
+    ],
+    "semantic_parser_differential": [
+        "Exploit differences between edge reverse proxy and backend server URL parsing.",
+        "Chain with WAF/auth-rule bypass to reach internal microservices.",
+    ],
+    "shadow_api_endpoint": [
+        "Test deprecated API versions (`/v1/`) with outdated auth checks or known regressions.",
+        "Chain with IDOR, BFLA, or parameter injection against older backend handlers.",
+    ],
+    "subdomain_takeover": [
+        "Verify dangling CNAME or DNS record pointing to unclaimed third-party cloud service.",
+        "Claim the cloud asset to execute stored XSS or session hijacking under target domain.",
+    ],
+    "compromised_credential": [
+        "Replay discovered credentials against admin portals, API endpoints, SSH, or SSO.",
+        "Chain with BFLA or sensitive configuration export.",
+    ],
+    "xss_sink": [
+        "Craft DOM or stored XSS payloads targeting sinks (`innerHTML`, `eval`, `document.write`).",
+        "Chain with session token exfiltration, CSRF bypass, or credential harvesting.",
+    ],
+    "prompt_injection_sink": [
+        "Inject adversarial instructions into LLM application inputs to override system prompts.",
+        "Chain with unauthorized tool invocation or server-side credential disclosure.",
+    ],
+    "acl_path_bypass": [
+        "Replay privileged/admin operations using confirmed path normalization or proxy headers.",
+        "Chain with BOLA/IDOR or mass assignment to escalate privileges behind the gate.",
+    ],
+    "waf_bypass_vector": [
+        "Deliver SQLi, RCE, or SSTI payloads through confirmed zonal transmutation or encoding.",
+        "Chain with blind injection or OAST callback triggers.",
+    ],
+    "schema_oracle_disclosure": [
+        "Use disclosed required fields and data types to construct valid API mutations.",
+        "Probe newly uncovered model attributes for Mass Assignment (CWE-915).",
     ],
 }
 
@@ -482,9 +610,7 @@ def _synthesize_misc_chains(
                 "credentials: 'include'.",
                 "3. Exfiltrate private JSON/user data to attacker origin.",
             ],
-            verification_oracle=(
-                "Cross-origin browser fetch reads authenticated response body."
-            ),
+            verification_oracle=("Cross-origin browser fetch reads authenticated response body."),
             recommended_skills=["attack_chaining", "cors_misconfiguration"],
         )
         for c in cors
@@ -540,9 +666,7 @@ def _synthesize_workflow_chains(
         sorted_steps = sorted(raw_steps, key=lambda s: int(s.get("step_index", 0)))
         first_step = sorted_steps[0]
         last_step = sorted_steps[-1]
-        step_names = " -> ".join(
-            str(s.get("step_name", s.get("step_index"))) for s in sorted_steps
-        )
+        step_names = " -> ".join(str(s.get("step_name", s.get("step_index"))) for s in sorted_steps)
         chains.append(
             _build_chain_candidate(
                 chain_type="workflow_step_skipping_bypass",
@@ -588,6 +712,112 @@ def _synthesize_workflow_chains(
     return chains
 
 
+def _synthesize_bfla_and_auth_chains(
+    bfla_endpoints: list[dict[str, Any]],
+    tokens: list[dict[str, Any]],
+    credentials: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    chains: list[dict[str, Any]] = []
+    auth_prims = tokens + credentials
+    for bfla in bfla_endpoints:
+        if auth_prims:
+            chains.extend(
+                _build_chain_candidate(
+                    chain_type="bfla_to_privilege_escalation",
+                    title="BFLA Privileged Route + Token -> Vertical Privilege Escalation",
+                    target_severity="high",
+                    primitives=[bfla, auth],
+                    steps=[
+                        f"1. Target administrative route at '{bfla.get('source_surface')}'.",
+                        f"2. Present non-admin credential or token '{auth.get('value')}'.",
+                        "3. Verify privileged administrative action executes or returns data.",
+                    ],
+                    verification_oracle=(
+                        "Administrative endpoint responds 200 OK without 403 Forbidden."
+                    ),
+                    recommended_skills=[
+                        "attack_chaining",
+                        "broken_function_level_authorization",
+                    ],
+                )
+                for auth in auth_prims
+            )
+        else:
+            chains.append(
+                _build_chain_candidate(
+                    chain_type="bfla_unauthenticated_access",
+                    title="BFLA Administrative Route Exposed -> Vertical Access Verification",
+                    target_severity="high",
+                    primitives=[bfla],
+                    steps=[
+                        f"1. Target administrative route '{bfla.get('source_surface')}'.",
+                        "2. Probe with unprivileged or anonymous request.",
+                        "3. Verify whether functional access is granted without admin role.",
+                    ],
+                    verification_oracle=(
+                        "Endpoint executes administrative function without admin authorization."
+                    ),
+                    recommended_skills=["attack_chaining", "broken_function_level_authorization"],
+                )
+            )
+    return chains
+
+
+def _synthesize_shadow_and_race_chains(
+    shadows: list[dict[str, Any]],
+    races: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    chains: list[dict[str, Any]] = [
+        _build_chain_candidate(
+            chain_type="shadow_api_regression_exploitation",
+            title=f"Shadow / Deprecated API Exposure at {sh.get('source_surface')}",
+            target_severity="high",
+            primitives=[sh],
+            steps=[
+                f"1. Target deprecated or shadow endpoint '{sh.get('source_surface')}'.",
+                (
+                    "2. Probe for authentication regressions, missing rate-limits, or legacy "
+                    "parameter handling."
+                ),
+                (
+                    "3. Test whether deprecated route accesses live database state without "
+                    "modern protections."
+                ),
+            ],
+            verification_oracle=(
+                "Shadow API responds with data or allows operations blocked on modern endpoints."
+            ),
+            recommended_skills=["attack_chaining", "shadow_api", "idor"],
+        )
+        for sh in shadows
+    ]
+    chains.extend(
+        _build_chain_candidate(
+            chain_type="race_condition_concurrency_attack",
+            title=f"TOCTOU Race Condition Exploitation at {rc.get('source_surface')}",
+            target_severity="high",
+            primitives=[rc],
+            steps=[
+                f"1. Target state mutation endpoint '{rc.get('source_surface')}'.",
+                (
+                    "2. Send synchronized HTTP/2 single-packet burst or last-byte parallel "
+                    "requests via send_race_burst."
+                ),
+                (
+                    "3. Verify duplicate state transition, multiple coupon redemptions, or "
+                    "limit bypass."
+                ),
+            ],
+            verification_oracle=(
+                "Multiple requests succeed beyond intended limit or balance allows overdraft."
+            ),
+            recommended_skills=["attack_chaining", "race_conditions"],
+        )
+        for rc in races
+    )
+    return chains
+
+
 @function_tool(strict_mode=False)
 def synthesize_attack_chains(
     focus_primitive_id: str | None = None,
@@ -622,6 +852,8 @@ def synthesize_attack_chains(
         ptype = str(p.get("primitive_type", "other"))
         by_type.setdefault(ptype, []).append(p)
 
+    file_prims = by_type.get("file_read_primitive", []) + by_type.get("lfi_readable_file", [])
+
     chains: list[dict[str, Any]] = []
     chains.extend(
         _synthesize_redirect_chains(
@@ -633,7 +865,7 @@ def synthesize_attack_chains(
         _synthesize_uuid_and_secret_chains(
             by_type.get("leaked_uuid", []),
             by_type.get("leaked_secret", []),
-            by_type.get("file_read_primitive", []),
+            file_prims,
         )
     )
     chains.extend(
@@ -641,6 +873,19 @@ def synthesize_attack_chains(
             by_type.get("cors_reflection", []),
             by_type.get("mass_assignment_field", []),
             by_type.get("cspt_sink", []),
+        )
+    )
+    chains.extend(
+        _synthesize_bfla_and_auth_chains(
+            by_type.get("bfla_endpoint", []),
+            by_type.get("leaked_token", []),
+            by_type.get("compromised_credential", []),
+        )
+    )
+    chains.extend(
+        _synthesize_shadow_and_race_chains(
+            by_type.get("shadow_api_endpoint", []),
+            by_type.get("race_condition", []),
         )
     )
     chains.extend(_synthesize_workflow_chains(workflows_snapshot))

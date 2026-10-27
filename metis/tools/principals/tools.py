@@ -26,6 +26,12 @@ from urllib.parse import parse_qs, urlsplit
 
 from agents import RunContextWrapper, function_tool
 
+from metis.tools.principals.erg import (
+    clear_erg,
+    hydrate_erg_from_disk,
+    register_canary_callback,
+    substitute_omni_zone_ids,
+)
 from metis.tools.proxy import caido_api
 from metis.tools.proxy.tools import _call as _caido_call
 from metis.tools.proxy.tools import _ctx_client
@@ -36,6 +42,19 @@ logger = logging.getLogger(__name__)
 _principals_storage: dict[str, dict[str, Any]] = {}
 _principals_lock = threading.RLock()
 _principals_path: Path | None = None
+
+
+def _add_principal_canary(p_name: str, canary: str) -> None:
+    with _principals_lock:
+        prec = _principals_storage.get(p_name.strip().lower())
+        if prec is not None:
+            canaries = list(prec.get("owned_canaries") or [])
+            if canary not in canaries:
+                canaries.append(canary)
+                prec["owned_canaries"] = canaries
+
+
+register_canary_callback(_add_principal_canary)
 
 _AUTH_HEADER_NAMES: frozenset[str] = frozenset(
     {
@@ -60,6 +79,7 @@ def clear_principals() -> None:
     """Clear all registered principals."""
     with _principals_lock:
         _principals_storage.clear()
+    clear_erg()
 
 
 def hydrate_principals_from_disk(state_dir: Path) -> None:
@@ -92,6 +112,7 @@ def hydrate_principals_from_disk(state_dir: Path) -> None:
             _principals_path,
             len(_principals_storage),
         )
+    hydrate_erg_from_disk(state_dir)
 
 
 def _persist_locked() -> None:
@@ -387,7 +408,10 @@ def _classify_2xx_probe(
         and unauth_body is not None
         and (
             (leaked_canaries and unauth_canaries == leaked_canaries)
-            or (not canaries and unauth_body.strip() == attacker_body.strip())
+            or (
+                unauth_body.strip() == attacker_body.strip()
+                and (not canaries or owner_body.strip() == attacker_body.strip())
+            )
         )
     ):
         return {
@@ -461,12 +485,19 @@ def analyze_differential_responses(
     unauth_canaries = [c for c in canaries if unauth_body is not None and c in (unauth_body or "")]
 
     if attacker_status in {401, 403, 404}:
-        return {
+        res = {
             "verdict": "enforced",
             "is_vulnerable": False,
             "reason": f"Cross-principal request was rejected with HTTP {attacker_status}.",
             "leaked_canaries": [],
         }
+        if attacker_status == 403:
+            res["bypass_advisory"] = (
+                "403 Forbidden confirms resource exists behind an access control gate. "
+                "Invoke test_403_bypass to test path normalization desync and reverse proxy "
+                "trust headers before declaring the endpoint soundly enforced."
+            )
+        return res
 
     if 200 <= attacker_status < 300:
         verdict = _classify_2xx_probe(
@@ -483,7 +514,7 @@ def analyze_differential_responses(
         if verdict is not None:
             return verdict
 
-    return {
+    inc_res = {
         "verdict": "inconclusive",
         "is_vulnerable": False,
         "reason": (
@@ -492,6 +523,13 @@ def analyze_differential_responses(
         ),
         "leaked_canaries": leaked_canaries,
     }
+    if attacker_status in (400, 422, 415):
+        inc_res["bypass_advisory"] = (
+            f"HTTP {attacker_status} indicates parser/schema rejection. "
+            "Invoke adapt_400_request to parse error diagnostics and auto-repair "
+            "the request to reach application logic."
+        )
+    return inc_res
 
 
 def _merge_canaries(
@@ -903,12 +941,15 @@ async def replay_across_principals(
     attacker_principal: str,
     include_unauth: bool = True,
     extra_owner_canaries: list[str] | None = None,
+    substitute_entities: bool = False,
 ) -> str:
-    """Actively replay a captured Caido HTTP request across owner, attacker, and unauth sessions.
+    """Execute deep single-endpoint differential authorization replay across authenticated sessions.
 
-    Fetches ``request_id`` from Caido, resolves the best-matching origin session
-    (subdomain or parent domain) for ``owner_principal`` and ``attacker_principal``,
-    dispatches the replays via Caido, and runs deterministic BOLA/IDOR verification.
+    Dispatches synchronized replays across owner, attacker, and unauthenticated sessions via
+    Caido with automatic anti-CSRF token handling and canary leak detection. When
+    ``substitute_entities=True``, automatically swaps owner object IDs with attacker object
+    IDs across URL paths, queries, custom headers, and JSON request bodies using the Entity
+    Relationship Graph (ERG).
 
     Args:
         request_id: Caido request ID (from ``list_requests``) to replay across principals.
@@ -918,6 +959,8 @@ async def replay_across_principals(
             to rule out public endpoints. Default ``True``.
         extra_owner_canaries: Optional additional private strings/IDs belonging to the
             owner to check for leakage in the attacker response.
+        substitute_entities: Whether to swap owner entity IDs with attacker entity IDs using
+            the Entity Relationship Graph (ERG). Default ``False``.
     """
     owner_rec = get_principal_record(owner_principal)
     attacker_rec = get_principal_record(attacker_principal)
@@ -955,13 +998,22 @@ async def replay_across_principals(
         full_url = caido_api.full_url_from_components(orig.request, components, {})
 
         async def _send_for(rec: dict[str, Any] | None) -> dict[str, Any]:
-            hdrs = _overlay_principal_headers(components["headers"], rec, target_url=full_url)
+            target_url = full_url
+            hdrs = _overlay_principal_headers(components["headers"], rec, target_url=target_url)
             body = components["body"]
             if rec is not None and rec.get("name") != owner_rec.get("name"):
                 hdrs, body = _substitute_principal_tokens(hdrs, body, owner_rec, rec)
+                if substitute_entities:
+                    target_url, hdrs, body, _ = substitute_omni_zone_ids(
+                        url=target_url,
+                        headers=hdrs,
+                        body=body,
+                        source_principal=owner_rec["name"],
+                        target_principal=rec["name"],
+                    )
             conn, raw_bytes = caido_api.build_raw_request(
                 method=components["method"],
-                url=full_url,
+                url=target_url,
                 headers=hdrs,
                 body=body,
             )
@@ -1060,6 +1112,7 @@ async def _audit_single_request(
     attacker_rec: dict[str, Any],
     include_unauth: bool,
     canaries: list[str],
+    substitute_entities: bool = False,
 ) -> dict[str, Any] | None:
     """Audit one request across owner, attacker, and unauth principals."""
     orig = await caido_api.get_request_with_client(caido_client, req_id, part="request")
@@ -1070,13 +1123,22 @@ async def _audit_single_request(
     full_url = caido_api.full_url_from_components(orig.request, components, {})
 
     async def _send_for(rec: dict[str, Any] | None) -> dict[str, Any]:
-        hdrs = _overlay_principal_headers(components["headers"], rec, target_url=full_url)
+        target_url = full_url
+        hdrs = _overlay_principal_headers(components["headers"], rec, target_url=target_url)
         body = components["body"]
         if rec is not None and rec.get("name") != owner_rec.get("name"):
             hdrs, body = _substitute_principal_tokens(hdrs, body, owner_rec, rec)
+            if substitute_entities:
+                target_url, hdrs, body, _ = substitute_omni_zone_ids(
+                    url=target_url,
+                    headers=hdrs,
+                    body=body,
+                    source_principal=owner_rec["name"],
+                    target_principal=rec["name"],
+                )
         conn, raw_bytes = caido_api.build_raw_request(
             method=components["method"],
-            url=full_url,
+            url=target_url,
             headers=hdrs,
             body=body,
         )
@@ -1136,13 +1198,16 @@ async def audit_access_matrix(
     attacker_principal: str,
     include_unauth: bool = True,
     extra_owner_canaries: list[str] | None = None,
+    substitute_entities: bool = False,
 ) -> str:
-    """Audit captured HTTP endpoints across owner, attacker, and unauth principals in batch.
+    """Run automated differential authorization matrix testing across all authenticated personas.
 
-    Iterates through candidate ``request_ids``, automatically resolves origin-scoped
-    credentials for ``owner_principal`` and ``attacker_principal``, replays them via
-    Caido, and groups results into vulnerable BOLA/IDOR endpoints, properly enforced
-    endpoints, and public resources.
+    Essential primary tool for discovering BOLA/IDOR, tenant isolation bypasses, and horizontal
+    privilege escalation in multi-tenant SaaS applications. Iterates through candidate
+    ``request_ids``, automatically resolves origin-scoped credentials for ``owner_principal`` and
+    ``attacker_principal``, replays them via Caido, evaluates responses against registered canaries
+    and ERG entity mappings, and groups results into verified vulnerable BOLA/IDOR endpoints,
+    properly enforced endpoints, and public resources.
 
     Args:
         request_ids: List of Caido request IDs to audit (up to 50 per call).
@@ -1152,6 +1217,8 @@ async def audit_access_matrix(
             Default ``True``.
         extra_owner_canaries: Optional additional private strings/IDs belonging to the
             owner to check for leakage in attacker responses.
+        substitute_entities: Whether to swap owner entity IDs with attacker entity IDs using
+            the Entity Relationship Graph (ERG). Default ``False``.
     """
     owner_rec = get_principal_record(owner_principal)
     attacker_rec = get_principal_record(attacker_principal)
@@ -1194,6 +1261,7 @@ async def audit_access_matrix(
                 attacker_rec=attacker_rec,
                 include_unauth=include_unauth,
                 canaries=canaries,
+                substitute_entities=substitute_entities,
             )
             if rec is not None:
                 results.append(rec)
@@ -1206,9 +1274,20 @@ async def audit_access_matrix(
 
     vulnerable_endpoints = [r for r in matrix_results if r["is_vulnerable"]]
     enforced_endpoints = [
-        r for r in matrix_results if r["verdict"] in {"enforced", "attacker_denied"}
+        r
+        for r in matrix_results
+        if r["verdict"] in {
+            "enforced",
+            "enforced_no_canary_leak",
+            "false_positive_silent_enforcement",
+            "attacker_denied",
+        }
     ]
-    public_endpoints = [r for r in matrix_results if r["verdict"] == "public_resource"]
+    public_endpoints = [
+        r
+        for r in matrix_results
+        if r["verdict"] in {"public_resource", "false_positive_public_resource"}
+    ]
     inconclusive_endpoints = [
         r
         for r in matrix_results

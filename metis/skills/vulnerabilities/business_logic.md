@@ -137,26 +137,33 @@ Business logic flaws exploit intended functionality to violate domain invariants
 In mature enterprise applications, business logic flaws are rarely uncovered through single-shot payload firing. They require disciplined workflow state tracking, parameter variance, concurrency bursts, and format transmutation.
 
 ### 1. Multi-Step Workflow Mapping and State Recording
-Whenever probing multi-stage transactions (e.g. checkout, checkout coupon application, KYC verification, refund flows, subscription downgrades):
+Whenever probing multi-stage transactions (e.g. checkout, coupon application, KYC verification, refund flows, subscription downgrades):
 - Record each step as it executes using `record_workflow_state`:
-  ```json
+  ```python
   record_workflow_state(
-    workflow_id="order_checkout_01",
+    workflow_name="order_checkout",
+    step_index=2,
     step_name="apply_coupon",
-    request_id=104,
-    parameters={"coupon_code": "PROMO50", "cart_total": 100.00}
+    endpoint="/api/v1/checkout/coupon",
+    method="POST",
+    required_params={"coupon_code": "PROMO50", "cart_total": 100.00}
   )
   ```
-- Inspect active workflows using `list_workflow_states(workflow_id="order_checkout_01")` to review the full transition graph.
-- Execute `synthesize_attack_chains()` to automatically generate:
+- Inspect active workflows using `list_workflow_states(workflow_name="order_checkout")` to review the full transition graph.
+- Execute `synthesize_attack_chain()` to automatically synthesize:
   - **Step-Skipping Candidates**: Attempting final authorization or capture while omitting intermediate payment or verification steps.
   - **Parameter-Tampering Candidates**: Altering financial amounts or product quantities in subsequent steps after price verification has passed.
 
-### 2. Concurrency & Synchronized Race Bursts
+### 2. Concurrency & HTTP/2 Single-Packet Bursts
 For operations involving finite shared counters, single-use vouchers, or transfer balances:
 - Capture the state-changing request in Caido.
-- Invoke `send_race_burst(request_ids=[req_id, req_id, ...], synchronize_last_byte=True)` to release concurrent requests simultaneously at the network layer.
+- Invoke `send_race_burst(request_ids=[req_id, ...], protocol="h2", concurrency=20)` to release 20+ multiplexed requests in a single TCP packet over HTTP/2 with 0ms network jitter.
 - Verify whether duplicate credits, multiple voucher redemptions, or limit overruns were processed before atomic locks updated the ledger.
+
+### 2b. Semantic Parameter & Mass Assignment Tampering
+- On workflow state transitions (e.g. user signup, subscription checkout, role change, profile update), call `test_mass_assignment(request_id=...)` to test whether injecting hidden administrative attributes (`role: "admin"`, `tier: "enterprise"`, `verified: true`, `is_admin: true`) alters backend state.
+- Test `test_json_schema_tampering(request_id=..., target_parameter="quantity", mutation_type="null_injection")` or type-flipping on numeric fields to bypass validation gates.
+- Test Metered Billing & Subscription Abuse: On billing or seat allocation endpoints, test negative values (`quantity: -1`), zero-cost upgrades (`plan_id: "enterprise"`, `amount: 0.00`), and seat over-allocation.
 
 ### 3. Zonal Transmutation & Parser Differentials
 When edge gateways or WAFs filter discount parameters, negative values, or oversized integers:

@@ -1870,6 +1870,40 @@ _FUZZ_PROBES: tuple[dict[str, Any], ...] = (
     {"vulnerability": "lfi", "payload": "..\\..\\..\\..\\windows\\win.ini", "desc": "Win.ini LFI"},
     # XSS context break
     {"vulnerability": "xss", "payload": "'\"><metis_xss_probe>", "desc": "Context-breaking tag"},
+    {
+        "vulnerability": "xss",
+        "payload": '"><svg/onload=metis_xss_probe>',
+        "desc": "SVG onload probe",
+    },
+    # WAF-evading SQLi arithmetic & string concat probes
+    {"vulnerability": "sqli", "payload": "1' AND 2>1-- -", "desc": "WAF-evading boolean SQLi"},
+    {"vulnerability": "sqli", "payload": "' || '' || '", "desc": "SQL string concat probe"},
+    # Additional polymorphic SSTI probes
+    {"vulnerability": "ssti", "payload": "{{7*7}}", "desc": "Jinja2/Twig math 7*7 (49)"},
+    {"vulnerability": "ssti", "payload": "${7*7}", "desc": "EL/Freemarker math 7*7 (49)"},
+    {"vulnerability": "ssti", "payload": "{{1337*2}}", "desc": "SSTI math probe (2674)"},
+    # WAF-evading Command Injection probes
+    {
+        "vulnerability": "cmd_injection",
+        "payload": "||echo${IFS}metis_probe_8472",
+        "desc": "IFS space bypass",
+    },
+    {
+        "vulnerability": "cmd_injection",
+        "payload": "%0aecho metis_probe_8472%0a",
+        "desc": "Newline separator",
+    },
+    # URL-encoded LFI traversal probes
+    {
+        "vulnerability": "lfi",
+        "payload": "..%2f..%2f..%2f..%2fetc/passwd",
+        "desc": "Encoded slash LFI",
+    },
+    {
+        "vulnerability": "lfi",
+        "payload": "....//....//....//windows/win.ini",
+        "desc": "Nested win.ini LFI",
+    },
 )
 
 
@@ -1922,20 +1956,27 @@ def _extract_fuzz_anomalies(
             )
 
         # 2. SSTI evaluation
-        if v_class == "ssti" and "6776" in p_body and "6776" not in base_body:
-            anomalies.append(
-                {
-                    "vulnerability_class": "ssti",
-                    "confidence": "high",
-                    "payload": payload_str,
-                    "request_id": item.get("request_id"),
-                    "indicator": "Mathematical 77*88 evaluated to 6776 in response",
-                    "diff": {
-                        "status_code": item["status_code"],
-                        "length_delta": diff.get("length_delta"),
-                    },
-                }
-            )
+        ssti_tokens = (
+            ("6776", "Mathematical 77*88 evaluated to 6776 in response"),
+            ("49", "Mathematical 7*7 evaluated to 49 in response"),
+            ("2674", "Mathematical 1337*2 evaluated to 2674 in response"),
+        )
+        for token, indicator_desc in ssti_tokens:
+            if v_class == "ssti" and token in p_body and token not in base_body:
+                anomalies.append(
+                    {
+                        "vulnerability_class": "ssti",
+                        "confidence": "high",
+                        "payload": payload_str,
+                        "request_id": item.get("request_id"),
+                        "indicator": indicator_desc,
+                        "diff": {
+                            "status_code": item["status_code"],
+                            "length_delta": diff.get("length_delta"),
+                        },
+                    }
+                )
+                break
 
         # 3. Command Injection canary
         if (
@@ -2041,7 +2082,7 @@ def _extract_fuzz_anomalies(
 
 
 @function_tool(timeout=120)
-async def fuzz_parameter(
+async def fuzz_parameter(  # noqa: PLR0915
     ctx: RunContextWrapper,
     request_id: str,
     parameter_name: str,
@@ -2132,7 +2173,37 @@ async def fuzz_parameter(
             request_id=request_id,
         )
 
-        return {
+        waf_blocked_probes = [
+            p
+            for p in probe_results
+            if (p.get("diff") or {}).get("waf_detection", {}).get("blocked_by_waf")
+            or (
+                p.get("status_code") in (403, 406, 429)
+                and base_status not in (403, 406, 429)
+            )
+        ]
+        waf_blocked = len(waf_blocked_probes) >= max(3, int(len(probe_results) * 0.35))
+        waf_vendor = "WAF / Gateway Filter"
+        if waf_blocked:
+            for p in waf_blocked_probes:
+                w = (p.get("diff") or {}).get("waf_detection")
+                if w and w.get("waf_provider"):
+                    waf_vendor = str(w["waf_provider"])
+                    break
+
+        summary_msg = (
+            f"Fuzzing completed: {len(anomalies)} high-signal anomal(ies) detected across "
+            f"{len(probe_results)} probes."
+        )
+        if waf_blocked and not anomalies:
+            summary_msg = (
+                f"Fuzzing interrupted by WAF: {len(waf_blocked_probes)}/{len(probe_results)} "
+                f"probes blocked by {waf_vendor} (HTTP 403/406/429). The parameter cannot "
+                "be confirmed secure. Switch to zonal transmutation (e.g. repeat_request "
+                "with transmute_zone='multipart' or 'json') or generate_waf_evasion_variants."
+            )
+
+        result_payload: dict[str, Any] = {
             "success": True,
             "target_parameter": parameter_name,
             "parameter_location": parameter_location,
@@ -2140,11 +2211,20 @@ async def fuzz_parameter(
             "baseline_length": len(base_body),
             "total_probes_evaluated": len(probe_results),
             "anomalies_detected": anomalies,
-            "summary": (
-                f"Fuzzing completed: {len(anomalies)} high-signal anomal(ies) detected across "
-                f"{len(probe_results)} probes."
-            ),
+            "summary": summary_msg,
         }
+        if waf_blocked:
+            result_payload["waf_detection"] = {
+                "blocked_by_waf": True,
+                "waf_provider": waf_vendor,
+                "probes_blocked": len(waf_blocked_probes),
+                "total_probes": len(probe_results),
+                "recommended_action": (
+                    "Replay payloads via zonal transmutation (multipart form-data) "
+                    "or apply generate_waf_evasion_variants."
+                ),
+            }
+        return result_payload
 
     try:
         res = await _call(client, _do_fuzz)

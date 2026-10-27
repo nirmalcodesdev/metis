@@ -61,6 +61,11 @@ from metis.tools.primitives.tools import (
     record_workflow_state,
     synthesize_attack_chains,
 )
+from metis.tools.principals import (
+    list_principal_entities,
+    map_entity_relationship,
+    record_principal_entity,
+)
 from metis.tools.principals.tools import (
     audit_access_matrix,
     evaluate_differential_access,
@@ -69,10 +74,18 @@ from metis.tools.principals.tools import (
     register_principal,
     replay_across_principals,
 )
+from metis.tools.proxy.bypass_403 import test_403_bypass
 from metis.tools.proxy.origin_discovery import (
     discover_origin_ip,
     harvest_browser_telemetry_cookies,
 )
+from metis.tools.proxy.schema_oracle import adapt_400_request
+from metis.tools.proxy.semantic_mutations import (
+    test_http_parameter_pollution,
+    test_json_schema_tampering,
+    test_mass_assignment,
+)
+from metis.tools.proxy.source_maps import harvest_source_maps
 from metis.tools.proxy.tools import (
     audit_graphql_surface,
     audit_ssrf_boundary,
@@ -686,6 +699,9 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     evaluate_differential_access,
     replay_across_principals,
     audit_access_matrix,
+    record_principal_entity,
+    list_principal_entities,
+    map_entity_relationship,
     record_primitive,
     list_primitives,
     synthesize_attack_chains,
@@ -713,10 +729,16 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     view_request,
     repeat_request,
     fuzz_parameter,
+    test_mass_assignment,
+    test_json_schema_tampering,
+    test_http_parameter_pollution,
+    test_403_bypass,
+    adapt_400_request,
     discover_api_surface,
     audit_graphql_surface,
     audit_ssrf_boundary,
     extract_endpoints_from_js,
+    harvest_source_maps,
     generate_waf_evasion_variants,
     discover_origin_ip,
     harvest_browser_telemetry_cookies,
@@ -784,6 +806,7 @@ VALID_AGENT_ROLES: tuple[str, ...] = (
     "validation",
     "reporting",
     "general",
+    "solver",
 )
 
 _COORDINATOR_EXCLUDED_TOOLS: frozenset[str] = frozenset(
@@ -794,6 +817,11 @@ _COORDINATOR_EXCLUDED_TOOLS: frozenset[str] = frozenset(
         "delete_vulnerability_report",
         "repeat_request",
         "fuzz_parameter",
+        "test_mass_assignment",
+        "test_json_schema_tampering",
+        "test_http_parameter_pollution",
+        "test_403_bypass",
+        "adapt_400_request",
         "replay_across_principals",
         "audit_access_matrix",
         "send_race_burst",
@@ -832,6 +860,8 @@ def _infer_role_from_name(name: str) -> str:
         return "validation"
     if any(k in lowered for k in ("discover", "recon", "scout", "enum")):
         return "discovery"
+    if any(k in lowered for k in ("solver", "specialist", "tester", "worker")):
+        return "solver"
     return "general"
 
 
@@ -857,7 +887,7 @@ def _filter_tools_for_role(
     report_tool_name: str,
 ) -> list[Tool]:
     """Filter base tools according to the agent's assigned role."""
-    if role is None or role == "general":
+    if role is None or role in {"general", "solver"}:
         return list(tools)
     if role == "coordinator":
         excluded = _COORDINATOR_EXCLUDED_TOOLS | {report_tool_name}

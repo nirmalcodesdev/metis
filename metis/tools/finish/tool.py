@@ -20,7 +20,7 @@ _CORE_HIGH_IMPACT_CLASSES: dict[str, dict[str, Any]] = {
         "display_name": (
             "IDOR/BOLA (Insecure Direct Object Reference / Broken Object Level Authorization)"
         ),
-        "cwe_numbers": frozenset({"639", "284", "285", "862", "863"}),
+        "cwe_numbers": frozenset({"639", "284", "285", "862", "863", "915"}),
         "keywords": (
             "idor",
             "bola",
@@ -31,6 +31,8 @@ _CORE_HIGH_IMPACT_CLASSES: dict[str, dict[str, Any]] = {
             "broken authorization",
             "privilege escalation",
             "access control",
+            "mass assignment",
+            "mass_assignment",
         ),
     },
     "sqli": {

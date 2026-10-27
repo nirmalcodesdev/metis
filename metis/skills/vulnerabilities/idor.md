@@ -32,10 +32,11 @@ evidence, and document horizontal, vertical, and cross-tenant IDOR vulnerabiliti
    - Sending a modification request as `user_b` and getting `200 OK` is not sufficient.
    - You MUST re-query the resource as `user_a` and confirm that `user_a`'s data was modified or
      deleted.
-4. **Use Built-In Metis Principal Vault Tools**:
-   - Query `list_principals()` to retrieve stored credentials.
-   - Use `audit_access_matrix(request_ids=[...], owner_principal="user_b", attacker_principal="user_a")` to audit candidate endpoints in batch across authenticated sessions without manual one-by-one turns.
-   - Use `replay_across_principals` for detailed single-request BOLA/IDOR deep dives with canary leakage tracking.
+4. **Use Built-In Metis Principal Vault & ERG Tools**:
+   - Query `list_principals()` to retrieve stored credentials across personas.
+   - Populate the **Entity Relationship Graph (ERG)**: Call `record_principal_entity(principal_name="user_b", entity_type="invoice", entity_id="inv_123")` for owner resources, and for attacker resources. This automatically registers private IDs as canaries and maps cross-tenant entity pairs.
+   - Use `audit_access_matrix(request_ids=[...], owner_principal="user_b", attacker_principal="user_a", substitute_entities=True)`: Audits candidate endpoints in batch across authenticated sessions. Setting `substitute_entities=True` automatically executes omni-zone ID substitution across URL paths, queries, custom headers, and JSON bodies.
+   - Use `replay_across_principals(request_id=..., owner_principal="user_b", attacker_principal="user_a", substitute_entities=True)` for detailed single-request deep dives with automatic anti-CSRF token synchronization and canary leak detection.
    - Capture Caido `http_exchange_ids` for owner baseline and attacker probes to attach to `create_vulnerability_report`.
 
 ---
@@ -140,18 +141,16 @@ When naive object-level authorization checks block direct replacement, test comm
   - Convert request to `application/x-www-form-urlencoded` using `repeat_request(request_id, modifications={"transmute_zone": "form"})`
   - Check whether legacy body parsers bypass authorization filters while mutating the database.
 
-### 2b. Dynamic Token Correlation & Replay Across Principals
-- When replaying requests across distinct principals using `replay_across_principals(request_id, principal_id)`:
-  - Metis automatically swaps both authentication headers/cookies AND injects the target principal's `csrf_token`.
-  - In mature environments with anti-CSRF or tenant binding, manual header copying often fails due to token mismatch; `replay_across_principals` ensures full token consistency across sessions.
-- Use `extract_endpoints_from_js` on frontend bundles to discover unlinked IDOR endpoints and resource parameter keys.
+### 2b. Dynamic Token Correlation & Omni-Zone ERG Replay
+- When replaying requests across distinct principals using `replay_across_principals`:
+  - Metis automatically swaps authentication headers/cookies AND injects the target principal's `csrf_token`.
+  - With `substitute_entities=True`, Metis substitutes identifiers across Zone 1 (Path), Zone 2 (Query), Zone 3 (Headers e.g. `X-User-ID`), and Zone 4 (JSON & raw bodies) using the Entity Relationship Graph.
+- **Source Map Route Mining**: Call `harvest_source_maps(script_url=...)` on client `.js` bundles to unpack original TypeScript sources, exposing unlinked IDOR routes (`/api/v1/workspaces/{id}/audit_logs`), hidden parameter keys, and UUID schemas that standard crawlers miss.
 
-### 3. Parameter Pollution & Array Smuggling
-- **HTTP Parameter Pollution**: Send `GET /api/documents?id=1002&id=1001` (attacker ID first,
-  victim ID second, or vice versa).
-- **Array Wrapping**: Send `{"id": [1001]}` instead of `{"id": 1001}`.
-- **Batch Endpoints**: Send `{"ids": [1002, 1001]}` where the authorization middleware only
-  checks ownership of the first element (`1002`).
+### 3. Automated Semantic Mutation & Array Smuggling
+- **Automated HTTP Parameter Pollution**: Use `test_http_parameter_pollution(request_id=..., parameter="id", probe_value="1001")` to test query vs body parameter precedence and bypass authorization gateways.
+- **JSON Schema Tampering & Array Wrapping**: Use `test_json_schema_tampering(request_id=..., target_parameter="id", mutation_type="array_wrap")` to send `{"id": [1001]}`. Many frameworks bypass authorization middleware when receiving an array while the database query executes `WHERE id IN (...)`.
+- **Batch & Bulk Endpoints**: Test `{"ids": [1002, 1001]}` where authorization middleware only checks ownership of the first element (`1002`) while the worker processes all entries.
 
 ### 4. Case Variation & Composite Keys
 - Parameter casing: `userId`, `userid`, `USER_ID`, `user_id`.

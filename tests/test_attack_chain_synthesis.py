@@ -221,3 +221,59 @@ async def test_link_nonexistent_primitive_fails() -> None:
     link_res = await _call_link("prim-nonexistent", "vuln-0001")
     assert link_res["success"] is False
     assert "does not exist" in link_res["error"]
+
+
+@pytest.mark.asyncio
+async def test_skill_defined_primitives_record_and_synthesize_chains() -> None:
+    # 1. Test lfi_readable_file from path_traversal_lfi_rfi skill
+    lfi = await _call_record(
+        primitive_type="lfi_readable_file",
+        value="/etc/passwd",
+        source_surface="GET /api/file?path=",
+        description="Arbitrary file read",
+    )
+    assert lfi["success"] is True
+
+    # 2. Test bfla_endpoint and leaked_token
+    bfla = await _call_record(
+        primitive_type="bfla_endpoint",
+        value="/api/admin/roles",
+        source_surface="GET /api/admin/roles",
+        description="Privileged admin endpoint reachable",
+    )
+    assert bfla["success"] is True
+
+    tok = await _call_record(
+        primitive_type="leaked_token",
+        value="eyJhbGciOiJIUzI1NiIsIn...",
+        source_surface="GET /app.js",
+        description="Low-privilege JWT token",
+    )
+    assert tok["success"] is True
+
+    # 3. Test race_condition and shadow_api_endpoint
+    rc = await _call_record(
+        primitive_type="race_condition",
+        value="POST /api/coupons/apply",
+        source_surface="POST /api/coupons/apply",
+        description="Coupon application endpoint susceptible to race",
+    )
+    assert rc["success"] is True
+
+    sh = await _call_record(
+        primitive_type="shadow_api_endpoint",
+        value="/v1/users",
+        source_surface="GET /v1/users",
+        description="Unauthenticated legacy API",
+    )
+    assert sh["success"] is True
+
+    # 4. Synthesize attack chains across all of them
+    synth = await _call_synthesize()
+    assert synth["success"] is True
+    chain_types = {c["chain_type"] for c in synth["chains"]}
+
+    assert "lfi_to_secret_recovery_and_rce" in chain_types
+    assert "bfla_to_privilege_escalation" in chain_types
+    assert "race_condition_concurrency_attack" in chain_types
+    assert "shadow_api_regression_exploitation" in chain_types

@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _CHECKPOINT_TAG = "<conversation-checkpoint>"
-_TOOL_OUTPUT_MAX_CHARS = 2_000
+_TOOL_OUTPUT_MAX_CHARS = 3_000
 _MIN_ITEMS_TO_COMPACT = 6
 _HEAD_TRUNCATED_MARKER = "\n\n[... older conversation omitted to fit the summary request ...]\n\n"
 
@@ -104,9 +104,9 @@ never merge, deduplicate, generalise, or omit distinct findings, credentials, \
 or dead ends, even if they seem minor or repetitive. If the source mentions \
 five vulnerabilities, list five. Copy exact values verbatim: URLs, endpoints, \
 file paths, parameters, payloads, credentials, tokens, keys, hashes, cracked \
-passwords, software versions, and error messages — never paraphrase or \
-placeholder them. Do not invent anything and do not describe this compaction \
-process.
+passwords, software versions, Caido request IDs, entity IDs, and error messages — \
+never paraphrase or placeholder them. Do not invent anything and do not describe \
+this compaction process.
 
 Return Markdown with exactly these sections:
 
@@ -115,16 +115,25 @@ The overall goal and target scope.
 
 ## Vulnerabilities & Findings
 One bullet per DISTINCT vulnerability or finding (SQLi, XSS, SSRF, auth bypass, \
-misconfig, etc.). For each: type, exact location (URL/endpoint/param/file), the \
-verbatim payload or proof, confirmation status, and impact. List them all.
+IDOR/BOLA, race condition, mass assignment, misconfig, etc.). For each: type, \
+exact location (URL/endpoint/param/file), Caido request ID(s), the verbatim \
+payload or proof, confirmation status, and impact. List them all.
+
+## Entity Relationships & Exploit Primitives
+- Entity IDs & Ownership: User IDs, Tenant IDs, Org IDs, and resource IDs \
+mapped to each principal/persona.
+- Active Exploit Primitives: Discovered primitive IDs, types, endpoints, and \
+discovered parameter candidates (e.g. shadow endpoints, race targets, SSRF, \
+mass assignment vectors). Write "(none)" if none.
 
 ## Credentials & Secrets
-One bullet per credential, secret, API key, token, hash, or cracked password, \
-copied verbatim with where it applies. Write "(none)" only if truly none.
+One bullet per credential, secret, API key, token, session cookie, hash, or \
+cracked password, copied verbatim with where it applies and which principal it \
+authenticates. Write "(none)" only if truly none.
 
 ## System & Recon Details
-Architecture, tech stack, versions, discovered endpoints/paths/params, and \
-other weak points worth keeping.
+Architecture, tech stack, versions, discovered endpoints/paths/params, Caido \
+request IDs of key traffic exchanges, and other weak points worth keeping.
 
 ## Work State
 - Completed: what has been verified or finished.

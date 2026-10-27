@@ -44,18 +44,28 @@ mass data access, with evidence:
 - Compromise of signing keys, control-plane credentials, or credentials
   granting broad infrastructure access.
 - Complete cross-tenant isolation failure in a multi-tenant system.
+- Direct financial manipulation, balance exhaustion, or ledger corruption via
+  concurrency / race condition (e.g., currency duplication, payment bypass).
+- Tenant-level administrative account takeover via mass assignment or
+  BOLA/IDOR without prior privileged access.
 
 Factors that push a high up to critical: no authentication required,
 internet reachable, zero user interaction, wormable/self-propagating,
-or the impact spans all tenants rather than one.
+direct financial impact, or the impact spans all tenants rather than one.
 
 ## High
 
 - Authenticated RCE, or RCE requiring a common non-privileged role.
 - Privilege escalation crossing a real trust boundary (user → admin,
   tenant → tenant, read → write on protected objects).
-- Object-level authorization failures exposing or modifying other users'
-  sensitive data at scale.
+- Object-level authorization failures (IDOR/BOLA) exposing or modifying
+  other users' sensitive data or private resources.
+- Privilege escalation via mass assignment (e.g. self-promoting role,
+  tampering with permissions, bypass of verification flags).
+- Concurrency / single-packet race conditions causing business logic bypass
+  (e.g. coupon/gift card reuse, one-time token reuse, reward duplication).
+- State machine bypass (e.g. skipping payment or 2FA verification steps,
+  order workflow bypass).
 - SQL injection or equivalent injection reaching real data.
 - SSRF that demonstrably reaches internal services, cloud metadata, or
   credentials.

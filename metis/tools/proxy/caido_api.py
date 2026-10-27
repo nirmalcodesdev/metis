@@ -268,6 +268,10 @@ def build_raw_request(
     host = parsed.hostname or ""
     port = parsed.port or (443 if is_tls else 80)
     path = parsed.path or "/"
+    if parsed.params:
+        path = f"{path};{parsed.params}"
+    elif url.endswith(";") and not path.endswith(";"):
+        path = f"{path};"
     if parsed.query:
         path = f"{path}?{parsed.query}"
 
@@ -309,19 +313,24 @@ def build_raw_request(
     return ConnectionInfoInput(host=conn_host, port=port, is_tls=is_tls, sni=sni_val), raw
 
 
-_RESPONSE_BODY_MAX_CHARS = 8192
+_RESPONSE_BODY_MAX_CHARS = 524_288  # 512 KB to retain full JS bundles, schemas, and API responses
 
 
-def parse_raw_response(raw_bytes: bytes | None) -> dict[str, Any] | None:
+def parse_raw_response(
+    raw_bytes: bytes | None,
+    *,
+    max_chars: int | None = None,
+) -> dict[str, Any] | None:
     """Parse a raw HTTP response into the same shape ``list_requests`` emits.
 
     Returns ``None`` when ``raw_bytes`` is missing or unparseable. On
     success returns ``{status_code, length, headers, set_cookies, body, body_truncated}``
     where ``body`` is decoded as UTF-8 (replacement chars on invalid
-    bytes) and clipped at :data:`_RESPONSE_BODY_MAX_CHARS`.
+    bytes) and clipped at ``max_chars`` (defaults to :data:`_RESPONSE_BODY_MAX_CHARS`).
     """
     if not raw_bytes:
         return None
+    limit = _RESPONSE_BODY_MAX_CHARS if max_chars is None else max_chars
     try:
         head, _, body_bytes = raw_bytes.partition(b"\r\n\r\n")
         lines = head.decode("iso-8859-1", errors="replace").split("\r\n")
@@ -346,9 +355,9 @@ def parse_raw_response(raw_bytes: bytes | None) -> dict[str, Any] | None:
             else:
                 headers[k_clean] = v_clean
         body_text = body_bytes.decode("utf-8", errors="replace")
-        body_truncated = len(body_text) > _RESPONSE_BODY_MAX_CHARS
+        body_truncated = len(body_text) > limit
         if body_truncated:
-            body_text = body_text[:_RESPONSE_BODY_MAX_CHARS]
+            body_text = body_text[:limit]
         parsed: dict[str, Any] = {
             "status_code": status_code,
             "length": len(body_bytes),

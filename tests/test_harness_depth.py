@@ -340,6 +340,84 @@ async def test_audit_access_matrix_detects_bola_and_enforced(
     assert "1 vulnerable" in res["summary"]
 
 
+@pytest.mark.asyncio
+async def test_audit_access_matrix_classifies_silent_enforcement_and_public(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_principals()
+    add_principal(
+        name="owner",
+        role="member",
+        auth_headers={"Authorization": "Bearer token_owner"},
+        owned_canaries=["SECRET_OWNER_DATA"],
+    )
+    add_principal(
+        name="attacker",
+        role="member",
+        auth_headers={"Authorization": "Bearer token_attacker"},
+        owned_canaries=["SECRET_ATTACKER_DATA"],
+    )
+
+    client = MagicMock()
+
+    async def _mock_get_req(_c: Any, rid: str, part: str = "request") -> Any:
+        _ = part
+        raw = f"GET /api/{rid} HTTP/1.1\r\nHost: example.com\r\n\r\n".encode()
+        return _MockHistoryItem(request=_MockReq(raw=raw), response=_MockResp(raw=b""))
+
+    monkeypatch.setattr("metis.tools.proxy.caido_api.get_request_with_client", _mock_get_req)
+
+    async def _mock_replay(_c: Any, *, raw: bytes, connection: Any) -> dict[str, Any]:
+        _ = connection
+        raw_str = raw.decode("utf-8", errors="replace")
+        if "req_public" in raw_str:
+            resp = b'HTTP/1.1 200 OK\r\n\r\n{"public_info": "hello"}'
+        elif "req_silent" in raw_str:
+            if "Bearer token_owner" in raw_str:
+                resp = b'HTTP/1.1 200 OK\r\n\r\n{"items": ["item1", "item2"]}'
+            else:
+                resp = b'HTTP/1.1 200 OK\r\n\r\n{"items": []}'
+        elif "Bearer token_owner" in raw_str:  # req_no_leak
+            resp = b'HTTP/1.1 200 OK\r\n\r\n{"data": "SECRET_OWNER_DATA"}'
+        else:
+            resp = b'HTTP/1.1 200 OK\r\n\r\n{"data": "different_record_no_canary"}'
+
+        return {
+            "status": "DONE",
+            "session_id": "sess_1",
+            "request_id": f"rep_{len(raw)}",
+            "elapsed_ms": 15,
+            "response_raw": resp,
+        }
+
+    monkeypatch.setattr("metis.tools.proxy.caido_api.replay_send_raw", _mock_replay)
+
+    ctx = MagicMock()
+    ctx.context = {"caido_client": client}
+
+    raw_json = await audit_access_matrix.on_invoke_tool(
+        ctx,
+        json.dumps(
+            {
+                "request_ids": ["req_public", "req_silent", "req_no_leak"],
+                "owner_principal": "owner",
+                "attacker_principal": "attacker",
+                "include_unauth": True,
+            }
+        ),
+    )
+    res = json.loads(raw_json)
+    assert res["success"] is True
+    assert res["total_audited"] == 3
+    assert len(res["vulnerable_endpoints"]) == 0
+    assert len(res["public_endpoints"]) == 1
+    assert res["public_endpoints"][0]["request_id"] == "req_public"
+    assert len(res["enforced_endpoints"]) == 2
+    enforced_ids = {e["request_id"] for e in res["enforced_endpoints"]}
+    assert enforced_ids == {"req_silent", "req_no_leak"}
+    assert len(res["inconclusive_endpoints"]) == 0
+
+
 # ---------------------------------------------------------------------------
 # 4. Caido Request ID Resolution in Deterministic Validators
 # ---------------------------------------------------------------------------

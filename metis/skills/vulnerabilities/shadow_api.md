@@ -48,26 +48,27 @@ Compare security behavior, never response shape:
 
 In enterprise microservice architectures, older API versions remain active behind gateway routing tables. Autonomous agents must systematically harvest hidden routes and audit behavioral differentials.
 
-### 1. Client-Side JavaScript Route & Secret Extraction
-Never rely solely on spidering visible links:
-- Fetch all compiled JavaScript bundles and source maps.
-- Invoke `extract_endpoints_from_js(js_content=bundle_code)`:
-  - Discovers unlinked legacy routes (`/api/v1/`, `/api/beta/`, `/internal/admin`).
-  - Identifies undocumented query and body parameters.
-  - Extracts potential API keys or staging environment URLs.
+### 1. Source Map Harvesting & Client Code Recovery
+Never rely solely on spidering visible links or guessing endpoints:
+- Call `harvest_source_maps(script_url=bundle_url)` or `harvest_source_maps(request_id=...)`:
+  - Recovers original unminified TypeScript/JavaScript source files from production `.js.map` files.
+  - Automatically scans for and identifies hidden administrative routes (`/admin/`, `/internal/`, `/debug/`, `/v1/legacy`).
+  - Automatically records discovered administrative endpoints as `shadow_api_endpoint` exploit primitives on the blackboard!
+  - Uncovers hardcoded API tokens, private staging URLs, and GraphQL schemas embedded in client builds.
+- Fallback: Use `extract_endpoints_from_js(js_content=bundle_code)` if no source map exists.
 
 ### 2. Differential Response Evaluation & Dynamic Normalization
 When comparing a legacy route against the current production route:
 - Normalize dynamic fields using `normalize_dynamic_response` to strip volatile trace IDs, CSRF tokens, and timestamps.
 - Call `evaluate_boolean_differential(truthy_id=current_route_id, falsy_id=unauth_id, candidate_id=legacy_route_id)` to prove security regression (e.g. legacy endpoint omitting authentication checks or returning unredacted PII).
 
-### 3. Rate-Limit Regression Auditing via `send_race_burst`
-If the current API enforces strict rate limits (HTTP 429), test the legacy route:
-- Dispatch a synchronized burst using `send_race_burst(request_ids=[legacy_req_id, ...], synchronize_last_byte=True)`.
+### 3. Rate-Limit & Concurrency Auditing via `send_race_burst`
+If the current API enforces strict rate limits (HTTP 429), test the legacy or shadow route:
+- Dispatch an HTTP/2 synchronized burst using `send_race_burst(request_id=legacy_req_id, concurrency=20, protocol="h2")`.
 - If the legacy endpoint processes all requests without throttling, document the rate limit regression.
 
-### 4. Blackboard Primitive Recording
-- Record confirmed shadow endpoints via `record_primitive(primitive_type="shadow_api_endpoint", endpoint=route, details={"version": "v1", "regression": "missing_auth"})` to chain with IDOR or BFLA.
+### 4. Blackboard Primitive Recording & Chaining
+- Confirmed shadow routes are auto-recorded as `shadow_api_endpoint` primitives. Call `synthesize_attack_chain()` to generate attack chains linking shadow endpoints with BOLA/IDOR, broken authentication, or mass assignment privilege escalation.
 
 ## Minimum Proof
 

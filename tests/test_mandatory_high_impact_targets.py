@@ -74,8 +74,10 @@ def test_matches_target_class_logic() -> None:
     # 1. IDOR / BOLA tests
     assert _matches_target_class({"cwe": "CWE-639"}, "idor")
     assert _matches_target_class({"cwe": "284"}, "idor")
+    assert _matches_target_class({"cwe": "CWE-915"}, "idor")
     assert _matches_target_class({"title": "BOLA in /api/v1/orders/{id}"}, "idor")
     assert _matches_target_class({"description": "Privilege escalation via IDOR"}, "idor")
+    assert _matches_target_class({"title": "Privilege escalation via mass assignment"}, "idor")
     assert not _matches_target_class({"title": "Missing Content-Security-Policy"}, "idor")
 
     # 2. SQLi tests

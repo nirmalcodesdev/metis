@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import socket
 import ssl
 import time
@@ -34,6 +35,10 @@ from metis.tools.principals.tools import (
 from metis.tools.proxy import caido_api
 from metis.tools.proxy.tools import _call as _caido_call
 from metis.tools.proxy.tools import _ctx_client
+from metis.tools.race.h2_single_packet import execute_h2_single_packet_burst
+
+
+logger = logging.getLogger(__name__)
 
 
 _MAX_RACE_CONCURRENCY = 40
@@ -94,9 +99,25 @@ async def execute_race_burst(
     concurrency: int = 15,
     expected_max_successes: int = 1,
     timeout_seconds: float = 10.0,
+    protocol: str = "auto",
 ) -> dict[str, Any]:
     """Execute a last-byte-synchronized parallel HTTP burst and evaluate TOCTOU outcome."""
     bounded_n = max(_MIN_RACE_CONCURRENCY, min(_MAX_RACE_CONCURRENCY, int(concurrency)))
+    if protocol.lower() in {"auto", "h2"} and url.lower().startswith("https://"):
+        try:
+            h2_res = await execute_h2_single_packet_burst(
+                url=url,
+                method=method,
+                headers=headers,
+                body=body,
+                concurrency=bounded_n,
+                expected_max_successes=expected_max_successes,
+                timeout_seconds=timeout_seconds,
+            )
+            if h2_res.get("supported"):
+                return h2_res
+        except (OSError, TimeoutError):
+            logger.debug("H2 burst failed; falling back to HTTP/1.1 sync")
     host, port, is_tls, raw_request = _build_race_payload(
         method=method,
         url=url,
@@ -367,14 +388,15 @@ async def send_race_burst(
     concurrency: int = 15,
     expected_max_successes: int = 1,
     timeout_seconds: float = 10.0,
+    protocol: str = "auto",
 ) -> str:
-    """Execute a last-byte-synchronized parallel HTTP burst to test TOCTOU race conditions.
+    """Execute synchronized concurrent HTTP/2 single-packet attack bursts to test TOCTOU races.
 
-    Pre-warms ``concurrency`` parallel connections, transmits the entire HTTP request
-    except the final byte on every stream, waits at a synchronization barrier, and
-    releases the final byte across all streams simultaneously (`TCP_NODELAY`).
-    Can be driven directly from a ``url`` or from a captured Caido ``request_id`` and
-    optional registered ``principal`` session.
+    Dispatches synchronized parallel requests with 0ms network jitter over HTTP/2 multiplexing
+    (protocol="h2") or HTTP/1.1 last-byte synchronization. Pre-warms connections, transmits
+    request prefixes, synchronizes at a barrier, and releases completion frames in a single TCP
+    packet to exploit race conditions in single-use coupons, balance transfers, invite tokens,
+    and state transitions.
 
     Args:
         url: Full target HTTP/HTTPS URL to test (optional when ``request_id`` is provided).
@@ -389,6 +411,7 @@ async def send_race_burst(
         expected_max_successes: Maximum number of ``2xx`` responses expected if locking
             is properly enforced (default ``1`` for single-use operations).
         timeout_seconds: Per-stream socket timeout in seconds (default 10.0).
+        protocol: Burst delivery protocol ('auto', 'h2' for single-packet attack, or 'http1').
     """
     resolved_url = (url or "").strip()
     resolved_method = (method or "POST").strip().upper()
@@ -449,6 +472,7 @@ async def send_race_burst(
             concurrency=concurrency,
             expected_max_successes=expected_max_successes,
             timeout_seconds=timeout_seconds,
+            protocol=protocol,
         )
         ctx_dict = ctx.context if isinstance(ctx.context, dict) else {}
         sandbox_session = ctx_dict.get("sandbox_session")
