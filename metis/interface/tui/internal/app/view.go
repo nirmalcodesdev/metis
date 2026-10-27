@@ -264,11 +264,17 @@ func fixedPanelBody(content string, width, height int) string {
 }
 
 func (m Model) View() string {
+	if m.pasteBurstCount >= 2 && m.cachedView != nil && *m.cachedView != "" {
+		return *m.cachedView
+	}
 	view := fillBackground(m.viewInner())
 	// Kitty graphics transmissions ride out of band: they carry no visible
 	// cells, so writing them directly keeps the Bubble Tea frame diff clean.
 	for _, seq := range render.DrainImageTransmissions() {
 		_, _ = os.Stdout.WriteString(seq)
+	}
+	if m.cachedView != nil {
+		*m.cachedView = view
 	}
 	return view
 }

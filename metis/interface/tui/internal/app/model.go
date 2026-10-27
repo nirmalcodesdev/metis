@@ -25,6 +25,7 @@ type sentMsg struct {
 }
 type splashTickMsg time.Time
 type sweepTickMsg time.Time
+type pasteFlushMsg struct{ seq int }
 type vulnerabilityCopiedMsg struct{ err error }
 
 var (
@@ -95,6 +96,8 @@ type Model struct {
 	lastKeyAt              time.Time
 	enterIsPaste           bool
 	pasteBurstCount        int
+	pasteSeq               int
+	cachedView             *string
 	snapshot               protocol.Snapshot
 	windowTitle            string
 	input                  textarea.Model
@@ -268,6 +271,9 @@ func (m Model) composerBounds() (floor, ceiling int) {
 // floor and ceiling.
 func (m *Model) syncInputHeight() {
 	floor, ceiling := m.composerBounds()
+	if m.input.Height() >= ceiling {
+		return
+	}
 	target := max(floor, min(composerHeight(m.input), ceiling))
 	if m.input.Height() != target {
 		m.input.SetHeight(target)
@@ -302,7 +308,7 @@ func New(client *Client) Model {
 		client: client, input: input, viewport: viewport.New(80, 20), vulnViewport: viewport.New(80, 20),
 		collapsedAgents: map[string]bool{}, collapsedPanels: map[sidebarPanel]bool{}, zoomedPanel: panelNone, expandedEvents: map[string]bool{}, blockCache: map[string]renderedBlock{}, showSplash: true, splashStarted: time.Now(), followOutput: true,
 		collectionRevisions: map[string]int{}, collectionAssemblies: map[string]*collectionAssembly{}, resyncRequested: map[string]bool{}, resyncRequests: map[string]string{},
-		seenMessages: map[string]bool{},
+		seenMessages: map[string]bool{}, cachedView: new(string),
 	}
 }
 
@@ -351,6 +357,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case sweepTickMsg:
 		m.sweepFrame++
 		return m, sweepTick()
+	case pasteFlushMsg:
+		if msg.seq == m.pasteSeq {
+			m.pasteBurstCount = 0
+			if m.cachedView != nil {
+				*m.cachedView = ""
+			}
+			m.syncInputHeight()
+			m.resizeViewport()
+		}
+		return m, nil
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.resizeViewport()
@@ -439,17 +455,35 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			gapThreshold = pasteBurstEnterGap
 		}
 		isRapid := !m.lastKeyAt.IsZero() && elapsed < gapThreshold
+		var burstCmd tea.Cmd
 		if isRapid {
 			m.pasteBurstCount++
+			if m.pasteBurstCount >= 2 {
+				m.pasteSeq++
+				seq := m.pasteSeq
+				burstCmd = tea.Tick(50*time.Millisecond, func(time.Time) tea.Msg {
+					return pasteFlushMsg{seq: seq}
+				})
+			}
 		} else {
 			m.pasteBurstCount = 0
+			if m.cachedView != nil {
+				*m.cachedView = ""
+			}
 		}
 		m.enterIsPaste = isRapid
 		m.lastKeyAt = now
+		var nextModel tea.Model
+		var cmd tea.Cmd
 		if m.modal != modalNone {
-			return m.updateModal(msg)
+			nextModel, cmd = m.updateModal(msg)
+		} else {
+			nextModel, cmd = m.updateMain(msg)
 		}
-		return m.updateMain(msg)
+		if burstCmd != nil {
+			cmd = tea.Batch(cmd, burstCmd)
+		}
+		return nextModel, cmd
 	case tea.MouseMsg:
 		if m.showSplash || !m.ready {
 			return m, nil
