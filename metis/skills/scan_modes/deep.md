@@ -150,7 +150,7 @@ After reconnaissance, decompose the application hierarchically:
 
 1. **Component level** - Auth System, Payment Gateway, User Profile, Admin Panel
 2. **Feature level** - Login Form, Registration API, Password Reset
-3. **Vulnerability level** - SQLi Agent, XSS Agent, Auth Bypass Agent
+3. **Vulnerability level** - SQLi Agent, XSS Agent, SSRF Agent
 
 Spawn specialized agents at each level. Scale horizontally to maximum parallelization:
 - Do NOT overload a single agent with multiple vulnerability types

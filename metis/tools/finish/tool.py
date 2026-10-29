@@ -94,21 +94,6 @@ _CORE_HIGH_IMPACT_CLASSES: dict[str, dict[str, Any]] = {
             "internal network access",
         ),
     },
-    "auth": {
-        "display_name": (
-            "Authentication Bypass & Broken Auth (JWT, Session Hijacking, ATO)"
-        ),
-        "cwe_numbers": frozenset({"287", "306", "269", "798", "384"}),
-        "keywords": (
-            "authentication bypass",
-            "auth bypass",
-            "broken authentication",
-            "jwt bypass",
-            "account takeover",
-            "session fixation",
-            "vertical privilege escalation",
-        ),
-    },
 }
 
 
@@ -214,7 +199,7 @@ def _check_mandatory_high_impact_targets(
         return (
             "MANDATORY_TARGETS_INCOMPLETE: Cannot finalize scan. The findings so far only "
             "consist of Low/Medium/Info issues. Metis mandates thorough investigation and testing "
-            "for primary high-impact targets (IDOR/BOLA, SQLi, XSS, RCE, SSRF, Auth Bypass) "
+            "for primary high-impact targets (IDOR/BOLA, SQLi, XSS, RCE, SSRF) "
             f"before finishing. Missing target investigations: [{names_str}]. You MUST NOT "
             "stop with only low/medium/info findings! Deploy specialized subagents to vigorously "
             "test these attack surfaces. If these surfaces have been exhaustively tested and "
@@ -469,7 +454,7 @@ async def finish_scan(
        TLS ciphers, or cookie flags) is considered incomplete. You MUST
        NOT finish without actively investigating and seeking findings
        for the primary targets: (1) IDOR/BOLA, (2) SQLi, (3) XSS,
-       (4) RCE, (5) SSRF, and (6) Authentication Bypass. If these attack
+       (4) RCE, and (5) SSRF. If these attack
        surfaces have been thoroughly tested and proven absent, record
        coverage or hypotheses ruling them out before finishing, or
        provide force=True if all targets have been verified.
@@ -576,7 +561,7 @@ async def finish_scan(
         technical_analysis: Consolidated findings + systemic themes.
         recommendations: Prioritized, actionable remediation.
         force: Bypass the mandatory high-impact targets gate (IDOR/BOLA, SQLi, XSS,
-            RCE, SSRF, Auth Bypass) if testing was exhaustively completed or surfaces
+            RCE, SSRF) if testing was exhaustively completed or surfaces
             are genuinely absent.
     """
     inner = ctx.context if isinstance(ctx.context, dict) else {}

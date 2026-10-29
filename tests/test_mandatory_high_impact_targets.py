@@ -109,12 +109,10 @@ def test_matches_target_class_logic() -> None:
     assert _matches_target_class({"description": "Server-side request forgery in webhook"}, "ssrf")
     assert not _matches_target_class({"title": "Cross-Site Request Forgery (CSRF)"}, "ssrf")
 
-    # 6. Auth Bypass tests
-    assert _matches_target_class({"cwe": "CWE-287"}, "auth")
-    assert _matches_target_class({"cwe": "CWE-306"}, "auth")
-    assert _matches_target_class({"title": "Authentication bypass via algorithm confusion"}, "auth")
-    assert _matches_target_class(
-        {"description": "Broken authentication leading to account takeover"}, "auth"
+    # 6. Auth Bypass is no longer a mandatory primary target
+    assert not _matches_target_class({"cwe": "CWE-287"}, "auth")
+    assert not _matches_target_class(
+        {"title": "Authentication bypass via algorithm confusion"}, "auth"
     )
     assert not _matches_target_class({"title": "Missing HSTS header"}, "auth")
 
@@ -155,7 +153,7 @@ async def test_finish_scan_rejected_when_only_low_medium_info(
     assert "XSS" in result["error"]
     assert "RCE" in result["error"]
     assert "SSRF" in result["error"]
-    assert "Authentication Bypass" in result["error"]
+    assert "Authentication Bypass" not in result["error"]
     assert coordinator.statuses["root"] != "completed"
 
 
@@ -242,13 +240,6 @@ async def test_finish_scan_passes_when_missing_targets_are_ruled_out_or_covered(
             "title": "SQL Injection in search parameter",
             "surface": "GET /api/search?q=",
             "cwe": "CWE-89",
-            "status": "ruled_out",
-        }
-        _hypotheses_storage["hyp-auth-1"] = {
-            "id": "hyp-auth-1",
-            "title": "Authentication bypass in JWT header",
-            "surface": "POST /api/auth/token",
-            "cwe": "CWE-287",
             "status": "ruled_out",
         }
 
