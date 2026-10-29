@@ -23,6 +23,7 @@ from metis.tools.callbacks.tools import (
     register_callback_route,
 )
 from metis.tools.nullish import clean_optional
+from metis.tools.primitives.tools import add_primitive
 from metis.tools.proxy import caido_api, evasion
 
 
@@ -407,6 +408,33 @@ def _format_search_hits(content: str, pattern: str) -> dict[str, Any]:
 
 def _format_text_page(content: str, *, page: int, page_size: int) -> dict[str, Any]:
     lines = content.splitlines()
+    max_line_len = max((len(line) for line in lines[:10]), default=0)
+    # Detect minified or single-line bundle to avoid dumping megabytes on page 1
+    if (len(lines) <= 5 and len(content) > 10_000) or max_line_len > 10_000:
+        chars_per_page = 4000
+        total_chars = len(content)
+        total_pages = max(1, (total_chars + chars_per_page - 1) // chars_per_page)
+        start_char = max(0, (page - 1) * chars_per_page)
+        end_char = min(total_chars, start_char + chars_per_page)
+        page_slice = content[start_char:end_char]
+        return {
+            "success": True,
+            "minified_content": True,
+            "warning": (
+                "File appears to be minified (very long lines or single-line bundle). "
+                "Paginated by character windows (4000 chars/page) to prevent LLM context "
+                "saturation. Use search_pattern in view_request or extract_endpoints_from_js "
+                "for targeted extraction."
+            ),
+            "content": page_slice,
+            "page": page,
+            "page_size": page_size,
+            "chars_per_page": chars_per_page,
+            "total_chars": total_chars,
+            "total_pages": total_pages,
+            "has_more": end_char < total_chars,
+        }
+
     start = max(0, (page - 1) * page_size)
     end = start + page_size
     return {
@@ -852,15 +880,223 @@ _STATIC_EXTENSIONS = (
 
 _ENDPOINT_PATTERNS = [
     re.compile(
-        r"""(?:"|'|`)(/(?:api|v[0-9]+|rest|graphql|auth|users|admin|internal|webhook|v1|v2|v3|oauth|public)[a-zA-Z0-9_\-./?=&%#]*)["'`]"""
+        r"""(?:"|'|`)(/(?:api|v[0-9]+|rest|graphql|auth|users|admin|internal|webhook|v1|v2|v3|oauth|public)[a-zA-Z0-9_\-./?=&%#[\]]*)["'`]"""
     ),
     re.compile(
         r"""(?:"|'|`)(/(?:[a-zA-Z0-9_\-]+/){1,}[a-zA-Z0-9_\-]+(?:\.[a-zA-Z0-9]+)?)["'`]"""
     ),
     re.compile(
-        r"""(?:path|page|url|endpoint|route)\s*[:=]\s*["'`](/[a-zA-Z0-9_\-./?=&%#]*)["'`]"""
+        r"""(?:path|page|url|endpoint|route)\s*[:=]\s*["'`](/[a-zA-Z0-9_\-./?=&%#[\]]*)["'`]"""
     ),
 ]
+
+_TEMPLATE_LITERAL_PATTERN = re.compile(
+    r"""`(/+(?:api|v[0-9]+|rest|graphql|auth|users|admin|internal|webhook|v1|v2|v3|oauth|public)[^`\r\n]{1,160})`"""
+)
+_CONCAT_ENDPOINT_PATTERN = re.compile(
+    r"""(?:"|')(/+(?:api|v[0-9]+|rest|graphql|auth|users|admin|internal|webhook|v1|v2|v3|oauth|public)[a-zA-Z0-9_\-./]*)(?:"|')\s*\+\s*[a-zA-Z0-9_$.()]+\s*(?:\+\s*(?:"|')([a-zA-Z0-9_\-./?=&%#]*)(?:"|'))?"""
+)
+
+_BUILD_MANIFEST_ROUTE_KEYS = re.compile(
+    r"""["'](/[a-zA-Z0-9_\-./?[\]%#]*)["']\s*:\s*\["""
+)
+_NEXT_DATA_SCRIPT_PATTERN = re.compile(
+    r"""<script\s+id=["']__NEXT_DATA__["'][^>]*>(.*?)</script>""",
+    re.DOTALL | re.IGNORECASE,
+)
+_IGNORED_NEXTJS_ROUTES = frozenset(
+    {"/_app", "/_error", "/_document", "/404", "/500"}
+)
+
+
+def _extract_nested_array(content: str, start_index: int) -> str:
+    bracket_pos = content.find("[", start_index)
+    if bracket_pos == -1:
+        return ""
+    depth = 0
+    in_quote = None
+    for i in range(bracket_pos, min(len(content), bracket_pos + 100_000)):
+        char = content[i]
+        if in_quote:
+            if char == in_quote and content[i - 1] != "\\":
+                in_quote = None
+        elif char in ("'", '"', "`"):
+            in_quote = char
+        elif char == "[":
+            depth += 1
+        elif char == "]":
+            depth -= 1
+            if depth == 0:
+                return content[bracket_pos + 1 : i]
+    return ""
+
+
+def _extract_nextjs_sorted_pages(content: str) -> set[str]:
+    sp_idx = content.find("sortedPages")
+    if sp_idx == -1:
+        return set()
+    discovered: set[str] = set()
+    array_content = _extract_nested_array(content, sp_idx)
+    for match in re.finditer(r"""["'](/[a-zA-Z0-9_\-./?[\]%#]*)["']""", array_content):
+        route = match.group(1).strip()
+        if route not in _IGNORED_NEXTJS_ROUTES and not route.startswith("/_next"):
+            discovered.add(route)
+    return discovered
+
+
+def _extract_nextjs_build_keys(content: str) -> set[str]:
+    if "__BUILD_MANIFEST" not in content:
+        return set()
+    discovered: set[str] = set()
+    for match in _BUILD_MANIFEST_ROUTE_KEYS.finditer(content):
+        route = match.group(1).strip()
+        if route not in _IGNORED_NEXTJS_ROUTES and not route.startswith("/_next"):
+            discovered.add(route)
+    return discovered
+
+
+def _extract_nextjs_ssg_manifest(content: str) -> set[str]:
+    ssg_idx = content.find("__SSG_MANIFEST")
+    if ssg_idx == -1:
+        return set()
+    discovered: set[str] = set()
+    array_content = _extract_nested_array(content, ssg_idx)
+    for match in re.finditer(r"""["'](/[a-zA-Z0-9_\-./?[\]%#]*)["']""", array_content):
+        route = match.group(1).strip()
+        if route not in _IGNORED_NEXTJS_ROUTES and not route.startswith("/_next"):
+            discovered.add(route)
+    return discovered
+
+
+def _extract_nextjs_data_script(content: str) -> set[str]:
+    discovered: set[str] = set()
+    for match in _NEXT_DATA_SCRIPT_PATTERN.finditer(content):
+        try:
+            data = json.loads(match.group(1).strip())
+            if isinstance(data, dict):
+                page = data.get("page")
+                if (
+                    page
+                    and isinstance(page, str)
+                    and page.startswith("/")
+                    and page not in _IGNORED_NEXTJS_ROUTES
+                ):
+                    discovered.add(page)
+        except (json.JSONDecodeError, ValueError, KeyError):
+            continue
+    return discovered
+
+
+def _scan_nextjs_manifest(content: str, base_url: str | None = None) -> list[str]:
+    """Extract route tables and dynamic paths from Next.js / Nuxt build manifests."""
+    discovered = (
+        _extract_nextjs_sorted_pages(content)
+        | _extract_nextjs_build_keys(content)
+        | _extract_nextjs_ssg_manifest(content)
+        | _extract_nextjs_data_script(content)
+    )
+    if not base_url:
+        return sorted(discovered)
+    return sorted(urllib.parse.urljoin(base_url, r) for r in discovered)
+
+
+_MANIFEST_SENSITIVE_TOKENS = (
+    "/admin",
+    "/internal",
+    "/manage",
+    "/superuser",
+    "/debug",
+    "/private",
+    "/system",
+    "/backoffice",
+)
+
+
+def _record_manifest_shadow_primitives(routes: list[str], source_surface: str) -> None:
+    """Record high-value administrative/internal routes from JS manifests into blackboard."""
+    try:
+        for route in routes:
+            route_lower = route.lower()
+            if any(token in route_lower for token in _MANIFEST_SENSITIVE_TOKENS):
+                add_primitive(
+                    primitive_type="shadow_api_endpoint",
+                    value=route,
+                    source_surface=source_surface or "javascript_manifest",
+                    description=(
+                        f"Privileged/internal route '{route}' discovered in client-side framework "
+                        f"manifest or bundle"
+                    ),
+                )
+    except Exception:  # noqa: BLE001 - non-fatal telemetry logging
+        logger.debug("Failed to record manifest shadow primitive", exc_info=True)
+
+
+def _extract_static_endpoints(content: str) -> set[str]:
+    discovered: set[str] = set()
+    for pattern in _ENDPOINT_PATTERNS:
+        for match in pattern.finditer(content):
+            ep = match.group(1).strip().rstrip(".,;)'\"`")
+            if ep.startswith("//") or not ep.startswith("/"):
+                continue
+            if any(ep.lower().endswith(ext) for ext in _STATIC_EXTENSIONS):
+                continue
+            if 3 <= len(ep) <= 200:
+                discovered.add(ep)
+    return discovered
+
+
+def _extract_template_endpoints(content: str) -> set[str]:
+    discovered: set[str] = set()
+    for match in _TEMPLATE_LITERAL_PATTERN.finditer(content):
+        raw_ep = match.group(1).strip()
+        ep = re.sub(r"\$\{[^}]+\}", "{param}", raw_ep).rstrip(".,;)'\"`")
+        if ep.startswith("//") or not ep.startswith("/"):
+            continue
+        if any(ep.lower().endswith(ext) for ext in _STATIC_EXTENSIONS):
+            continue
+        if 3 <= len(ep) <= 200:
+            discovered.add(ep)
+    return discovered
+
+
+def _extract_concat_endpoints(content: str) -> set[str]:
+    discovered: set[str] = set()
+    for match in _CONCAT_ENDPOINT_PATTERN.finditer(content):
+        prefix = match.group(1).rstrip("/")
+        suffix = match.group(2) or ""
+        if suffix and not suffix.startswith(("/", "?")):
+            suffix = "/" + suffix
+        ep = f"{prefix}/{{param}}{suffix}".rstrip(".,;)'\"`")
+        if ep.startswith("//") or not ep.startswith("/"):
+            continue
+        if any(ep.lower().endswith(ext) for ext in _STATIC_EXTENSIONS):
+            continue
+        if 3 <= len(ep) <= 200:
+            discovered.add(ep)
+    return discovered
+
+
+def _scan_js_endpoints(content: str, base_url: str | None) -> list[str]:
+    discovered: set[str] = set()
+
+    # 1. Next.js / Nuxt manifest route tables
+    manifest_routes = _scan_nextjs_manifest(content, base_url)
+    if manifest_routes:
+        discovered.update(manifest_routes)
+        _record_manifest_shadow_primitives(manifest_routes, base_url or "javascript_manifest")
+
+    # 2. Extract static, template literal, and concatenated endpoints
+    raw_endpoints = (
+        _extract_static_endpoints(content)
+        | _extract_template_endpoints(content)
+        | _extract_concat_endpoints(content)
+    )
+    for ep in raw_endpoints:
+        resolved_ep = urllib.parse.urljoin(base_url, ep) if base_url else ep
+        discovered.add(resolved_ep)
+
+    return sorted(discovered)[:500]
+
 
 _SECRET_PATTERN = re.compile(
     r"""(?:api[_-]?key|secret|token|bearer|access[_-]?token|auth[_-]?token)\s*[:=]\s*['"]([a-zA-Z0-9_\-./+=]{16,})['"]""",
@@ -872,23 +1108,6 @@ _PARAM_PATTERNS = [
     re.compile(r"""\.get\(['"]([a-zA-Z0-9_\-]{2,32})['"]\)"""),
     re.compile(r"""\b(?:params|query|searchParams)\[['"]([a-zA-Z0-9_\-]{2,32})['"]\]"""),
 ]
-
-
-def _scan_js_endpoints(content: str, base_url: str | None) -> list[str]:
-    discovered: set[str] = set()
-    for pattern in _ENDPOINT_PATTERNS:
-        for match in pattern.finditer(content):
-            ep = match.group(1).strip().rstrip(".,;)}]'\"`")
-            if ep.startswith("//") or not ep.startswith("/"):
-                continue
-            if any(ep.lower().endswith(ext) for ext in _STATIC_EXTENSIONS):
-                continue
-            if len(ep) < 3 or len(ep) > 200:
-                continue
-            if base_url:
-                ep = urllib.parse.urljoin(base_url, ep)
-            discovered.add(ep)
-    return sorted(discovered)[:200]
 
 
 def _scan_js_params(content: str) -> list[str]:
@@ -1164,7 +1383,7 @@ async def extract_endpoints_from_js(
                     ensure_ascii=False,
                     default=str,
                 )
-            resp = caido_api.parse_raw_response(result.response.raw)
+            resp = caido_api.parse_raw_response(result.response.raw, max_chars=10_485_760)
             content = resp.get("body") or result.response.raw.decode("utf-8", errors="replace")
 
         if not content or not content.strip():
@@ -1178,6 +1397,10 @@ async def extract_endpoints_from_js(
             )
 
         endpoints = _scan_js_endpoints(content, base_url)
+        _record_manifest_shadow_primitives(
+            endpoints,
+            base_url or (f"request_{request_id}" if request_id else "extract_endpoints_from_js"),
+        )
         params = _scan_js_params(content)
         secrets = _scan_js_secrets(content)
         graphql_ops = _scan_js_graphql_ops(content)
@@ -1283,7 +1506,7 @@ async def _process_js_edge(
     ):
         return set(), set(), set(), [], [], [], inferred_base_url
 
-    resp_parsed = caido_api.parse_raw_response(req_data.response.raw)
+    resp_parsed = caido_api.parse_raw_response(req_data.response.raw, max_chars=10_485_760)
     content = resp_parsed.get("body") if resp_parsed else None
     if not content:
         content = req_data.response.raw.decode("utf-8", errors="replace")
@@ -1292,6 +1515,9 @@ async def _process_js_edge(
         return set(), set(), set(), [], [], [], inferred_base_url
 
     eps = set(_scan_js_endpoints(content, inferred_base_url))
+    path_str = str(getattr(req, "path", "") or "")
+    edge_source = f"{inferred_base_url or ''}{path_str}"
+    _record_manifest_shadow_primitives(list(eps), edge_source)
     params = set(_scan_js_params(content))
     ops = set(_scan_js_graphql_ops(content))
     secrets = _scan_js_secrets(content)

@@ -316,6 +316,24 @@ def build_raw_request(
 _RESPONSE_BODY_MAX_CHARS = 524_288  # 512 KB to retain full JS bundles, schemas, and API responses
 
 
+def _parse_response_headers(lines: list[str]) -> tuple[dict[str, str], list[str]]:
+    headers: dict[str, str] = {}
+    set_cookies: list[str] = []
+    for line in lines:
+        if ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        k_clean = k.strip()
+        v_clean = v.strip()
+        if k_clean.lower() == "set-cookie":
+            set_cookies.append(v_clean)
+            prev = headers.get(k_clean)
+            headers[k_clean] = f"{prev}; {v_clean}" if prev else v_clean
+        else:
+            headers[k_clean] = v_clean
+    return headers, set_cookies
+
+
 def parse_raw_response(
     raw_bytes: bytes | None,
     *,
@@ -330,7 +348,9 @@ def parse_raw_response(
     """
     if not raw_bytes:
         return None
-    limit = _RESPONSE_BODY_MAX_CHARS if max_chars is None else max_chars
+    limit = None if (max_chars is not None and max_chars <= 0) else (
+        _RESPONSE_BODY_MAX_CHARS if max_chars is None else max_chars
+    )
     try:
         head, _, body_bytes = raw_bytes.partition(b"\r\n\r\n")
         lines = head.decode("iso-8859-1", errors="replace").split("\r\n")
@@ -340,24 +360,13 @@ def parse_raw_response(
         if len(status_parts) < 2 or not status_parts[1].isdigit():
             return None
         status_code = int(status_parts[1])
-        headers: dict[str, str] = {}
-        set_cookies: list[str] = []
-        for line in lines[1:]:
-            if ":" not in line:
-                continue
-            k, v = line.split(":", 1)
-            k_clean = k.strip()
-            v_clean = v.strip()
-            if k_clean.lower() == "set-cookie":
-                set_cookies.append(v_clean)
-                prev = headers.get(k_clean)
-                headers[k_clean] = f"{prev}; {v_clean}" if prev else v_clean
-            else:
-                headers[k_clean] = v_clean
+        headers, set_cookies = _parse_response_headers(lines[1:])
         body_text = body_bytes.decode("utf-8", errors="replace")
-        body_truncated = len(body_text) > limit
-        if body_truncated:
+        if limit is not None and len(body_text) > limit:
+            body_truncated = True
             body_text = body_text[:limit]
+        else:
+            body_truncated = False
         parsed: dict[str, Any] = {
             "status_code": status_code,
             "length": len(body_bytes),

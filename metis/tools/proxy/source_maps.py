@@ -73,6 +73,23 @@ def parse_sourcemap_json(raw_map: str) -> dict[str, Any] | None:
     return None
 
 
+_IGNORED_SOURCE_PREFIXES = (
+    "node_modules/",
+    "/node_modules/",
+    "webpack:///node_modules/",
+    "webpack:///[external]",
+    "~/node_modules/",
+    "vendor/",
+    "/vendor/",
+    "../node_modules/",
+)
+
+
+def _is_third_party_source(path: str) -> bool:
+    norm = path.lower().replace("\\", "/")
+    return any(prefix in norm for prefix in _IGNORED_SOURCE_PREFIXES)
+
+
 def _scan_routes_and_secrets(
     sources: list[str],
     sources_content: list[str],
@@ -83,13 +100,19 @@ def _scan_routes_and_secrets(
     secrets: list[dict[str, str]] = []
 
     admin_tokens = ("/admin", "admin.", "/internal", "/manage")
+    has_first_party = any(not _is_third_party_source(p) for p in sources)
+
     for path in sources:
+        if has_first_party and _is_third_party_source(path):
+            continue
         if any(token in path.lower() for token in admin_tokens):
             admin_routes.add(path)
 
     for i, content in enumerate(sources_content):
         src_path = sources[i] if i < len(sources) else "unknown"
         if not content:
+            continue
+        if has_first_party and _is_third_party_source(src_path):
             continue
 
         for r_match in _ROUTE_REGEX.findall(content):
@@ -114,10 +137,13 @@ def _scan_source_client_vulnerabilities(
     """Scan recovered source files for client DOM XSS sinks and insecure postMessage handlers."""
     dom_sinks: list[dict[str, Any]] = []
     postmessage_handlers: list[dict[str, Any]] = []
+    has_first_party = any(not _is_third_party_source(p) for p in sources)
 
     for i, content in enumerate(sources_content):
         src_path = sources[i] if i < len(sources) else "unknown"
         if not content:
+            continue
+        if has_first_party and _is_third_party_source(src_path):
             continue
 
         for sink in _scan_dom_xss_sinks(content):
@@ -163,7 +189,9 @@ async def _fetch_url_via_caido(caido_client: Any, target_url: str) -> str | None
         body="",
     )
     rep = await caido_api.replay_send_raw(caido_client, raw=raw_bytes, connection=conn)
-    parsed_resp = caido_api.parse_raw_response(rep.get("response_raw")) or {}
+    parsed_resp = (
+        caido_api.parse_raw_response(rep.get("response_raw"), max_chars=30_000_000) or {}
+    )
     if int(parsed_resp.get("status_code") or 0) == 200:
         return str(parsed_resp.get("body") or "")
     return None
@@ -181,7 +209,9 @@ async def _resolve_from_caido_request(
     if caido_res is None or not caido_res.response or not caido_res.response.raw:
         return None, None
 
-    parsed_resp = caido_api.parse_raw_response(caido_res.response.raw) or {}
+    parsed_resp = (
+        caido_api.parse_raw_response(caido_res.response.raw, max_chars=30_000_000) or {}
+    )
     body_text = str(parsed_resp.get("body") or "")
     map_data = parse_sourcemap_json(body_text)
     if map_data is not None:
