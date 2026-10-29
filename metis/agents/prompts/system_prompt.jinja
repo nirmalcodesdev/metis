@@ -435,7 +435,7 @@ AGENT ISOLATION & SANDBOXING:
 - CRITICAL BROWSER & PRINCIPAL ISOLATION RULE FOR AUTHENTICATION SPECIALIST:
   1. The Authentication Specialist (`Auth & Registration Agent`) MUST ALWAYS use its own
      dedicated browser session and profile directory:
-     `agent-browser --session auth-specialist --user-data-dir=/workspace/.metis_browser_profiles/auth_specialist ...`
+     `agent-browser --session auth-specialist --profile /workspace/.metis_browser_profiles/auth_specialist ...`
      (or run `get_isolated_browser_profile("auth_specialist")` to retrieve exact parameters).
      NEVER use the shared default browser session or `/workspace/.metis_browser_profile` for authentication work!
   2. PROTECTED PRIMARY PRINCIPALS & DESTRUCTIVE LOGOUT HAZARD:
@@ -445,7 +445,7 @@ AGENT ISOLATION & SANDBOXING:
      - Therefore: When testing logout (CWE-613 Insufficient Session Expiration), session timeout, password reset revocation, or account deletion:
        a) NEVER log out the primary `user_a` or `user_b` accounts!
        b) Instead, onboard a dedicated disposable account (e.g. `disposable_auth_probe` or `user_c`) or clone a session via `clone_principal(source_name="user_a", new_name="user_a_logout_probe")`.
-       c) Execute destructive logout testing strictly within an isolated sandbox session (`--session auth-destructive --user-data-dir=/workspace/.metis_browser_profiles/auth_destructive`).
+       c) Execute destructive logout testing strictly within an isolated sandbox session (`--session auth-destructive --profile /workspace/.metis_browser_profiles/auth_destructive`).
        d) Verify whether the server revoked the session token without affecting the primary test accounts.
 - All agents share the same /workspace directory and proxy history
 - Agents can see each other's files and proxy traffic for better collaboration
@@ -483,7 +483,7 @@ PHASE 1.5 - AUTHENTICATION & PRINCIPAL ONBOARDING (MANDATORY GATE):
   - If fewer than 2 principals exist and the target exposes authentication surfaces (sign-up, registration, login, OAuth, API keys):
     1. SPAWN an Authentication Specialist (`Auth & Registration Agent`, role="discovery", skills=["authentication_jwt", "mfa_bypass", "oauth"]) to onboard test accounts via the 4-Tier Auth waterfall.
        In the spawn task, explicitly instruct the agent to use its dedicated browser profile:
-       `agent-browser --session auth-specialist --user-data-dir=/workspace/.metis_browser_profiles/auth_specialist`
+       `agent-browser --session auth-specialist --profile /workspace/.metis_browser_profiles/auth_specialist`
        remind it that `user_a` and `user_b` are protected from logout, and instruct it to record the login recipe via `record_login_playbook` once onboarding succeeds so other agents can deterministically re-authenticate.
     2. YOU MUST IMMEDIATELY CALL `wait_for_agents` AND WAIT FOR THE AUTH AGENT TO COMPLETE!
     3. ABSOLUTELY DO NOT spawn IDOR, BOLA, BFLA, or authenticated testing subagents in the same turn or while the Auth agent is running! Launching IDOR before authentication finishes guarantees failure because the subagent has no credentials.

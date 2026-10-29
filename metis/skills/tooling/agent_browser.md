@@ -242,18 +242,18 @@ To ensure sessions, cookies, `localStorage`, and IndexedDB survive across idle t
 
 1. **Root / Recon Agent Profile**:
    ```bash
-   agent-browser --session recon --user-data-dir=/workspace/.metis_browser_profiles/recon open https://app.example.com
+   agent-browser --session recon --profile /workspace/.metis_browser_profiles/recon open https://app.example.com
    ```
 2. **Authentication Specialist Profile (CRITICAL ISOLATION)**:
    The Authentication Specialist agent onboarding accounts or testing auth flows MUST use its own profile:
    ```bash
-   agent-browser --session auth-specialist --user-data-dir=/workspace/.metis_browser_profiles/auth_specialist open https://app.example.com
+   agent-browser --session auth-specialist --profile /workspace/.metis_browser_profiles/auth_specialist open https://app.example.com
    ```
    *Why this is mandatory:* If the Auth Specialist logs out, clears cookies, or resets passwords in the shared default session, all other subagents (crawlers, IDOR/BOLA testers) immediately get their active sessions killed!
 3. **Destructive Logout Sandbox**:
    When testing logout (CWE-613 Insufficient Session Expiration) or token revocation:
    ```bash
-   agent-browser --session auth-destructive --user-data-dir=/workspace/.metis_browser_profiles/auth_destructive open https://app.example.com
+   agent-browser --session auth-destructive --profile /workspace/.metis_browser_profiles/auth_destructive open https://app.example.com
    ```
 
 ### Automated Session Keep-Alive (Beating Sliding Inactivity Timeouts)

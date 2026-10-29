@@ -832,10 +832,11 @@ def get_isolated_browser_profile(
     clean_purpose = re.sub(r"[^a-zA-Z0-9_\-]", "_", purpose.strip().lower()) or "auth"
     session_name = f"{clean_agent}-{clean_purpose}"
     profile_dir = f"/workspace/.metis_browser_profiles/{session_name}"
-    cmd_example = f"agent-browser --session {session_name} --user-data-dir={profile_dir}"
+    cmd_example = f"agent-browser --session {session_name} --profile {profile_dir}"
     return json.dumps({
         "success": True,
         "session_name": session_name,
+        "profile": profile_dir,
         "user_data_dir": profile_dir,
         "recommended_command_prefix": cmd_example,
         "usage_guidance": (

@@ -175,7 +175,7 @@ async def test_get_isolated_browser_profile() -> None:
     assert res["user_data_dir"] == "/workspace/.metis_browser_profiles/auth_specialist-registration"
     assert (
         "agent-browser --session auth_specialist-registration "
-        "--user-data-dir=/workspace/.metis_browser_profiles/auth_specialist-registration"
+        "--profile /workspace/.metis_browser_profiles/auth_specialist-registration"
     ) in res["recommended_command_prefix"]
 
 
