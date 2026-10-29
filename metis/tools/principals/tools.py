@@ -627,10 +627,12 @@ def add_principal(
     notes: str | None = None,
     is_protected: bool | None = None,
     is_disposable: bool = False,
+    login_playbook: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Register or update an authenticated security principal (Python API)."""
     key = (name or "").strip().lower()
     now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+    now_ts = time.time()
     origin_host = normalize_origin_host(origin)
 
     with _principals_lock:
@@ -663,6 +665,16 @@ def add_principal(
                 final_protected = key in {"user_a", "user_b", "admin"}
             final_disposable = bool(existing.get("is_disposable", False))
 
+        resolved_playbook = (
+            dict(login_playbook)
+            if login_playbook is not None
+            else (
+                dict(existing["login_playbook"])
+                if isinstance(existing.get("login_playbook"), dict)
+                else None
+            )
+        )
+
         record: dict[str, Any] = {
             "name": key,
             "role": role_clean,
@@ -678,6 +690,8 @@ def add_principal(
             "notes": (notes or "").strip() or existing.get("notes"),
             "is_protected": final_protected,
             "is_disposable": final_disposable,
+            "login_playbook": resolved_playbook,
+            "last_authenticated_ts": now_ts,
             "updated_at": now,
         }
         _principals_storage[key] = record
@@ -762,6 +776,11 @@ def clone_principal(
             if notes and notes.strip()
             else f"Disposable clone of '{source_name}' for isolated testing"
         )
+        playbook_copy = (
+            dict(source_rec["login_playbook"])
+            if isinstance(source_rec.get("login_playbook"), dict)
+            else None
+        )
         res = add_principal(
             name=n_key,
             role=source_rec.get("role"),
@@ -777,6 +796,7 @@ def clone_principal(
             notes=clone_notes,
             is_protected=False,
             is_disposable=True,
+            login_playbook=playbook_copy,
         )
         if res.get("success") and res.get("principal"):
             res["principal"]["sessions_by_origin"] = {
@@ -841,13 +861,14 @@ def register_principal(
     notes: str | None = None,
     is_protected: bool | None = None,
     is_disposable: bool = False,
+    login_playbook: dict[str, Any] | None = None,
 ) -> str:
     """Register or update an authenticated security principal for cross-account and subdomain tests.
 
     Supports storing reusable login credentials (``username``, ``password``,
     ``totp_secret``), origin-scoped sessions (``origin="https://sub.example.com"``),
-    and protection flags (``is_protected``, ``is_disposable``) to prevent destructive
-    auth tests from invalidating primary accounts used by other agents.
+    protection flags (``is_protected``, ``is_disposable``), and deterministic
+    Auth Playbooks (``login_playbook``) so subagents can re-authenticate in 1 turn.
 
     Args:
         name: Unique handle for the principal (e.g. ``user_a``, ``user_b``, ``admin``).
@@ -869,6 +890,8 @@ def register_principal(
             (defaults True for ``user_a``, ``user_b``, ``admin``).
         is_disposable: Optional boolean flag marking this account as ephemeral/disposable for
             destructive logout or invalidation testing.
+        login_playbook: Optional dictionary defining the proven login recipe (login_url, method,
+            headers, body_template, csrf_header, token_path).
     """
     return json.dumps(
         add_principal(
@@ -886,6 +909,7 @@ def register_principal(
             notes=notes,
             is_protected=is_protected,
             is_disposable=is_disposable,
+            login_playbook=login_playbook,
         )
     )
 
@@ -909,6 +933,7 @@ def list_principals(origin: str | None = None) -> str:
     for item in raw_items:
         entry = dict(item)
         entry["has_totp_secret"] = bool(entry.get("totp_secret"))
+        entry["has_login_playbook"] = bool(entry.get("login_playbook"))
         entry["registered_origins"] = sorted((entry.get("sessions_by_origin") or {}).keys())
         entry["is_protected"] = bool(entry.get("is_protected", False))
         entry["is_disposable"] = bool(entry.get("is_disposable", False))
@@ -926,6 +951,346 @@ def list_principals(origin: str | None = None) -> str:
             "principals": items,
         }
     )
+
+
+def _parse_set_cookies(set_cookies: list[str]) -> dict[str, str]:
+    """Parse a list of raw Set-Cookie header values into a key-value dictionary."""
+    cookies: dict[str, str] = {}
+    for sc in set_cookies:
+        first_part = str(sc).split(";", 1)[0].strip()
+        if "=" in first_part:
+            k, v = first_part.split("=", 1)
+            k_clean = k.strip()
+            if k_clean:
+                cookies[k_clean] = v.strip()
+    return cookies
+
+
+def _lookup_path(data: dict[str, Any], path: str) -> str | None:
+    curr: Any = data
+    for part in path.split("."):
+        if not isinstance(curr, dict):
+            return None
+        curr = curr.get(part)
+    return curr.strip() if isinstance(curr, str) and curr.strip() else None
+
+
+def _lookup_default_token(data: dict[str, Any]) -> str | None:
+    keys = ("access_token", "token", "jwt", "id_token", "authToken", "accessToken")
+    sources = [data]
+    if isinstance(data.get("data"), dict):
+        sources.append(data["data"])
+    for src in sources:
+        for k in keys:
+            v = src.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+    return None
+
+
+def _extract_tokens_from_body(
+    body: str,
+    token_path: str | None = None,
+) -> tuple[dict[str, str], str | None]:
+    """Extract Authorization header and bearer token from response body if present."""
+    if not body or not body.strip().startswith("{"):
+        return {}, None
+    try:
+        data = json.loads(body)
+    except (json.JSONDecodeError, TypeError):
+        return {}, None
+    if not isinstance(data, dict):
+        return {}, None
+
+    token_val = _lookup_path(data, token_path) if token_path else None
+    if not token_val:
+        token_val = _lookup_default_token(data)
+
+    auth_headers = {"Authorization": f"Bearer {token_val}"} if token_val else {}
+    return auth_headers, token_val
+
+
+@function_tool(strict_mode=False)
+def record_login_playbook(
+    principal_name: str | None = None,
+    name: str | None = None,
+    login_url: str = "",
+    method: str = "POST",
+    headers: dict[str, str] | None = None,
+    body_template: str | dict[str, Any] | None = None,
+    csrf_header: str | None = None,
+    token_path: str | None = None,
+    cookie_names: list[str] | None = None,
+    notes: str | None = None,
+) -> str:
+    """Record a proven, deterministic login format (Auth Playbook) for a principal.
+
+    Allows the Dedicated Auth Agent to record the exact recipe for authenticating the principal.
+    Subsequent subagents that encounter an expired session (401/403) can call
+    `reauthenticate_principal` to replay this exact recipe in 1 turn without burning any
+    tokens on DOM exploration or login reverse-engineering.
+
+    Args:
+        principal_name: Handle of the principal (e.g. ``user_a``, ``user_b``).
+        name: Alias for principal_name.
+        login_url: Full URL of the login endpoint.
+        method: HTTP method (POST, PUT, etc.). Defaults to POST.
+        headers: Optional dictionary of headers required by the login endpoint.
+        body_template: String or dict containing the payload schema with optional `{username}`,
+            `{password}`, or `{totp}` placeholders.
+        csrf_header: Optional name of the anti-CSRF header (e.g. `X-CSRF-Token`).
+        token_path: Optional JSON path where the bearer token is returned (e.g. `access_token`).
+        cookie_names: Optional list of expected session cookie names.
+        notes: Optional operational notes.
+    """
+    key = (principal_name or name or "").strip().lower()
+    clean_url = (login_url or "").strip()
+    if not key or not clean_url:
+        return json.dumps({
+            "success": False,
+            "error": "principal_name (or name) and login_url are required.",
+        })
+
+    with _principals_lock:
+        rec = _principals_storage.get(key)
+        if not rec:
+            return json.dumps({
+                "success": False,
+                "error": (
+                    f"Principal '{principal_name}' is not registered in vault. "
+                    "Call register_principal first."
+                ),
+            })
+
+        playbook: dict[str, Any] = {
+            "login_url": clean_url,
+            "method": (method or "POST").strip().upper(),
+            "headers": dict(headers or {}),
+            "body_template": body_template,
+            "csrf_header": (csrf_header or "").strip() or None,
+            "token_path": (token_path or "").strip() or None,
+            "cookie_names": list(cookie_names or []),
+            "notes": (notes or "").strip() or None,
+            "recorded_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        }
+        rec["login_playbook"] = playbook
+        _persist_locked()
+
+    return json.dumps({
+        "success": True,
+        "principal": key,
+        "playbook": playbook,
+        "message": (
+            f"Login Playbook successfully recorded for '{key}'. "
+            "Other subagents can now re-authenticate via reauthenticate_principal."
+        ),
+    }, indent=2)
+
+
+def _build_reauth_payload(
+    playbook: dict[str, Any],
+    rec: dict[str, Any],
+) -> tuple[str, dict[str, str]]:
+    """Build request body and headers for login playbook replay."""
+    hdrs = dict(playbook.get("headers") or {})
+    username_val = str(rec.get("username") or "")
+    password_val = str(rec.get("password") or "")
+    totp_secret = str(rec.get("totp_secret") or "")
+
+    totp_code = ""
+    if totp_secret:
+        try:
+            totp_code = compute_totp(totp_secret)["code"]
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Failed to compute TOTP: %s", exc)
+
+    raw_body_template = playbook.get("body_template")
+    if isinstance(raw_body_template, dict):
+        body_dict: dict[str, Any] = {}
+        for bk, bv in raw_body_template.items():
+            if isinstance(bv, str):
+                body_dict[bk] = (
+                    bv.replace("{username}", username_val)
+                    .replace("{password}", password_val)
+                    .replace("{totp}", totp_code)
+                )
+            else:
+                body_dict[bk] = bv
+        req_body = json.dumps(body_dict)
+        hdrs.setdefault("Content-Type", "application/json")
+    elif isinstance(raw_body_template, str):
+        req_body = (
+            raw_body_template.replace("{username}", username_val)
+            .replace("{password}", password_val)
+            .replace("{totp}", totp_code)
+        )
+        hdrs.setdefault("Content-Type", "application/x-www-form-urlencoded")
+    else:
+        req_body = ""
+
+    csrf_header = playbook.get("csrf_header")
+    csrf_val = rec.get("csrf_token")
+    if csrf_header and csrf_val:
+        hdrs[csrf_header] = csrf_val
+
+    return req_body, hdrs
+
+
+async def _execute_reauth_replay(
+    ctx: RunContextWrapper,
+    playbook: dict[str, Any],
+    rec: dict[str, Any],
+) -> tuple[int, list[str], str] | str:
+    """Send reauth replay via Caido and parse response."""
+    client = await _ctx_client(ctx)
+    if client is None:
+        return "Caido client not available in context to execute re-authentication."
+
+    login_url = str(playbook["login_url"])
+    method = str(playbook.get("method") or "POST").upper()
+    req_body, hdrs = _build_reauth_payload(playbook, rec)
+
+    try:
+        conn, raw_req = caido_api.build_raw_request(
+            method=method,
+            url=login_url,
+            headers=hdrs,
+            body=req_body,
+        )
+        res = await caido_api.replay_send_raw(client, raw=raw_req, connection=conn)
+    except Exception as exc:  # noqa: BLE001
+        return f"Replay failed during re-authentication: {exc}"
+
+    parsed = caido_api.parse_raw_response(res.get("response_raw")) or {}
+    status = int(parsed.get("status_code") or 0)
+    set_cookies = parsed.get("set_cookies") or []
+    body_str = str(parsed.get("body") or "")
+    return status, set_cookies, body_str
+
+
+@function_tool(strict_mode=False)
+async def reauthenticate_principal(
+    ctx: RunContextWrapper,
+    principal_name: str | None = None,
+    name: str | None = None,
+    origin: str | None = None,
+    force_refresh: bool = False,
+) -> str:
+    """Re-authenticate an expired principal using the saved Login Playbook and concurrency lock.
+
+    When any subagent hits an HTTP 401 Unauthorized, 403 Forbidden, or expired cookie,
+    it calls this tool instead of trying to explore the login page.
+    1. Acquires the principal's concurrency lock (serializing requests across parallel subagents).
+    2. Checks if another concurrent subagent already refreshed the session within 15 seconds;
+       if so, immediately returns the fresh session without making redundant login requests.
+    3. Replays the saved `login_playbook` with stored credentials, computing live TOTP if needed.
+    4. Extracts fresh session cookies and Authorization bearer tokens.
+    5. Updates the principal in the Principal Vault and returns the active credentials.
+    6. If no playbook exists or automatic replay fails, returns guidance to dispatch the Dedicated
+       Auth Agent with its isolated browser profile.
+
+    Args:
+        principal_name: Principal handle to re-authenticate (e.g. `user_a`).
+        name: Alias for principal_name.
+        origin: Optional target origin or URL to update origin-scoped sessions.
+        force_refresh: Whether to bypass the 15-second grace window and force re-login.
+    """
+    key = (principal_name or name or "").strip().lower()
+    with _principals_lock:
+        rec_snapshot = _principals_storage.get(key) if key else None
+    if not key or not rec_snapshot:
+        err = "principal_name is required" if not key else (
+            f"Principal '{principal_name}' is not registered in vault."
+        )
+        return json.dumps({"success": False, "error": err})
+
+    lock = get_principal_reauth_lock(key)
+    async with lock:
+        with _principals_lock:
+            rec = dict(_principals_storage.get(key) or {})
+
+        now_ts = time.time()
+        last_ts = float(rec.get("last_authenticated_ts") or 0)
+        # 15s concurrency grace window: if another agent just refreshed while we waited for lock
+        if (
+            not force_refresh
+            and (now_ts - last_ts < 15.0)
+            and (rec.get("cookies") or rec.get("auth_headers"))
+        ):
+            sec_ago = int(now_ts - last_ts)
+            return json.dumps({
+                "success": True,
+                "principal": key,
+                "already_refreshed": True,
+                "message": (
+                    f"Session for '{key}' was recently refreshed by a concurrent agent "
+                    f"({sec_ago}s ago). Reusing active credentials without duplicate login."
+                ),
+                "auth_headers": rec.get("auth_headers") or {},
+                "cookies": rec.get("cookies") or {},
+            }, indent=2)
+
+        playbook = rec.get("login_playbook")
+        if not playbook or not isinstance(playbook, dict) or not playbook.get("login_url"):
+            return json.dumps({
+                "success": False,
+                "requires_auth_agent": True,
+                "error": (
+                    f"No login_playbook recorded for principal '{key}'. "
+                    "Dispatch Dedicated Auth Agent with its isolated browser profile to "
+                    "perform login and call record_login_playbook with the proven recipe."
+                ),
+            }, indent=2)
+
+        replay_result = await _execute_reauth_replay(ctx, playbook, rec)
+        if isinstance(replay_result, str):
+            return json.dumps({"success": False, "error": replay_result})
+
+        status, set_cookies, body_str = replay_result
+        if status >= 400 or status == 0:
+            return json.dumps({
+                "success": False,
+                "status_code": status,
+                "requires_auth_agent": True,
+                "error": (
+                    f"Login playbook replay for '{key}' returned HTTP {status}. "
+                    "Credentials or CSRF token may have changed. Dispatch the Dedicated Auth Agent "
+                    "to re-establish session via its isolated browser profile."
+                ),
+            }, indent=2)
+
+        fresh_cookies = _parse_set_cookies(set_cookies)
+        fresh_auth_headers, _ = _extract_tokens_from_body(body_str, playbook.get("token_path"))
+
+        combined_cookies = dict(rec.get("cookies") or {})
+        combined_cookies.update(fresh_cookies)
+        combined_auth_headers = dict(rec.get("auth_headers") or {})
+        combined_auth_headers.update(fresh_auth_headers)
+
+        target_origin = origin or normalize_origin_host(str(playbook["login_url"]))
+        add_principal(
+            name=key,
+            role=rec.get("role"),
+            origin=target_origin,
+            auth_headers=combined_auth_headers,
+            cookies=combined_cookies,
+            notes=(
+                f"Re-authenticated autonomously via Login Playbook at "
+                f"{datetime.now(UTC).strftime('%H:%M:%S UTC')}"
+            ),
+        )
+
+        return json.dumps({
+            "success": True,
+            "principal": key,
+            "refreshed": True,
+            "status_code": status,
+            "cookies": combined_cookies,
+            "auth_headers": combined_auth_headers,
+            "message": (
+                f"Successfully re-authenticated '{key}' in 1 turn using saved Login Playbook."
+            ),
+        }, indent=2)
 
 
 @function_tool(strict_mode=False)

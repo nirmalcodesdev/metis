@@ -78,6 +78,8 @@ from metis.tools.principals.tools import (
     generate_totp_code,
     get_isolated_browser_profile,
     list_principals,
+    reauthenticate_principal,
+    record_login_playbook,
     register_principal,
     replay_across_principals,
 )
@@ -707,6 +709,8 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     clone_principal,
     delete_principal,
     get_isolated_browser_profile,
+    record_login_playbook,
+    reauthenticate_principal,
     generate_totp_code,
     provision_cloud_inbox,
     poll_cloud_inbox,

@@ -71,10 +71,11 @@ Web applications frequently employ sliding inactivity timeouts (5–15 minutes) 
      `agent-browser --session auth-destructive --user-data-dir=/workspace/.metis_browser_profiles/auth_destructive`
    - Test whether the post-logout token still accesses protected endpoints. The primary `user_a` and `user_b` accounts remain completely unaffected and active for the rest of the scan.
 4. **Session Keep-Alive Heartbeat**: Dispatch lightweight authenticated pings (`HEAD /` or `GET /api/me`) every 60–90 seconds via Caido or curl to reset sliding backend inactivity timers.
-5. **Passive 401 Watchdog & Autonomous Re-Auth**: When HTTP 401/403 or `Set-Cookie: Max-Age=0` is detected:
-   - Check if refresh tokens or stored credentials exist.
-   - Re-authenticate silently via stored credentials or Cloud Mail OTP without human intervention.
-   - When multiple subagents run in parallel, synchronize session renewal using `get_principal_reauth_lock(principal_name)` to prevent duplicate OTP requests and race conditions.
+5. **Passive 401 Watchdog & Deterministic Playbook Re-Auth**:
+   - During Phase 1.5 registration/login, the Auth Specialist records the HTTP login recipe via `record_login_playbook(name=..., login_url=..., method="POST", headers=..., body_template=..., csrf_header=..., token_path=..., cookie_names=[...])`.
+   - When any subagent (IDOR, BOLA, SQLi) hits HTTP 401/403 or session invalidation, it calls `reauthenticate_principal(principal_name=...)`.
+   - The tool serializes execution via `get_principal_reauth_lock(principal_name)`, enforces a 15-second grace window (returning fresh tokens immediately if another agent just re-authenticated), replays the login with live RFC 6238 TOTP, updates the Principal Vault, and returns fresh tokens in 1 turn with zero token-wasting browser interaction.
+   - If no playbook exists or replay fails, it returns `requires_auth_agent: True` to dispatch the Auth Specialist.
 
 ---
 

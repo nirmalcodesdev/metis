@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from agents.tool_context import ToolContext
@@ -16,6 +17,8 @@ from metis.tools.principals.tools import (
     get_isolated_browser_profile,
     get_principal_record,
     list_principals,
+    reauthenticate_principal,
+    record_login_playbook,
     register_principal,
     remove_principal,
 )
@@ -213,3 +216,230 @@ def test_agent_factory_includes_isolation_tools() -> None:
     assert "get_isolated_browser_profile" in tool_names
     assert "register_principal" in tool_names
     assert "list_principals" in tool_names
+    assert "record_login_playbook" in tool_names
+    assert "reauthenticate_principal" in tool_names
+
+
+@pytest.mark.asyncio
+async def test_record_login_playbook() -> None:
+    # 1. Recording on non-existent principal fails
+    ctx_missing = _tctx("record_login_playbook", {"name": "ghost_user", "login_url": "http://test/login"})
+    res_missing_raw = await record_login_playbook.on_invoke_tool(
+        ctx_missing,
+        json.dumps({"name": "ghost_user", "login_url": "http://test/login"}),
+    )
+    res_missing = json.loads(res_missing_raw)
+    assert res_missing["success"] is False
+    assert "not registered" in res_missing["error"]
+
+    # 2. Register user_a and record login playbook
+    ctx_reg = _tctx("register_principal", {"name": "user_a", "role": "admin"})
+    await register_principal.on_invoke_tool(
+        ctx_reg,
+        json.dumps({
+            "name": "user_a",
+            "role": "admin",
+            "username": "admin@target.com",
+            "password": "SecretPassword123",
+        }),
+    )
+
+    ctx_playbook = _tctx(
+        "record_login_playbook",
+        {
+            "name": "user_a",
+            "login_url": "https://app.target.com/api/v1/login",
+            "method": "POST",
+            "headers": {"Accept": "application/json"},
+            "body_template": {"email": "{username}", "pass": "{password}", "otp": "{totp}"},
+            "token_path": "auth.access_token",
+            "cookie_names": ["session_id", "csrf_token"],
+        },
+    )
+    res_playbook_raw = await record_login_playbook.on_invoke_tool(
+        ctx_playbook,
+        json.dumps({
+            "name": "user_a",
+            "login_url": "https://app.target.com/api/v1/login",
+            "method": "POST",
+            "headers": {"Accept": "application/json"},
+            "body_template": {"email": "{username}", "pass": "{password}", "otp": "{totp}"},
+            "token_path": "auth.access_token",
+            "cookie_names": ["session_id", "csrf_token"],
+        }),
+    )
+    res_playbook = json.loads(res_playbook_raw)
+    assert res_playbook["success"] is True
+    assert res_playbook["principal"] == "user_a"
+    assert res_playbook["playbook"]["login_url"] == "https://app.target.com/api/v1/login"
+    assert res_playbook["playbook"]["token_path"] == "auth.access_token"  # noqa: S105
+
+    # Verify vault record has playbook attached
+    rec = get_principal_record("user_a")
+    assert rec is not None
+    assert rec["login_playbook"]["method"] == "POST"
+    assert rec["login_playbook"]["cookie_names"] == ["session_id", "csrf_token"]
+
+
+@pytest.mark.asyncio
+async def test_reauthenticate_principal_no_playbook() -> None:
+    # Register user_b without playbook
+    ctx_reg = _tctx("register_principal", {"name": "user_b", "role": "member"})
+    await register_principal.on_invoke_tool(
+        ctx_reg,
+        json.dumps({"name": "user_b", "role": "member"}),
+    )
+
+    # Calling reauthenticate_principal must signal requires_auth_agent: True
+    ctx_reauth = _tctx("reauthenticate_principal", {"principal_name": "user_b"})
+    res_raw = await reauthenticate_principal.on_invoke_tool(
+        ctx_reauth,
+        json.dumps({"principal_name": "user_b"}),
+    )
+    res = json.loads(res_raw)
+    assert res["success"] is False
+    assert res["requires_auth_agent"] is True
+    assert "Dedicated Auth Agent" in res["error"]
+
+
+@pytest.mark.asyncio
+async def test_reauthenticate_principal_success_and_grace_window() -> None:
+    # Register user_a with credentials and login playbook
+    ctx_reg = _tctx("register_principal", {"name": "user_a", "role": "admin"})
+    await register_principal.on_invoke_tool(
+        ctx_reg,
+        json.dumps({
+            "name": "user_a",
+            "role": "admin",
+            "username": "user_a@target.com",
+            "password": "Password123!",
+            "totp_secret": "JBSWY3DPEHPK3PXP",
+        }),
+    )
+
+    ctx_playbook = _tctx(
+        "record_login_playbook",
+        {
+            "name": "user_a",
+            "login_url": "https://app.target.com/api/auth/login",
+            "method": "POST",
+            "body_template": {"username": "{username}", "password": "{password}", "totp": "{totp}"},
+            "token_path": "access_token",
+        },
+    )
+    await record_login_playbook.on_invoke_tool(
+        ctx_playbook,
+        json.dumps({
+            "name": "user_a",
+            "login_url": "https://app.target.com/api/auth/login",
+            "method": "POST",
+            "body_template": {"username": "{username}", "password": "{password}", "totp": "{totp}"},
+            "token_path": "access_token",
+        }),
+    )
+
+    client = MagicMock()
+    mock_send_raw = AsyncMock(return_value={
+        "status": "DONE",
+        "response_raw": (
+            b"HTTP/1.1 200 OK\r\n"
+            b"Content-Type: application/json\r\n"
+            b"Set-Cookie: app_cookie=fresh_cookie_999; Path=/; HttpOnly\r\n"
+            b"\r\n"
+            b'{"access_token": "eyJhbGciOiJIUzI1NiJ9.fresh_token"}'
+        ),
+    })
+
+    with patch("metis.tools.proxy.caido_api.replay_send_raw", side_effect=mock_send_raw):
+        # First call: executes replay and refreshes principal
+        ctx_reauth = _tctx(
+            "reauthenticate_principal",
+            {"principal_name": "user_a"},
+            context={"caido_client": client},
+        )
+        raw1 = await reauthenticate_principal.on_invoke_tool(
+            ctx_reauth,
+            json.dumps({"principal_name": "user_a"}),
+        )
+        res1 = json.loads(raw1)
+        assert res1["success"] is True
+        assert res1["refreshed"] is True
+        assert res1["status_code"] == 200
+        assert res1["cookies"]["app_cookie"] == "fresh_cookie_999"
+        assert "fresh_token" in res1["auth_headers"]["Authorization"]
+        assert mock_send_raw.call_count == 1
+
+        # Check principal in vault is updated
+        rec_updated = get_principal_record("user_a")
+        assert rec_updated is not None
+        assert rec_updated["cookies"]["app_cookie"] == "fresh_cookie_999"
+        assert "fresh_token" in rec_updated["auth_headers"]["Authorization"]
+
+        # Second call immediately after: 15-second grace window activates (no redundant replay)
+        raw2 = await reauthenticate_principal.on_invoke_tool(
+            ctx_reauth,
+            json.dumps({"principal_name": "user_a"}),
+        )
+        res2 = json.loads(raw2)
+        assert res2["success"] is True
+        assert res2.get("already_refreshed") is True
+        assert "recently refreshed by a concurrent agent" in res2["message"]
+        # caido replay was NOT called again!
+        assert mock_send_raw.call_count == 1
+
+        # Third call with force_refresh=True: bypasses grace window and executes replay
+        raw3 = await reauthenticate_principal.on_invoke_tool(
+            ctx_reauth,
+            json.dumps({"principal_name": "user_a", "force_refresh": True}),
+        )
+        res3 = json.loads(raw3)
+        assert res3["success"] is True
+        assert res3.get("refreshed") is True
+        assert mock_send_raw.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_reauthenticate_principal_failure_signals_auth_agent() -> None:
+    # Register user_a with playbook
+    ctx_reg = _tctx("register_principal", {"name": "user_a", "role": "admin"})
+    await register_principal.on_invoke_tool(
+        ctx_reg,
+        json.dumps({
+            "name": "user_a",
+            "role": "admin",
+            "username": "admin",
+            "password": "changed_pass",
+        }),
+    )
+    ctx_playbook = _tctx("record_login_playbook", {"name": "user_a", "login_url": "http://test/login"})
+    await record_login_playbook.on_invoke_tool(
+        ctx_playbook,
+        json.dumps({"name": "user_a", "login_url": "http://test/login", "method": "POST"}),
+    )
+
+    client = MagicMock()
+    # Server returns HTTP 401 Unauthorized (credentials or CSRF expired)
+    mock_send_raw = AsyncMock(return_value={
+        "status": "DONE",
+        "response_raw": (
+            b"HTTP/1.1 401 Unauthorized\r\n"
+            b"Content-Type: application/json\r\n\r\n"
+            b'{"error": "Invalid login"}'
+        ),
+    })
+
+    with patch("metis.tools.proxy.caido_api.replay_send_raw", side_effect=mock_send_raw):
+        ctx_reauth = _tctx(
+            "reauthenticate_principal",
+            {"principal_name": "user_a"},
+            context={"caido_client": client},
+        )
+        raw = await reauthenticate_principal.on_invoke_tool(
+            ctx_reauth,
+            json.dumps({"principal_name": "user_a"}),
+        )
+        res = json.loads(raw)
+        assert res["success"] is False
+        assert res["status_code"] == 401
+        assert res["requires_auth_agent"] is True
+        assert "Dispatch the Dedicated Auth Agent" in res["error"]
