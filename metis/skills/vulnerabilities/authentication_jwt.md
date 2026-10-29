@@ -45,22 +45,42 @@ When onboarding or testing across multiple subdomains (`app.target.com`, `admin.
    If credentials exist in `list_principals()`, authenticate against the target login endpoint. If
    a TOTP 2FA code is prompted, call `generate_totp_code(principal_name=...)` to generate a live
    RFC 6238 code.
-3. **Tier 3 - Autonomous Dual-User Registration**:
-   If no principals are present and registration is open (`/register`, `/signup`), autonomously
-   register two independent accounts:
-   - Register `user_a` (Role: Member) $\rightarrow$ Call `register_principal(name="user_a", ...)`
-   - Register `user_b` (Role: Member) $\rightarrow$ Call `register_principal(name="user_b", ...)`
-   These two principals provide the baseline required for privilege separation testing.
-4. **Tier 4 - JIT Operator Session Handoff (Ask the User)**:
-   If blocked by CAPTCHA, bot protection, invite-only gates, or hardware tokens, do NOT guess or
-   silently give up. Stop and ask the user! State what is needed clearly in plain text, then call
-   `wait_for_user(reason="Need session cookie or credentials for <endpoint>")` (or message the
-   root coordinator to prompt the user). The user is actively available and will provide the cookie,
-   token, or credentials. Once provided, bind the session via `register_principal(..., origin=...)`.
+3. **Tier 3 - Autonomous Cloud Mail Self-Signup (`@security-mail.metis.ai`)**:
+   If no credentials exist or registration is open (`/register`, `/signup`, `/api/v1/users`),
+   autonomously register two fresh accounts (`user_a`, `user_b`):
+   - Call `provision_cloud_inbox()` to provision a dedicated managed inbox address.
+   - Fill and submit the registration form in `agent-browser`.
+   - Call `poll_cloud_inbox(domain_id=..., user_id=...)` to automatically retrieve the OTP or verification link.
+   - If the target rejects disposable emails, transition to Gmail Fallback: prompt the user for their Gmail address and incoming OTP via `wait_for_user`.
+   - Register both accounts via `register_principal(name="user_a", ...)` and `register_principal(name="user_b", ...)`.
+4. **Tier 4 - Mid-Scan JIT User Handoff & Operator-as-Solver**:
+   If blocked by SMS verification, CAPTCHAs, or SSO gates:
+   - **Phone/SMS OTP**: Ask the user for their phone number, submit the form, then ask for the SMS OTP via `wait_for_user`.
+   - **Interactive CAPTCHA (Turnstile/reCAPTCHA)**: Print the DevTools screencast link (`http://localhost:9222/devtools/...`) or prompt for cookie paste, then call `wait_for_user(reason="Awaiting CAPTCHA solution from operator")`. Upon resume, call `harvest_browser_telemetry_cookies`.
+   - **Headless Mode (`-n`)**: `wait_for_user` records an `open_proof_gap` and `needs_follow_up` coverage entry so the operator can supply credentials on `metis --resume`.
+
+### 1.1 Session Resilience, Fast Expiration Handling & Concurrency Locking
+
+Web applications frequently employ sliding inactivity timeouts (5–15 minutes) or issue memory-only session cookies that vanish upon browser closure:
+
+1. **Persistent Browser Profile**: Always invoke `agent-browser` with `--user-data-dir=/workspace/.metis_browser_profile` to ensure cookies, `localStorage`, and session tokens survive process restarts and sandbox idle reclamation.
+2. **Session Keep-Alive Heartbeat**: Dispatch lightweight authenticated pings (`HEAD /` or `GET /api/me`) every 60–90 seconds via Caido or curl to reset sliding backend inactivity timers.
+3. **Passive 401 Watchdog & Autonomous Re-Auth**: When HTTP 401/403 or `Set-Cookie: Max-Age=0` is detected:
+   - Check if refresh tokens or stored credentials exist.
+   - Re-authenticate silently via stored credentials or Cloud Mail OTP without human intervention.
+   - When multiple subagents run in parallel, synchronize session renewal using `get_principal_reauth_lock(principal_name)` to prevent duplicate OTP requests and race conditions.
 
 ---
 
-## 2. JWT Vulnerability Testing Methodology
+## 2. Autonomous JWT Testing & Vulnerability Methodology
+
+### Autonomous Execution via `test_jwt_vulnerabilities`
+Instead of manually guessing signatures or writing custom HMAC scripts, always run the autonomous verification tool against any captured request carrying a JWT in `Authorization: Bearer <jwt>` or cookies (`token`, `jwt`, `session`, `access_token`):
+
+```json
+test_jwt_vulnerabilities(request_id="<caido_request_id>")
+```
+The tool automatically extracts the token, executes paired baseline ($R_{\text{auth}}$) and anonymous ($R_{\text{anon}}$) controls, tests the 7 attack vectors below in parallel via Caido, records `jwt_forgery_primitive` on confirmed bypass, and returns exact `http_exchange_ids` ready for report filing.
 
 ### Step 1: JWT Inspection & Anatomy
 Extract JWT from `Authorization: Bearer <token>` or session cookies:
@@ -123,7 +143,33 @@ When testing protected routes where edge gateways or modern middleware enforce J
 
 ---
 
-## 3. Session & Access Control Flaws
+## 3. Autonomous Perimeter & Access Control Testing via `test_auth_bypass`
+
+For any protected endpoint, administration panel, or sensitive API route, invoke:
+```json
+test_auth_bypass(request_id="<caido_request_id>")
+```
+This tests for Missing Authentication (CWE-306), Next.js Middleware Bypass (CVE-2025-29927), reverse proxy routing desyncs, and verb tampering in a single automated turn.
+
+---
+
+## 4. Modern Enterprise Authentication Flaws
+
+### 4.1 Next.js & Edge Gateway Middleware Bypass (CVE-2025-29927)
+Next.js applications prior to patched versions (`12.3.5`, `13.5.9`, `14.2.25`, `15.2.3`) rely on internal subrequest headers to track middleware routing:
+- **The Vector**: Injecting `x-middleware-subrequest: 1` or `x-middleware-subrequest: 1, 1` tricks the framework routing engine into believing middleware has already executed.
+- **Impact**: All authentication, session validation, and RBAC checks implemented in `middleware.ts` are completely bypassed, granting direct unauthenticated access to protected administrative dashboards and APIs.
+- **Verification**: Replay the target route with `x-middleware-subrequest: 1` stripped of all cookies and tokens. If HTTP 200 is returned, file CWE-287 / CVE-2025-29927.
+
+### 4.2 OAuth 2.0 & OIDC Implementation Flaws
+1. **Flawed `redirect_uri` Validation**:
+   - Test parameter pollution: `/oauth/authorize?client_id=...&redirect_uri=https://client.com&redirect_uri=https://attacker.com`
+   - Test open redirect chaining: `redirect_uri=https://client.com/oauth/callback/../../redirect?to=https://attacker.com`
+2. **Missing or Static `state` Parameter**:
+   - If `/oauth/authorize` omits `state` or accepts arbitrary client-generated values without session binding, OAuth CSRF allows an attacker to bind their account credentials to a victim's session.
+3. **Pre-Account Takeover (Unverified Email Collision)**:
+   - When an application supports both native email/password signup and social OAuth (Google/GitHub/Apple):
+   - If the application allows creating a local account with `victim@company.com` without email verification, or automatically merges unverified OAuth accounts with existing accounts, test logging in via OAuth to hijack or overwrite the victim's profile.
 
 ### Step 1: Missing Authentication on Sensitive Endpoints
 1. Enumerate administrative, billing, or export endpoints (`/api/admin/users`, `/api/billing/invoices`).
@@ -145,7 +191,7 @@ When testing protected routes where edge gateways or modern middleware enforce J
 
 ---
 
-## 4. Exploitation & Chaining
+## 5. Exploitation & Chaining
 
 1. **Authentication Bypass to Full RCE / Admin Control**:
    Forge an administrative JWT to access restricted administration endpoints, internal consoles,
@@ -158,7 +204,7 @@ When testing protected routes where edge gateways or modern middleware enforce J
 
 ---
 
-## 5. Verification Checklist Before Reporting
+## 6. Verification Checklist Before Reporting
 
 Before calling `create_vulnerability_report`, ensure your proof meets the highest evidentiary standard:
 

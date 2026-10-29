@@ -29,6 +29,10 @@ from metis.tools.agents_graph.tools import (
     wait_for_agents,
 )
 from metis.tools.callbacks.tools import check_callback_hits, configure_callback_endpoint
+from metis.tools.cloud_mail import (
+    poll_cloud_inbox,
+    provision_cloud_inbox,
+)
 from metis.tools.coverage.tools import list_coverage, record_coverage, update_coverage
 from metis.tools.finish.tool import finish_scan
 from metis.tools.hypotheses.tools import (
@@ -74,7 +78,9 @@ from metis.tools.principals.tools import (
     register_principal,
     replay_across_principals,
 )
+from metis.tools.proxy.auth_bypass import test_auth_bypass
 from metis.tools.proxy.bypass_403 import test_403_bypass
+from metis.tools.proxy.jwt_tools import test_jwt_vulnerabilities
 from metis.tools.proxy.origin_discovery import (
     discover_origin_ip,
     harvest_browser_telemetry_cookies,
@@ -696,6 +702,8 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     register_principal,
     list_principals,
     generate_totp_code,
+    provision_cloud_inbox,
+    poll_cloud_inbox,
     evaluate_differential_access,
     replay_across_principals,
     audit_access_matrix,
@@ -732,6 +740,8 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     test_mass_assignment,
     test_json_schema_tampering,
     test_http_parameter_pollution,
+    test_jwt_vulnerabilities,
+    test_auth_bypass,
     test_403_bypass,
     adapt_400_request,
     discover_api_surface,

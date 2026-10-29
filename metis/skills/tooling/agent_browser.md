@@ -234,6 +234,59 @@ AGENT_BROWSER_SESSION_NAME=my-app agent-browser open https://app.example.com
 # State is auto-saved and restored on subsequent runs with the same name.
 ```
 
+### Persistent Browser Profile & Fast Cookie Expiration Prevention
+
+Websites frequently issue session cookies with short TTLs or omit `Max-Age`/`expires` (memory-only session cookies). If Chromium closes or the 3-minute idle timeout triggers, these cookies are discarded.
+
+To ensure sessions, cookies, `localStorage`, and IndexedDB survive across idle timeouts, restarts, and child commands:
+```bash
+# Always pass the persistent profile directory when interacting with authenticated targets:
+agent-browser --user-data-dir=/workspace/.metis_browser_profile open https://app.example.com
+```
+
+### Automated Session Keep-Alive (Beating Sliding Inactivity Timeouts)
+
+Many targets enforce 5–15 minute sliding session expirations where inactivity triggers automatic logout:
+- Dispatch a periodic lightweight authenticated ping every 60–90 seconds via Caido or curl:
+  ```bash
+  curl -s -o /dev/null -H "Cookie: sessionid=..." https://app.example.com/api/me
+  ```
+- This resets the backend session timer while fuzzing or long-running scans run in the background.
+
+### Anti-Bot & Stealth Evasion Hardening (HuntProxy & Rebrowser Pattern)
+
+Modern enterprise targets protect login and registration gates with Cloudflare Turnstile, Akamai Bot Manager, and DataDome. To maximize evasion:
+1. **Pre-Navigation Flag Protections**: Metis Chromium instances run with `--disable-blink-features=AutomationControlled` to eliminate naive detection flags.
+2. **CDP Stealth Injection**: Strip `navigator.webdriver`, mock `window.chrome`, and normalize `navigator.permissions`:
+   ```bash
+   cat <<'EOF' | agent-browser eval --stdin
+   Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+   window.chrome = { runtime: {} };
+   EOF
+   ```
+3. **Humanized Typing & Input Cadence**: When filling login or registration forms, avoid zero-latency injection; simulate realistic typing latency between 40ms and 110ms per keystroke.
+
+### Interactive CAPTCHA & Live Screencast Handover (Operator-as-Solver)
+
+When a complex interactive challenge (Turnstile puzzle, reCAPTCHA v2/v3, DataDome) resists stealth bypass, do NOT guess or fail. Yield to the human operator:
+1. Print a high-visibility task card in chat:
+   ```text
+   ╭────────────────────────────── CAPTCHA CHALLENGE DETECTED ─────────────────────────────╮
+   │ Target URL:    https://target.com/login                                               │
+   │ Challenge:     Cloudflare Turnstile (Interactive Checkbox) / reCAPTCHA                │
+   │                                                                                       │
+   │ [>] Option 1 (1-Click Live Browser):                                                  │
+   │     Click to open live browser and solve the puzzle:                                  │
+   │     http://localhost:9222/devtools/inspector.html?ws=localhost:9222/devtools/page/...   │
+   │                                                                                       │
+   │ [>] Option 2 (External Browser / Cookie):                                             │
+   │     Solve in your personal browser and paste the cf_clearance / session cookie here.   │
+   ╰───────────────────────────────────────────────────────────────────────────────────────╯
+   Awaiting solution... Press Enter or type 'done' once completed:
+   ```
+2. Call `wait_for_user(reason="Awaiting CAPTCHA solution from operator")`.
+3. Upon resume, call `harvest_browser_telemetry_cookies` to ingest the newly minted `cf_clearance` or session tokens into Caido and update `register_principal`.
+
 ### Extract data
 
 ```bash

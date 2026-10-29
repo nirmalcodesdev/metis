@@ -9,6 +9,7 @@ filtering out public-endpoint and empty-collection false positives.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -42,6 +43,29 @@ logger = logging.getLogger(__name__)
 _principals_storage: dict[str, dict[str, Any]] = {}
 _principals_lock = threading.RLock()
 _principals_path: Path | None = None
+_reauth_locks: dict[str, asyncio.Lock] = {}
+_reauth_locks_mutex = threading.Lock()
+
+
+def get_principal_reauth_lock(principal_name: str) -> asyncio.Lock:
+    """Return an asyncio.Lock dedicated to serializing re-authentication for the given principal.
+
+    Prevents race conditions, duplicate OTP requests, or rate-limit lockouts when concurrent
+    subagents detect an expired session (401/403) at the same moment.
+    """
+    key = (principal_name or "").strip().lower()
+    with _reauth_locks_mutex:
+        lock = _reauth_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            _reauth_locks[key] = lock
+        return lock
+
+
+def clear_principal_reauth_locks() -> None:
+    """Reset all principal reauth locks (e.g. on test cleanup or run teardown)."""
+    with _reauth_locks_mutex:
+        _reauth_locks.clear()
 
 
 def _add_principal_canary(p_name: str, canary: str) -> None:
@@ -80,6 +104,7 @@ def clear_principals() -> None:
     with _principals_lock:
         _principals_storage.clear()
     clear_erg()
+    clear_principal_reauth_locks()
 
 
 def hydrate_principals_from_disk(state_dir: Path) -> None:
