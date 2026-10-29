@@ -45,13 +45,14 @@ When onboarding or testing across multiple subdomains (`app.target.com`, `admin.
    If credentials exist in `list_principals()`, authenticate against the target login endpoint. If
    a TOTP 2FA code is prompted, call `generate_totp_code(principal_name=...)` to generate a live
    RFC 6238 code.
-3. **Tier 3 - Autonomous Cloud Mail Self-Signup (`@security-mail.metis.ai`)**:
+3. **Tier 3 - Autonomous Cloud Mail Self-Signup (`provision_cloud_inbox`)**:
    If no credentials exist or registration is open (`/register`, `/signup`, `/api/v1/users`),
    autonomously register two fresh accounts (`user_a`, `user_b`):
-   - Call `provision_cloud_inbox()` to provision a dedicated managed inbox address.
+   - Call `provision_cloud_inbox()` to provision a dedicated managed test-user inbox.
+   - **CRITICAL**: NEVER invent or type `@security-mail.metis.ai` manually unless `provision_cloud_inbox` returns `success: True`. NEVER ask the human user for a `@security-mail.metis.ai` inbox!
    - Fill and submit the registration form in `agent-browser`.
    - Call `poll_cloud_inbox(domain_id=..., user_id=...)` to automatically retrieve the OTP or verification link.
-   - If the target rejects disposable emails, transition to Gmail Fallback: prompt the user for their Gmail address and incoming OTP via `wait_for_user`.
+   - If `provision_cloud_inbox` fails (e.g. running self-hosted without Metis Cloud) or if the target rejects disposable emails, transition immediately to Gmail Fallback: prompt the operator for their personal/Gmail address and incoming OTP via `wait_for_user`.
    - Register both accounts via `register_principal(name="user_a", ...)` and `register_principal(name="user_b", ...)`.
 4. **Tier 4 - Mid-Scan JIT User Handoff & Operator-as-Solver**:
    If blocked by SMS verification, CAPTCHAs, or SSO gates:

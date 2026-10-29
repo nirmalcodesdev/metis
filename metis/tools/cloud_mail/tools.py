@@ -200,7 +200,15 @@ async def provision_cloud_inbox(
     """
     resolved_id, err = _resolve_target_domain_id(ctx, target_domain, domain_id)
     if not resolved_id:
-        return json.dumps({"success": False, "error": err})
+        return json.dumps({
+            "success": False,
+            "error": err,
+            "instruction": (
+                "Metis Cloud inbox is unavailable. DO NOT invent an @security-mail.metis.ai "
+                "address! Immediately call wait_for_user(reason='Registration requires an email "
+                "address. Please provide a personal or Gmail address for test account:') to ask."
+            ),
+        })
 
     try:
         inbox_resp = cloud_http.request(
@@ -218,6 +226,10 @@ async def provision_cloud_inbox(
                     "error": (
                         f"Failed to provision inbox on Metis Cloud "
                         f"(HTTP {inbox_resp.status_code}): {detail}"
+                    ),
+                    "instruction": (
+                        "Cloud inbox failed. DO NOT invent a fake email! "
+                        "Call wait_for_user to ask the operator for their email address."
                     ),
                 }
             )
