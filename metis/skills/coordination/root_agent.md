@@ -49,11 +49,12 @@ Structure agents by function:
 - Attack surface mapping
 
 **Vulnerability Assessment**
-- Injection testing (SQLi, XSS, command injection)
-- Authentication and session analysis
-- Access control testing (IDOR, privilege escalation)
-- Business logic flaws
-- Infrastructure vulnerabilities
+- Access control testing (IDOR/BOLA, privilege escalation)
+- Injection testing (SQLi, XSS, RCE, command injection, SSTI)
+- Business logic flaws and race conditions
+- Mass assignment and API over-exposure
+- SSRF and cloud metadata pivoting
+- Secrets and exposed asset auditing
 
 **Exploitation and Validation**
 - Proof-of-concept development

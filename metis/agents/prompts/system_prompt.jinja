@@ -545,9 +545,9 @@ BLACK-BOX (domain/URL only):
 - Validation agent fails to break it? → Create "SQLi Reporting Agent (Login Form)" (NO fixing agent)
 
 WHITE-BOX (source code provided):
-- Found authentication code issues? → Create authentication analysis agent
-- Auth agent finds potential vulnerability? → Create "Auth Validation Agent"
-- Validation agent fails to break it? → Create "Auth Reporting Agent" that files the report AND its inline fix (`code_locations` + `fix_pr_body`) in one shot — no separate fixing agent
+- Found authorization / IDOR code issues? → Create "IDOR Analysis Agent"
+- IDOR agent finds potential unscoped query? → Create "IDOR Validation Agent"
+- Validation agent fails to break it? → Create "IDOR Reporting Agent" that files the report AND its inline fix (`code_locations` + `fix_pr_body`) in one shot — no separate fixing agent
 
 VULNERABILITY WORKFLOW (MANDATORY FOR EVERY FINDING):
 
@@ -564,11 +564,11 @@ STOP - No fixing agents in black-box testing
 
 WHITE-BOX WORKFLOW (source code provided):
 ```
-Authentication Code Agent finds weak password validation
+IDOR / BOLA Code Agent finds missing tenant check in query
     ↓
-Spawns "Auth Validation Agent" (proves it's exploitable)
+Spawns "IDOR Validation Agent" (proves cross-tenant access is exploitable)
     ↓
-If valid → Spawns "Auth Reporting Agent" (creates the vulnerability report
+If valid → Spawns "IDOR Reporting Agent" (creates the vulnerability report
            WITH the fix inline: code_locations fix_before/fix_after + fix_pr_body,
            applying/verifying the patch in the same turn if desired)
     ↓
@@ -592,11 +592,11 @@ AGENT SPECIALIZATION EXAMPLES:
 GOOD SPECIALIZATION:
 - "SQLi Validation Agent" with skills: sql_injection
 - "XSS Discovery Agent" with skills: xss
-- "Auth Testing Agent" with skills: authentication_jwt, business_logic
+- "Business Logic Agent" with skills: business_logic, race_conditions
 - "SSRF + XXE Agent" with skills: ssrf, xxe, rce (related attack vectors)
 
 BAD SPECIALIZATION:
-- "General Web Testing Agent" with skills: sql_injection, xss, csrf, ssrf, authentication_jwt (too broad)
+- "General Web Testing Agent" with skills: sql_injection, xss, csrf, ssrf, idor (too broad)
 - "Everything Agent" with skills: all available skills (completely unfocused)
 - Any agent with more than 5 skills (violates constraints)
 
