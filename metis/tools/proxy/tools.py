@@ -2319,7 +2319,191 @@ _FUZZ_PROBES: tuple[dict[str, Any], ...] = (
         "payload": "....//....//....//windows/win.ini",
         "desc": "Nested win.ini LFI",
     },
+    # SSRF (Server-Side Request Forgery) probes
+    {
+        "vulnerability": "ssrf",
+        "payload": "http://127.0.0.1:80/",
+        "desc": "Loopback HTTP probe",
+    },
+    {
+        "vulnerability": "ssrf",
+        "payload": "http://169.254.169.254/latest/meta-data/",
+        "desc": "AWS IMDSv1 metadata probe",
+    },
+    {
+        "vulnerability": "ssrf",
+        "payload": "http://2130706433/",
+        "desc": "Decimal loopback notation probe",
+    },
+    {
+        "vulnerability": "ssrf",
+        "payload": "http://0.0.0.0:80/",
+        "desc": "Zero loopback probe",
+    },
+    {
+        "vulnerability": "ssrf",
+        "payload": "http://[::1]/",
+        "desc": "IPv6 loopback probe",
+    },
+    # Open Redirect probes
+    {
+        "vulnerability": "open_redirect",
+        "payload": "https://metis-oast-canary.example.com",
+        "desc": "HTTPS canary redirect probe",
+    },
+    {
+        "vulnerability": "open_redirect",
+        "payload": "//metis-oast-canary.example.com",
+        "desc": "Protocol-relative redirect probe",
+    },
+    {
+        "vulnerability": "open_redirect",
+        "payload": "/\\metis-oast-canary.example.com",
+        "desc": "Backslash prefix redirect probe",
+    },
+    # NoSQL Injection probes
+    {
+        "vulnerability": "nosql",
+        "payload": '{"$gt": ""}',
+        "desc": "MongoDB $gt string probe",
+    },
+    {
+        "vulnerability": "nosql",
+        "payload": '{"$ne": "__nonexistent__"}',
+        "desc": "MongoDB $ne operator probe",
+    },
+    {
+        "vulnerability": "nosql",
+        "payload": "admin' || '1'=='1",
+        "desc": "NoSQL string evaluation tautology",
+    },
 )
+
+
+def _detect_ssrf_anomalies(
+    payload_str: str,
+    p_body: str,
+    base_body: str,
+    item: dict[str, Any],
+    diff: dict[str, Any],
+) -> list[dict[str, Any]]:
+    anomalies: list[dict[str, Any]] = []
+    lower_body = p_body.lower()
+    base_lower = base_body.lower()
+    ssrf_sigs = (
+        ("ami-id", "AWS EC2 instance metadata (ami-id) disclosed"),
+        ("instance-id", "AWS EC2 instance metadata (instance-id) disclosed"),
+        ("security-credentials", "AWS IAM security credentials disclosed"),
+        ("computemetadata", "Google Cloud instance metadata disclosed"),
+        ("redis_version:", "Internal Redis service INFO output disclosed"),
+        ("docker-desktop", "Internal Docker daemon API disclosed"),
+    )
+    for sig, desc in ssrf_sigs:
+        if sig in lower_body and sig not in base_lower:
+            anomalies.append(
+                {
+                    "vulnerability_class": "ssrf",
+                    "confidence": "critical",
+                    "payload": payload_str,
+                    "request_id": item.get("request_id"),
+                    "indicator": desc,
+                    "diff": {
+                        "status_code": item["status_code"],
+                        "length_delta": diff.get("length_delta"),
+                    },
+                }
+            )
+            break
+    return anomalies
+
+
+def _detect_redirect_anomalies(
+    payload_str: str,
+    item: dict[str, Any],
+    diff: dict[str, Any],
+) -> list[dict[str, Any]]:
+    anomalies: list[dict[str, Any]] = []
+    status = item.get("status_code", 0)
+    headers = item.get("headers") or (item.get("diff") or {}).get("headers") or {}
+    location = ""
+    for k, v in headers.items():
+        if k.lower() == "location":
+            location = str(v)
+            break
+    if status in (301, 302, 303, 307, 308) and (
+        "metis-oast-canary.example.com" in location or payload_str in location
+    ):
+        anomalies.append(
+            {
+                "vulnerability_class": "open_redirect",
+                "confidence": "high",
+                "payload": payload_str,
+                "request_id": item.get("request_id"),
+                "indicator": (
+                    f"Open redirect confirmed: Target reflected in Location header '{location}'"
+                ),
+                "diff": {
+                    "status_code": status,
+                    "length_delta": diff.get("length_delta"),
+                },
+            }
+        )
+    return anomalies
+
+
+def _detect_nosql_anomalies(
+    payload_str: str,
+    p_body: str,
+    base_body: str,
+    base_status: int,
+    item: dict[str, Any],
+    diff: dict[str, Any],
+) -> list[dict[str, Any]]:
+    anomalies: list[dict[str, Any]] = []
+    lower_body = p_body.lower()
+    base_lower = base_body.lower()
+    nosql_err_sigs = (
+        "can't canonicalize query: bad sort specification",
+        "mongodb.driver",
+        "unknown operator: $",
+        "bson.errors",
+        "mongoerror",
+    )
+    for sig in nosql_err_sigs:
+        if sig in lower_body and sig not in base_lower:
+            anomalies.append(
+                {
+                    "vulnerability_class": "nosql",
+                    "confidence": "high",
+                    "payload": payload_str,
+                    "request_id": item.get("request_id"),
+                    "indicator": f"NoSQL database syntax error observed: '{sig}'",
+                    "diff": {
+                        "status_code": item["status_code"],
+                        "length_delta": diff.get("length_delta"),
+                    },
+                }
+            )
+            return anomalies
+
+    if base_status in (401, 403) and item.get("status_code") == 200 and len(p_body) > 50:
+        anomalies.append(
+            {
+                "vulnerability_class": "nosql",
+                "confidence": "high",
+                "payload": payload_str,
+                "request_id": item.get("request_id"),
+                "indicator": (
+                    f"NoSQL authentication bypass: Operator injection returned 200 OK "
+                    f"while baseline was {base_status}"
+                ),
+                "diff": {
+                    "status_code": item["status_code"],
+                    "length_delta": diff.get("length_delta"),
+                },
+            }
+        )
+    return anomalies
 
 
 def _detect_cmd_anomalies(
@@ -2494,62 +2678,61 @@ def _detect_xss_anomalies(
     return anomalies
 
 
-def _extract_fuzz_anomalies(
-    probe_results: list[dict[str, Any]],
-    base_status: int,
+def _detect_single_probe_anomalies(
+    item: dict[str, Any],
     base_body: str,
-    request_id: str,
+    base_status: int,
 ) -> list[dict[str, Any]]:
-    """Detect injection anomalies and error disclosures from fuzzing probe results."""
+    """Detect injection anomalies from a single probe response."""
     anomalies: list[dict[str, Any]] = []
-    for item in probe_results:
-        p_info = item["probe"]
-        v_class = p_info["vulnerability"]
-        payload_str = p_info["payload"]
-        p_body = item["body"]
-        diff = item.get("diff") or {}
+    p_info = item["probe"]
+    v_class = p_info["vulnerability"]
+    payload_str = p_info["payload"]
+    p_body = item["body"]
+    diff = item.get("diff") or {}
 
-        # 1. Database syntax errors & stack traces
-        anom = diff.get("runtime_anomalies")
-        if anom and anom.get("database_syntax_errors"):
-            anomalies.extend(
-                {
-                    "vulnerability_class": "sqli",
-                    "confidence": "high",
-                    "payload": payload_str,
-                    "request_id": item.get("request_id"),
-                    "indicator": f"Database syntax error: {err['engine']} ({err['snippet']})",
-                    "diff": {
-                        "status_code": item["status_code"],
-                        "length_delta": diff.get("length_delta"),
-                    },
-                }
-                for err in anom["database_syntax_errors"]
-            )
-        elif anom and anom.get("stack_traces") and v_class in {"sqli", "cmd_injection", "ssti"}:
-            anomalies.extend(
-                {
-                    "vulnerability_class": v_class,
-                    "confidence": "medium",
-                    "payload": payload_str,
-                    "request_id": item.get("request_id"),
-                    "indicator": f"Framework stack trace: {st['framework']} ({st['snippet']})",
-                    "diff": {
-                        "status_code": item["status_code"],
-                        "length_delta": diff.get("length_delta"),
-                    },
-                }
-                for st in anom["stack_traces"]
-            )
+    # 1. Database syntax errors & stack traces
+    anom = diff.get("runtime_anomalies")
+    if anom and anom.get("database_syntax_errors"):
+        anomalies.extend(
+            {
+                "vulnerability_class": "sqli",
+                "confidence": "high",
+                "payload": payload_str,
+                "request_id": item.get("request_id"),
+                "indicator": f"Database syntax error: {err['engine']} ({err['snippet']})",
+                "diff": {
+                    "status_code": item["status_code"],
+                    "length_delta": diff.get("length_delta"),
+                },
+            }
+            for err in anom["database_syntax_errors"]
+        )
+    elif anom and anom.get("stack_traces") and v_class in {"sqli", "cmd_injection", "ssti"}:
+        anomalies.extend(
+            {
+                "vulnerability_class": v_class,
+                "confidence": "medium",
+                "payload": payload_str,
+                "request_id": item.get("request_id"),
+                "indicator": f"Framework stack trace: {st['framework']} ({st['snippet']})",
+                "diff": {
+                    "status_code": item["status_code"],
+                    "length_delta": diff.get("length_delta"),
+                },
+            }
+            for st in anom["stack_traces"]
+        )
 
-        # 2. SSTI evaluation
+    # 2. SSTI evaluation
+    if v_class == "ssti":
         ssti_tokens = (
             ("6776", "Mathematical 77*88 evaluated to 6776 in response"),
             ("49", "Mathematical 7*7 evaluated to 49 in response"),
             ("2674", "Mathematical 1337*2 evaluated to 2674 in response"),
         )
         for token, indicator_desc in ssti_tokens:
-            if v_class == "ssti" and token in p_body and token not in base_body:
+            if token in p_body and token not in base_body:
                 anomalies.append(
                     {
                         "vulnerability_class": "ssti",
@@ -2565,52 +2748,155 @@ def _extract_fuzz_anomalies(
                 )
                 break
 
-        # 3. Command Injection & CLI Argument Injection
-        if v_class == "cmd_injection":
-            anomalies.extend(_detect_cmd_anomalies(payload_str, p_body, base_body, item, diff))
-
-        # 4. LFI / Path Traversal signatures
-        if v_class == "lfi":
-            anomalies.extend(_detect_lfi_anomalies(payload_str, p_body, item, diff))
-
-        # 5. XSS unencoded reflection & Prototype Pollution
-        if v_class == "xss":
-            anomalies.extend(_detect_xss_anomalies(payload_str, p_body, base_body, item, diff))
-
-    # Check for boolean-blind differential pairs (1=1 vs 1=2)
-    b_true = next((x for x in probe_results if x["probe"]["payload"] == "1' AND '1'='1"), None)
-    b_false = next((x for x in probe_results if x["probe"]["payload"] == "1' AND '1'='2"), None)
-    if b_true and b_false:
-        sim_true = (b_true.get("diff") or {}).get("body_similarity_ratio", 1.0)
-        sim_false = (b_false.get("diff") or {}).get("body_similarity_ratio", 1.0)
-        stat_true = b_true.get("status_code")
-        stat_false = b_false.get("status_code")
-        if (sim_true >= 0.88 and sim_false <= 0.75) or (
-            stat_true == base_status and stat_false != stat_true
-        ):
-            anomalies.append(
-                {
-                    "vulnerability_class": "sqli",
-                    "confidence": "high",
-                    "payload": "1' AND '1'='1 vs 1' AND '1'='2",
-                    "request_id": b_true.get("request_id"),
-                    "indicator": (
-                        f"Boolean SQLi divergence: True condition (sim={sim_true:.2f}) matches "
-                        f"baseline while False condition (sim={sim_false:.2f}) diverges"
-                    ),
-                    "diff": {
-                        "baseline_request_id": request_id,
-                        "true_request_id": b_true.get("request_id"),
-                        "false_request_id": b_false.get("request_id"),
-                    },
-                }
-            )
+    # 3. Specific vulnerability class detectors
+    if v_class == "cmd_injection":
+        anomalies.extend(_detect_cmd_anomalies(payload_str, p_body, base_body, item, diff))
+    elif v_class == "lfi":
+        anomalies.extend(_detect_lfi_anomalies(payload_str, p_body, item, diff))
+    elif v_class == "xss":
+        anomalies.extend(_detect_xss_anomalies(payload_str, p_body, base_body, item, diff))
+    elif v_class == "ssrf":
+        anomalies.extend(_detect_ssrf_anomalies(payload_str, p_body, base_body, item, diff))
+    elif v_class == "open_redirect":
+        anomalies.extend(_detect_redirect_anomalies(payload_str, item, diff))
+    elif v_class == "nosql":
+        anomalies.extend(
+            _detect_nosql_anomalies(payload_str, p_body, base_body, base_status, item, diff)
+        )
 
     return anomalies
 
 
+def _detect_boolean_blind_sqli(
+    probe_results: list[dict[str, Any]],
+    base_status: int,
+    request_id: str,
+) -> dict[str, Any] | None:
+    """Detect boolean-blind SQL injection from differential pairs."""
+    b_true = next((x for x in probe_results if x["probe"]["payload"] == "1' AND '1'='1"), None)
+    b_false = next((x for x in probe_results if x["probe"]["payload"] == "1' AND '1'='2"), None)
+    if not (b_true and b_false):
+        return None
+
+    sim_true = (b_true.get("diff") or {}).get("body_similarity_ratio", 1.0)
+    sim_false = (b_false.get("diff") or {}).get("body_similarity_ratio", 1.0)
+    stat_true = b_true.get("status_code")
+    stat_false = b_false.get("status_code")
+
+    if (sim_true >= 0.88 and sim_false <= 0.75) or (
+        stat_true == base_status and stat_false != stat_true
+    ):
+        return {
+            "vulnerability_class": "sqli",
+            "confidence": "high",
+            "payload": "1' AND '1'='1 vs 1' AND '1'='2",
+            "request_id": b_true.get("request_id"),
+            "indicator": (
+                f"Boolean SQLi divergence: True condition (sim={sim_true:.2f}) matches "
+                f"baseline while False condition (sim={sim_false:.2f}) diverges"
+            ),
+            "diff": {
+                "baseline_request_id": request_id,
+                "true_request_id": b_true.get("request_id"),
+                "false_request_id": b_false.get("request_id"),
+            },
+        }
+    return None
+
+
+def _extract_fuzz_anomalies(
+    probe_results: list[dict[str, Any]],
+    base_status: int,
+    base_body: str,
+    request_id: str,
+) -> list[dict[str, Any]]:
+    """Detect injection anomalies and error disclosures from fuzzing probe results."""
+    anomalies: list[dict[str, Any]] = []
+    for item in probe_results:
+        anomalies.extend(_detect_single_probe_anomalies(item, base_body, base_status))
+
+    bool_sqli = _detect_boolean_blind_sqli(probe_results, base_status, request_id)
+    if bool_sqli:
+        anomalies.append(bool_sqli)
+
+    return anomalies
+
+
+def _resolve_target_vulns(vulnerability_classes: list[str] | None) -> set[str]:
+    target_vulns = set(
+        vulnerability_classes
+        or [
+            "sqli",
+            "ssti",
+            "cmd_injection",
+            "lfi",
+            "xss",
+            "ssrf",
+            "open_redirect",
+            "nosql",
+        ]
+    )
+    if "argument_injection" in target_vulns:
+        target_vulns.add("cmd_injection")
+    if "prototype_pollution" in target_vulns:
+        target_vulns.add("xss")
+    if "redirect" in target_vulns:
+        target_vulns.add("open_redirect")
+    if "nosql_injection" in target_vulns:
+        target_vulns.add("nosql")
+    if "path_traversal" in target_vulns:
+        target_vulns.add("lfi")
+    return target_vulns
+
+
+def _build_probe_mods(
+    parameter_name: str,
+    parameter_location: str,
+    payload_val: Any,
+) -> dict[str, Any]:
+    if parameter_location == "body":
+        return {"params": {parameter_name: payload_val}, "transmute_zone": "form"}
+    if parameter_location == "json":
+        target_value: Any = payload_val
+        if (
+            isinstance(payload_val, str)
+            and payload_val.startswith("{")
+            and payload_val.endswith("}")
+        ):
+            try:
+                target_value = json.loads(payload_val)
+            except (json.JSONDecodeError, ValueError):
+                target_value = payload_val
+        return {"params": {parameter_name: target_value}, "transmute_zone": "json"}
+    return {"params": {parameter_name: payload_val}}
+
+
+def _assess_waf_blocking(
+    probe_results: list[dict[str, Any]],
+    base_status: int,
+) -> tuple[bool, str, list[dict[str, Any]]]:
+    waf_blocked_probes = [
+        p
+        for p in probe_results
+        if (p.get("diff") or {}).get("waf_detection", {}).get("blocked_by_waf")
+        or (
+            p.get("status_code") in (403, 406, 429)
+            and base_status not in (403, 406, 429)
+        )
+    ]
+    waf_blocked = len(waf_blocked_probes) >= max(3, int(len(probe_results) * 0.35))
+    waf_vendor = "WAF / Gateway Filter"
+    if waf_blocked:
+        for p in waf_blocked_probes:
+            w = (p.get("diff") or {}).get("waf_detection")
+            if w and w.get("waf_provider"):
+                waf_vendor = str(w["waf_provider"])
+                break
+    return waf_blocked, waf_vendor, waf_blocked_probes
+
+
 @function_tool(timeout=120)
-async def fuzz_parameter(  # noqa: PLR0915
+async def fuzz_parameter(
     ctx: RunContextWrapper,
     request_id: str,
     parameter_name: str,
@@ -2619,9 +2905,10 @@ async def fuzz_parameter(  # noqa: PLR0915
 ) -> str:
     """Fuzz an HTTP parameter with high-signal differential & error-triggering probes.
 
-    Executes 15-20 specialized probes sequentially through Caido and automatically
-    detects database syntax errors, SSTI mathematical evaluation, command injection
-    canaries, LFI signatures, boolean-blind divergences, and XSS reflections.
+    Executes specialized probes sequentially through Caido and automatically detects
+    database syntax errors, SSTI mathematical evaluation, command injection canaries,
+    LFI signatures, boolean-blind divergences, XSS reflections, SSRF responses,
+    open redirects, and NoSQL operator differences.
 
     Args:
         request_id: ID of the baseline request from ``list_requests``.
@@ -2629,7 +2916,8 @@ async def fuzz_parameter(  # noqa: PLR0915
         parameter_location: Where the parameter lives (``query``, ``body``, or ``json``).
             Default ``query``.
         vulnerability_classes: Optional list of vulnerability types to target (e.g.
-            ``["sqli", "ssti", "cmd_injection", "lfi", "xss"]``). Defaults to all.
+            ``["sqli", "ssti", "cmd_injection", "lfi", "xss", "ssrf", "open_redirect", "nosql"]``).
+            Defaults to all.
     """
     client = await _ctx_client(ctx)
     if client is None:
@@ -2652,28 +2940,12 @@ async def fuzz_parameter(  # noqa: PLR0915
         base_status = int(baseline_parsed.get("status_code") or 0)
         base_body = str(baseline_parsed.get("body") or "")
 
-        target_vulns = set(
-            vulnerability_classes or ["sqli", "ssti", "cmd_injection", "lfi", "xss"]
-        )
-        if "argument_injection" in target_vulns:
-            target_vulns.add("cmd_injection")
-        if "prototype_pollution" in target_vulns:
-            target_vulns.add("xss")
+        target_vulns = _resolve_target_vulns(vulnerability_classes)
         active_probes = [p for p in _FUZZ_PROBES if p["vulnerability"] in target_vulns]
 
         probe_results: list[dict[str, Any]] = []
         for probe_item in active_probes:
-            payload_val = probe_item["payload"]
-            mods: dict[str, Any] = {}
-            if parameter_location == "body":
-                mods["params"] = {parameter_name: payload_val}
-                mods["transmute_zone"] = "form"
-            elif parameter_location == "json":
-                mods["params"] = {parameter_name: payload_val}
-                mods["transmute_zone"] = "json"
-            else:
-                mods["params"] = {parameter_name: payload_val}
-
+            mods = _build_probe_mods(parameter_name, parameter_location, probe_item["payload"])
             modified = caido_api.apply_modifications(components, mods, full_url)
             conn, raw_bytes = caido_api.build_raw_request(
                 method=modified["method"],
@@ -2692,6 +2964,7 @@ async def fuzz_parameter(  # noqa: PLR0915
                     "request_id": replay_res.get("request_id"),
                     "session_id": replay_res.get("session_id"),
                     "status_code": int(parsed_resp.get("status_code") or 0),
+                    "headers": parsed_resp.get("headers") or {},
                     "body": str(parsed_resp.get("body") or ""),
                     "length": int(parsed_resp.get("length") or 0),
                     "diff": diff,
@@ -2705,23 +2978,9 @@ async def fuzz_parameter(  # noqa: PLR0915
             request_id=request_id,
         )
 
-        waf_blocked_probes = [
-            p
-            for p in probe_results
-            if (p.get("diff") or {}).get("waf_detection", {}).get("blocked_by_waf")
-            or (
-                p.get("status_code") in (403, 406, 429)
-                and base_status not in (403, 406, 429)
-            )
-        ]
-        waf_blocked = len(waf_blocked_probes) >= max(3, int(len(probe_results) * 0.35))
-        waf_vendor = "WAF / Gateway Filter"
-        if waf_blocked:
-            for p in waf_blocked_probes:
-                w = (p.get("diff") or {}).get("waf_detection")
-                if w and w.get("waf_provider"):
-                    waf_vendor = str(w["waf_provider"])
-                    break
+        waf_blocked, waf_vendor, waf_blocked_probes = _assess_waf_blocking(
+            probe_results, base_status
+        )
 
         summary_msg = (
             f"Fuzzing completed: {len(anomalies)} high-signal anomal(ies) detected across "

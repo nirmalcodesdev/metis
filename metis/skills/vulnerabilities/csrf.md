@@ -63,15 +63,33 @@ Cross-site request forgery abuses ambient authority (cookies, HTTP auth) across 
 - Auto-submitting form to target origin; works when cookies are sent and no token/origin checks are enforced
 - Top-level GET navigation can trigger state if server misuses GET or links actions to GET callbacks
 
-### Simple Content-Type CSRF
+### Simple Content-Type & JSON Body Coercion CSRF
 
-- `application/x-www-form-urlencoded` and `multipart/form-data` POSTs do not require preflight
-- `text/plain` form bodies can slip through validators and be parsed server-side
+- `application/x-www-form-urlencoded` and `multipart/form-data` POSTs do not require preflight `OPTIONS` checks.
+- **Text/Plain JSON Coercion**: If the backend API accepts or auto-coerces `text/plain` bodies into JSON:
+  ```html
+  <!-- HTML form transmits valid JSON syntax without CORS pre-flight -->
+  <form action="https://target.com/api/user/email" method="POST" enctype="text/plain">
+    <input name='{"email":"attacker@evil.com","padding":"' value='x"}' type="hidden" />
+  </form>
+  <script>document.forms[0].submit();</script>
+  ```
+  The browser sends the payload `{"email":"attacker@evil.com","padding":"=x"}` with header `Content-Type: text/plain`. Express (`bodyParser.json({ type: '*/*' })`), Spring Boot, or PHP backends that ignore strict MIME validation will parse this as a JSON object, executing state changes without pre-flight gating.
 
-### JSON CSRF
+### Method Override & Spoofing
 
-- If server parses JSON from `text/plain` or form-encoded bodies, craft parameters to reconstruct JSON
-- Some frameworks accept JSON keys via form fields (e.g., `data[foo]=bar`) or treat duplicate keys leniently
+- Backends honoring `_method`, `_http_method`, or `X-HTTP-Method-Override` may allow `PUT`, `PATCH`, or `DELETE` actions through simple form POSTs:
+  ```html
+  <form action="https://target.com/api/users/123?_method=DELETE" method="POST">
+    <input type="submit" value="Delete Account" />
+  </form>
+  ```
+
+### Double Submit Cookie Bypasses
+
+- If anti-CSRF protection verifies that a request header or body parameter matches a cookie (e.g. `X-CSRF-Token` == `Cookie: csrf_token`):
+  - Check `list_primitives` for any XSS, CRLF header injection, or subdomain takeover on a sibling domain (`sub.target.com`).
+  - An attacker who controls a sibling subdomain can write a cookie for parent `.target.com` (`Set-Cookie: csrf_token=attackers_token; Domain=.target.com`), supplying matching values in the body and bypassing validation entirely.
 
 ### Login/Logout CSRF
 

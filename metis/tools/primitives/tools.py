@@ -720,6 +720,7 @@ def _synthesize_bfla_and_auth_chains(
     chains: list[dict[str, Any]] = []
     auth_prims = tokens + credentials
     for bfla in bfla_endpoints:
+        endpoint = bfla.get("value") or bfla.get("source_surface")
         if auth_prims:
             chains.extend(
                 _build_chain_candidate(
@@ -728,7 +729,7 @@ def _synthesize_bfla_and_auth_chains(
                     target_severity="high",
                     primitives=[bfla, auth],
                     steps=[
-                        f"1. Target administrative route at '{bfla.get('source_surface')}'.",
+                        f"1. Target administrative route at '{endpoint}'.",
                         f"2. Present non-admin credential or token '{auth.get('value')}'.",
                         "3. Verify privileged administrative action executes or returns data.",
                     ],
@@ -750,7 +751,7 @@ def _synthesize_bfla_and_auth_chains(
                     target_severity="high",
                     primitives=[bfla],
                     steps=[
-                        f"1. Target administrative route '{bfla.get('source_surface')}'.",
+                        f"1. Target administrative route '{endpoint}'.",
                         "2. Probe with unprivileged or anonymous request.",
                         "3. Verify whether functional access is granted without admin role.",
                     ],
@@ -767,54 +768,58 @@ def _synthesize_shadow_and_race_chains(
     shadows: list[dict[str, Any]],
     races: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    chains: list[dict[str, Any]] = [
-        _build_chain_candidate(
-            chain_type="shadow_api_regression_exploitation",
-            title=f"Shadow / Deprecated API Exposure at {sh.get('source_surface')}",
-            target_severity="high",
-            primitives=[sh],
-            steps=[
-                f"1. Target deprecated or shadow endpoint '{sh.get('source_surface')}'.",
-                (
-                    "2. Probe for authentication regressions, missing rate-limits, or legacy "
-                    "parameter handling."
+    chains: list[dict[str, Any]] = []
+    for sh in shadows:
+        sh_target = sh.get("value") or sh.get("source_surface")
+        chains.append(
+            _build_chain_candidate(
+                chain_type="shadow_api_regression_exploitation",
+                title=f"Shadow / Deprecated API Exposure at {sh_target}",
+                target_severity="high",
+                primitives=[sh],
+                steps=[
+                    f"1. Target deprecated or shadow endpoint '{sh_target}'.",
+                    (
+                        "2. Probe for authentication regressions, missing rate-limits, or legacy "
+                        "parameter handling."
+                    ),
+                    (
+                        "3. Test whether deprecated route accesses live database state without "
+                        "modern protections."
+                    ),
+                ],
+                verification_oracle=(
+                    "Shadow API responds with data or allows operations blocked on modern "
+                    "endpoints."
                 ),
-                (
-                    "3. Test whether deprecated route accesses live database state without "
-                    "modern protections."
-                ),
-            ],
-            verification_oracle=(
-                "Shadow API responds with data or allows operations blocked on modern endpoints."
-            ),
-            recommended_skills=["attack_chaining", "shadow_api", "idor"],
+                recommended_skills=["attack_chaining", "shadow_api", "idor"],
+            )
         )
-        for sh in shadows
-    ]
-    chains.extend(
-        _build_chain_candidate(
-            chain_type="race_condition_concurrency_attack",
-            title=f"TOCTOU Race Condition Exploitation at {rc.get('source_surface')}",
-            target_severity="high",
-            primitives=[rc],
-            steps=[
-                f"1. Target state mutation endpoint '{rc.get('source_surface')}'.",
-                (
-                    "2. Send synchronized HTTP/2 single-packet burst or last-byte parallel "
-                    "requests via send_race_burst."
+    for rc in races:
+        rc_target = rc.get("value") or rc.get("source_surface")
+        chains.append(
+            _build_chain_candidate(
+                chain_type="race_condition_concurrency_attack",
+                title=f"TOCTOU Race Condition Exploitation at {rc_target}",
+                target_severity="high",
+                primitives=[rc],
+                steps=[
+                    f"1. Target state mutation endpoint '{rc_target}'.",
+                    (
+                        "2. Send synchronized HTTP/2 single-packet burst or last-byte parallel "
+                        "requests via send_race_burst."
+                    ),
+                    (
+                        "3. Verify duplicate state transition, multiple coupon redemptions, or "
+                        "limit bypass."
+                    ),
+                ],
+                verification_oracle=(
+                    "Multiple requests succeed beyond intended limit or balance allows overdraft."
                 ),
-                (
-                    "3. Verify duplicate state transition, multiple coupon redemptions, or "
-                    "limit bypass."
-                ),
-            ],
-            verification_oracle=(
-                "Multiple requests succeed beyond intended limit or balance allows overdraft."
-            ),
-            recommended_skills=["attack_chaining", "race_conditions"],
+                recommended_skills=["attack_chaining", "race_conditions"],
+            )
         )
-        for rc in races
-    )
     return chains
 
 

@@ -27,13 +27,31 @@ Use `repeat_request` on captured authenticated requests in Caido, injecting `Ori
    - `Origin: https://<target-domain>.attacker.example` (missing anchored `$` in regex)
    - `Origin: https://evil<target-domain>` (missing anchored `^` or dot boundary)
    - `Origin: https://sub.<target-domain>` (unescaped `.` matching any character, e.g. `https://subXtarget.com`)
-3. **Null Origin Trust**:
+3. **Null Origin Trust (`Origin: null`)**:
    - `Origin: null`
-   - Sandboxed `iframe` elements (`<iframe sandbox="allow-scripts" srcdoc="...">`) emit `Origin: null`, making `ACAO: null` + `ACAC: true` exploitable from any third-party page.
+   - Sandboxed `iframe` elements emit `Origin: null`. When `ACAO: null` and `ACAC: true` are configured, any third-party website can exfiltrate sensitive data via a sandboxed iframe without needing origin trust:
+     ```html
+     <iframe sandbox="allow-scripts allow-forms" srcdoc="
+       <script>
+         fetch('https://target.com/api/user/keys', {credentials: 'include'})
+           .then(r => r.text())
+           .then(data => parent.postMessage(data, '*'));
+       </script>
+     "></iframe>
+     ```
 4. **Subdomain Trust + Chain Primitives**:
-   - If the server only trusts `*.target.com`, check `list_primitives` for any `xss`, `open_redirect`, or `subdomain_takeover` primitive on a sibling subdomain, and record the CORS reflection via `record_primitive(primitive_type="cors_reflection", ...)`.
+   - If the server permits `Origin: https://*.target.com`, check `list_primitives` for any `xss`, `open_redirect`, or `subdomain_takeover` on a sibling subdomain (e.g. `community.target.com`).
+   - Record the CORS reflection via `record_primitive(primitive_type="cors_reflection", value="api.target.com", source_surface="GET /api/me", description="CORS allows *.target.com")`.
+   - Call `synthesize_attack_chains()` to generate an exploit chain combining sibling XSS with credentialed CORS data exfiltration.
 5. **Pre-flight & Cache Poisoning Interaction**:
    - Inspect whether `Vary: Origin` is present. If `ACAO` reflects the `Origin` header without `Vary: Origin` on a cacheable response, test whether a cached response can cause cross-origin denial of service or cache poisoning.
+
+## Browser Security Context & SameSite Cookie Constraints
+
+Modern browsers (Chrome, Firefox, Safari) enforce strict cookie policies on cross-origin JavaScript `fetch`:
+- **SameSite=Lax (Default)**: Cookies with `SameSite=Lax` (or without an explicit `SameSite` attribute in modern browsers) are **withheld** on cross-site asynchronous `fetch()` calls, even when `credentials: 'include'` is specified.
+- **SameSite=None; Secure**: Ambient credentials are only transmitted on cross-site fetches if explicitly configured with `SameSite=None; Secure`.
+- **Subdomain Context**: If the CORS policy trusts `*.target.com`, cross-subdomain requests (`app.target.com` -> `api.target.com`) are considered **same-site** (same eTLD+1), meaning `SameSite=Lax` cookies ARE sent by the browser. This makes sibling subdomain trust bypasses exceptionally impactful on modern web applications.
 
 ## Autonomous Metis Tool Orchestration for CORS
 

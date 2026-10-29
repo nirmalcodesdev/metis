@@ -814,7 +814,7 @@ def detect_runtime_anomalies(
     _ = (status_code, headers)
     if not body:
         return None
-    sample = body[:16384]
+    sample = body[:65536]
 
     db_errors: list[dict[str, str]] = []
     for engine, pattern in _DATABASE_ERROR_PATTERNS:
