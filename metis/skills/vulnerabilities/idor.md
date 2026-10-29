@@ -123,6 +123,27 @@ references:
    - Confirm that the title rendered to `user_a` now reads `'MUTATED_BY_B'`.
    - If the victim's view shows the change, the Write-IDOR is mathematically verified.
 
+### Step 5: GraphQL BOLA & Unbound Root Auditing
+GraphQL applications frequently enforce authorization on top-level REST routes while resolvers in GraphQL accept arbitrary IDs:
+1. **Audit GraphQL Surface**: Call `audit_graphql_surface(endpoint_url="https://target.com/graphql", request_id="...")` to detect introspection, field suggestions, and accessible unbound root queries (`viewer`, `user(id: ...)`, `invoice(id: ...)`).
+2. **GraphQL IDOR Queries**: Replay queries supplying `user_a`'s entity ID using `user_b`'s authentication token:
+   ```graphql
+   query {
+     organization(id: "org_user_a") {
+       members { email role }
+       billing { creditCardLast4 balance }
+     }
+   }
+   ```
+3. **GraphQL Mutation BOLA**: Probe mutations that mutate object state directly via input arguments:
+   ```graphql
+   mutation {
+     updateUserProfile(input: { userId: "user_a_id", email: "attacker@metis.local" }) {
+       user { id email }
+     }
+   }
+   ```
+
 ---
 
 ## 3. Defense Evasion & Authorization Bypasses

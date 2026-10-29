@@ -1,224 +1,146 @@
 ---
 name: business-logic
-description: Business logic testing for workflow bypass, state manipulation, and domain invariant violations
+description: Business logic testing for workflow bypass, state machine manipulation, domain invariant violations, and financial logic abuse
 ---
 
-# Business Logic Flaws
+# Business Logic Flaws Specialist Playbook
 
-Business logic flaws exploit intended functionality to violate domain invariants: move money without paying, exceed limits, retain privileges, or bypass reviews. They require a model of the business, not just payloads.
+Business logic vulnerabilities exploit intended functionality to violate core domain invariants: moving money without paying, exceeding quotas, retaining revoked privileges, skipping verification gates, or breaking multi-step state machines. Unlike traditional injection flaws, business logic flaws cannot be identified by static syntax scanners; they require formulating a cognitive model of the application's domain, deducing invariants, and executing state-transition attacks.
 
-## Attack Surface
+As an autonomous penetration testing agent, your objective is to discover, prove with durable state-change evidence, and report high-impact business logic flaws that carry critical or high business risk on modern bug bounty platforms (HackerOne, Bugcrowd, YesWeHack).
 
-- Financial logic: pricing, discounts, payments, refunds, credits, chargebacks
-- Account lifecycle: signup, upgrade/downgrade, trial, suspension, deletion
-- Authorization-by-logic: feature gates, role transitions, approval workflows
-- Quotas/limits: rate/usage limits, inventory, entitlements, seat licensing
-- Multi-tenant isolation: cross-organization data or action bleed
-- Event-driven flows: jobs, webhooks, sagas, compensations, idempotency
+---
 
-## High-Value Targets
+## Core Rules for the Agent
 
-- Pricing/cart: price locks, quote to order, tax/shipping computation
-- Discount engines: stacking, mutual exclusivity, scope (cart vs item), once-per-user enforcement
-- Payments: auth/capture/void/refund sequences, partials, split tenders, chargebacks, idempotency keys
-- Credits/gift cards/vouchers: issuance, redemption, reversal, expiry, transferability
-- Subscriptions: proration, upgrade/downgrade, trial extension, seat counts, meter reporting
-- Refunds/returns/RMAs: multi-item partials, restocking fees, return window edges
-- Admin/staff operations: impersonation, manual adjustments, credit/refund issuance, account flags
-- Quotas/limits: daily/monthly usage, inventory reservations, feature usage counters
+1. **Formulate Invariants Before Fuzzing**:
+   Never spray generic payloads at business endpoints. Before sending test requests, identify the **Domain Archetype** (E-Commerce, Fintech, B2B SaaS, Healthcare, Developer Platform) and write down the domain invariants that MUST hold true (e.g. `sum(payments) == order_total`, `balance >= 0`, `user.license_count <= max_seats`).
+2. **Prove Durable State Change in Authoritative Sinks**:
+   A modified HTTP response status (e.g. `200 OK` on a tampered request) is NOT proof of a business logic vulnerability. You MUST prove that the invalid state was **persisted** in the authoritative database or ledger:
+   - Query the user profile, balance, order status, or invoice API.
+   - Prove that goods/credits were granted, steps were skipped, or restrictions were bypassed.
+3. **Always Run Control Runs (Serial vs Tampered)**:
+   For every proposed flaw, demonstrate:
+   - **Control Baseline**: The normal, valid sequence executed legitimately.
+   - **Tampered Attack**: The sequence with skipped steps, modified amounts, or concurrent bursts producing an unauthorized state.
+4. **Zero Destructive Actions**:
+   Do not drain production balances, corrupt shared infrastructure, or lock out real users. Always use registered test personas (`user_a`, `user_b`).
+5. **Capture Caido HTTP Exchange IDs**:
+   Attach the Caido `request_id`s for the baseline and all attack exchanges in `http_exchange_ids` when filing `create_vulnerability_report`.
 
-## Reconnaissance
+---
 
-### Workflow Mapping
+## 1. The Domain Archetype & Invariant Extraction Matrix
 
-- Derive endpoints from the UI and proxy/network logs; map hidden/undocumented API calls, especially finalize/confirm endpoints
-- Identify tokens/flags: stepToken, paymentIntentId, orderStatus, reviewState, approvalId; test reuse across users/sessions
-- Document invariants: conservation of value (ledger balance), uniqueness (idempotency), monotonicity (non-decreasing counters), exclusivity (one active subscription)
+Before testing, identify the application archetype and derive the corresponding testable invariants:
 
-### Input Surface
+| Domain Archetype | High-Value Business Entities | Primary Business Invariants | Typical Flaw Vectors |
+| :--- | :--- | :--- | :--- |
+| **E-Commerce / Retail** | Cart, Coupon, Order, Shipment, Return, Wallet | `final_price >= 0`; `item_count > 0`; `coupon_uses_per_user <= 1`; `refund <= paid_amount` | Price tampering, negative quantities, discount stacking, step skipping, return without return |
+| **Fintech / Banking / Crypto** | Account, Transfer, Ledger, Exchange Rate, Withdrawal | `account_balance >= 0`; `source_debit == dest_credit`; `currency_conversion_rate == live_rate` | Roundoff arbitrage, double spending, fee evasion, overdraft bypass, currency toggling |
+| **Multi-Tenant B2B SaaS** | Organization, Workspace, Member, Subscription, Seat | `active_seats <= purchased_seats`; `tenant_A_data ∩ tenant_B_data == ∅`; `tier_features_locked` | Seat over-allocation, downgrade feature retention, role retention after demotion |
+| **Developer / Cloud Platform** | API Key, Project, Build Pipeline, Webhook, Storage Quota | `storage_used <= storage_quota`; `api_calls <= plan_rate_limit`; `private_repo_locked` | Quota exhaustion bypass, webhook SSRF loop, unpaid compute provisioning |
+| **Identity & Access / Auth** | Registration, MFA Token, Invite Link, Password Reset | `single_use_token_consumed_exactly_once`; `mfa_verified == true_before_session_mint` | Step skipping in onboarding, token replay, OTP rate limit evasion, invite link re-use |
 
-- Hidden fields and client-computed totals; server must recompute on trusted sources
-- Alternate encodings and shapes: arrays instead of scalars, objects with unexpected keys, null/empty/0/negative, scientific notation
-- Business selectors: currency, locale, timezone, tax region; vary to trigger rounding and ruleset changes
+---
 
-### State and Time Axes
+## 2. Autonomous Testing Methodology & Workflow Execution
 
-- Replays: resubmit stale finalize/confirm requests
-- Out-of-order: call finalize before verify; refund before capture; cancel after ship
-- Time windows: end-of-day/month cutovers, daylight saving, grace periods, trial expiry edges
+### Step 1: Multi-Step Workflow Mapping & State Registration
+Whenever encountering a multi-stage flow (e.g. Checkout: Cart $\rightarrow$ Shipping $\rightarrow$ Payment $\rightarrow$ Confirmation):
+1. Navigate the flow in `agent_browser` or trace requests in Caido (`list_requests`, `view_request`).
+2. Log each transition state using `record_workflow_state`:
+   ```python
+   record_workflow_state(
+       workflow_name="checkout_flow",
+       step_index=1,
+       step_name="set_shipping",
+       endpoint="/api/v1/checkout/shipping",
+       method="POST",
+       required_params={"address_id": "addr_123", "shipping_method": "standard"}
+   )
+   ```
+3. Record subsequent states (Payment, Review, Finalize).
+4. Review the full state graph with `list_workflow_states(workflow_name="checkout_flow")`.
 
-## Key Vulnerabilities
+### Step 2: Step-Skipping & Out-of-Order Execution
+Test whether intermediate validation gates are enforced by backend state controllers:
+1. **Omit Intermediate Payment/Review**:
+   - Replay the final `/api/v1/checkout/finalize` or `/order/confirm` request directly after `/cart/add`, completely omitting `/payment/process`.
+   - If the endpoint accepts the call and transitions the order to `Paid` or `Processing`, step skipping is confirmed.
+2. **Replay Prior Steps Post-Validation (State Tampering Window)**:
+   - Advance workflow through step 2 (discount verification) and step 3 (quote lock).
+   - Before step 4 (payment capture), replay step 1 (`/cart/add` or `/cart/modify`) to add high-value items or remove restrictions.
+   - Send step 4 to confirm whether the server captured the initial discounted quote while fulfilling the expanded order.
 
-### State Machine Abuse
+### Step 3: Numerical, Currency & Financial Invariant Probing
+On all endpoints handling prices, quantities, balances, discounts, or limits:
+1. **Negative Numbers & Zero-Price Tampering**:
+   - Test negative quantities: `{"product_id": 101, "quantity": -1}` alongside `{"product_id": 102, "quantity": 2}`. If total price decreases while fulfilling both items, report critical logic flaw.
+   - Test zero values: `{"amount": 0.00}`, `{"price": 0}`, `{"tax": 0}`.
+2. **Floating-Point Rounding & Division Arbitrage**:
+   - Send micro-transactions (e.g. `$0.001` or fractional shares) to test whether round-down truncations yield free credits or zero-fee transfers.
+3. **Cross-Currency Arbitrage & Currency Switching**:
+   - Initialize order in low-value currency (e.g. JPY, IDR), capture quote, and switch currency parameter to USD/EUR during payment submission.
+   - Test refunding multi-item orders in alternate currencies where exchange rate differences generate positive arbitrage.
 
-- Skip or reorder steps via direct API calls; verify server enforces preconditions on each transition
-- Replay prior steps with altered parameters (e.g., swap price after approval but before capture)
-- Split a single constrained action into many sub-actions under the threshold (limit slicing)
+### Step 4: Concurrency & TOCTOU Race Condition Bursts
+Where state invariants rely on "check-then-act" sequences (e.g. checking coupon validity, checking balance, checking promo quota):
+1. Load the state-changing request ID from Caido.
+2. Call `send_race_burst`:
+   ```python
+   send_race_burst(
+       request_id="<caido_request_id>",
+       concurrency=20,
+       protocol="h2",
+       expected_max_successes=1
+   )
+   ```
+3. Evaluate responses:
+   - If multiple requests return `200 OK` or `201 Created` for an action that should strictly succeed once (e.g. coupon redemption, gift card apply, balance transfer), a concurrency logic flaw exists.
+   - Re-query the resource to confirm that credits were duplicated or limits were exceeded.
 
-### Concurrency and Idempotency
+### Step 5: Mass Assignment & Feature Flag Inversion
+Modern web frameworks often bind JSON request bodies directly to internal database models:
+1. Call `test_mass_assignment(request_id="...", auto_elevate=True)` on profile updates, signup, and checkout endpoints.
+2. Inject domain-specific business flags:
+   - `{"tier": "enterprise", "plan": "unlimited", "is_trial": false}`
+   - `{"discount_percent": 100, "status": "approved", "verified": true}`
+   - `{"credits": 999999, "max_seats": 500}`
+3. Use `test_json_schema_tampering(request_id="...", target_parameter="quantity", mutation_type="array_wrap")` or `null_injection` to bypass sanity validation.
 
-- Parallelize identical operations to bypass atomic checks (create, apply, redeem, transfer)
-- Abuse idempotency: key scoped to path but not principal → reuse other users' keys; or idempotency stored only in cache
-- Message reprocessing: queue workers re-run tasks on retry without idempotent guards; cause duplicate fulfillment/refund
+### Step 6: Multi-Tenant Workspace & Role Bleed
+Test whether business actions can be executed across organization boundaries:
+1. Register `user_a` (Tenant A) and `user_b` (Tenant B) in Metis principal vault.
+2. Record tenant entities using `record_principal_entity(principal_name="user_a", entity_type="workspace", entity_id="ws_aaa")`.
+3. Use `replay_across_principals(request_id=..., owner_principal="user_a", attacker_principal="user_b", substitute_entities=True)` on business actions (e.g. invite member, change billing settings, export data) to confirm tenant isolation.
 
-### Numeric and Currency
+---
 
-- Floating point vs decimal rounding; rounding/truncation favoring attacker at boundaries
-- Cross-currency arbitrage: buy in currency A, refund in B at stale rates; tax rounding per-item vs per-order
-- Negative amounts, zero-price, free shipping thresholds, minimum/maximum guardrails
+## 3. Defense Evasion & Gateway Bypasses
 
-### Quotas, Limits, and Inventory
+When API gateways or WAFs reject tampered business payloads:
+1. **Zonal Transmutation**:
+   - If `application/json` enforces strict validation, transmute to `application/x-www-form-urlencoded` or `multipart/form-data` via `repeat_request(request_id, modifications={"transmute_zone": "multipart"})`.
+2. **HTTP Verb Tunneling**:
+   - If `PUT /api/orders/101` is blocked, test `POST /api/orders/101` with header `X-HTTP-Method-Override: PUT` or `?_method=PUT`.
+3. **HTTP Parameter Pollution (HPP)**:
+   - Call `test_http_parameter_pollution(request_id=..., parameter="price", probe_value="0.00")` to test whether backend ORM binders take the attacker's value over sanitized gateway values.
+4. **Schema Oracle Auto-Repair**:
+   - When receiving `400 Bad Request` or `422 Unprocessable Entity` on custom/tampered requests, invoke `adapt_400_request(request_id)` to auto-parse backend validation errors and repair required fields.
 
-- Off-by-one and time-bound resets (UTC vs local); pre-warm at T-1s and post-fire at T+1s
-- Reservation/hold leaks: reserve multiple, complete one, release not enforced; backorder logic inconsistencies
-- Distributed counters without strong consistency enabling double-consumption
+---
 
-### Refunds and Chargebacks
+## 4. Verification Checklist Before Reporting
 
-- Double-refund: refund via UI and support tool; refund partials summing above captured amount
-- Refund after benefits consumed (downloaded digital goods, shipped items) due to missing post-consumption checks
+Before calling `create_vulnerability_report`, ensure your proof meets the highest evidentiary standard for bug bounty platforms:
 
-### Feature Gates and Roles
-
-- Feature flags enforced client-side or at edge but not in core services; toggle names guessed or fallback to default-enabled
-- Role transitions leaving stale capabilities (retain premium after downgrade; retain admin endpoints after demotion)
-
-## Advanced Techniques
-
-### Event-Driven Sagas
-
-- Saga/compensation gaps: trigger compensation without original success; or execute success twice without compensation
-- Outbox/Inbox patterns missing idempotency → duplicate downstream side effects
-- Cron/backfill jobs operating outside request-time authorization; mutate state broadly
-
-### Microservices Boundaries
-
-- Cross-service assumption mismatch: one service validates total, another trusts line items; alter between calls
-- Header trust: internal services trusting X-Role or X-User-Id from untrusted edges
-- Partial failure windows: two-phase actions where phase 1 commits without phase 2, leaving exploitable intermediate state
-
-### Multi-Tenant Isolation
-
-- Tenant-scoped counters and credits updated without tenant key in the where-clause; leak across orgs
-- Admin aggregate views allowing actions that impact other tenants due to missing per-tenant enforcement
-
-## Bypass Techniques
-
-- Content-type switching (JSON/form/multipart) to hit different code paths
-- Method alternation (GET performing state change; overrides via X-HTTP-Method-Override)
-- Client recomputation: totals, taxes, discounts computed on client and accepted by server
-- Cache/gateway differentials: stale decisions from CDN/APIM that are not identity-aware
-
-## Special Contexts
-
-### E-commerce
-
-- Stack incompatible discounts via parallel apply; remove qualifying item after discount applied; retain free shipping after cart changes
-- Modify shipping tier post-quote; abuse returns to keep product and refund
-
-### Banking/Fintech
-
-- Split transfers to bypass per-transaction threshold; schedule vs instant path inconsistencies
-- Exploit grace periods on holds/authorizations to withdraw again before settlement
-
-### SaaS/B2B
-
-- Seat licensing: race seat assignment to exceed purchased seats; stale license checks in background tasks
-- Usage metering: report late or duplicate usage to avoid billing or to over-consume
-
-## Chaining Attacks
-
-- Business logic + race: duplicate benefits before state updates
-- Business logic + IDOR: operate on others' resources once a workflow leak reveals IDs
-- Business logic + CSRF: force a victim to complete a sensitive step sequence
-
-## Autonomous Metis Tool Orchestration for Business Logic
-
-In mature enterprise applications, business logic flaws are rarely uncovered through single-shot payload firing. They require disciplined workflow state tracking, parameter variance, concurrency bursts, and format transmutation.
-
-### 1. Multi-Step Workflow Mapping and State Recording
-Whenever probing multi-stage transactions (e.g. checkout, coupon application, KYC verification, refund flows, subscription downgrades):
-- Record each step as it executes using `record_workflow_state`:
-  ```python
-  record_workflow_state(
-    workflow_name="order_checkout",
-    step_index=2,
-    step_name="apply_coupon",
-    endpoint="/api/v1/checkout/coupon",
-    method="POST",
-    required_params={"coupon_code": "PROMO50", "cart_total": 100.00}
-  )
-  ```
-- Inspect active workflows using `list_workflow_states(workflow_name="order_checkout")` to review the full transition graph.
-- Execute `synthesize_attack_chain()` to automatically synthesize:
-  - **Step-Skipping Candidates**: Attempting final authorization or capture while omitting intermediate payment or verification steps.
-  - **Parameter-Tampering Candidates**: Altering financial amounts or product quantities in subsequent steps after price verification has passed.
-
-### 2. Concurrency & HTTP/2 Single-Packet Bursts
-For operations involving finite shared counters, single-use vouchers, or transfer balances:
-- Capture the state-changing request in Caido.
-- Invoke `send_race_burst(request_ids=[req_id, ...], protocol="h2", concurrency=20)` to release 20+ multiplexed requests in a single TCP packet over HTTP/2 with 0ms network jitter.
-- Verify whether duplicate credits, multiple voucher redemptions, or limit overruns were processed before atomic locks updated the ledger.
-
-### 2b. Semantic Parameter & Mass Assignment Tampering
-- On workflow state transitions (e.g. user signup, subscription checkout, role change, profile update), call `test_mass_assignment(request_id=...)` to test whether injecting hidden administrative attributes (`role: "admin"`, `tier: "enterprise"`, `verified: true`, `is_admin: true`) alters backend state.
-- Test `test_json_schema_tampering(request_id=..., target_parameter="quantity", mutation_type="null_injection")` or type-flipping on numeric fields to bypass validation gates.
-- Test Metered Billing & Subscription Abuse: On billing or seat allocation endpoints, test negative values (`quantity: -1`), zero-cost upgrades (`plan_id: "enterprise"`, `amount: 0.00`), and seat over-allocation.
-
-### 3. Zonal Transmutation & Parser Differentials
-When edge gateways or WAFs filter discount parameters, negative values, or oversized integers:
-- Use `repeat_request(request_id, modifications={"transmute_zone": "multipart"})` or `{"transmute_zone": "json"}`.
-- Switching between `application/json` and `multipart/form-data` forces the backend to use distinct body parsers, frequently bypassing edge validation logic or parameter sanity checks.
-
-### 4. Deterministic Differential Verification
-To verify whether a logic tamper succeeded without being confused by dynamic nonces or timestamps:
-- Normalize responses using `normalize_dynamic_response` to strip volatile CSRF tokens and timestamp noise.
-- Evaluate truthy vs falsy logic states with `evaluate_boolean_differential(truthy_id, falsy_id, candidate_id)`.
-
-### 5. Blackboard Primitive Recording
-Record any confirmed logic anomaly via `record_primitive(primitive_type="workflow_anomaly", ...)` so that subsequent assessment phases can chain it into complete account takeover, payment bypass, or privilege escalation.
-
-## Testing Methodology
-
-1. **Enumerate state machine** - Per critical workflow (states, transitions, pre/post-conditions); note invariants
-2. **Build Actor × Action × Resource matrix** - Unauth, basic user, premium, staff/admin; identify actions per role
-3. **Test transitions** - Step skipping, repetition, reordering, late mutation
-4. **Introduce variance** - Time, concurrency, channel (mobile/web/API/GraphQL), content-types
-5. **Validate persistence boundaries** - All services, queues, and jobs re-enforce invariants
-
-## Validation
-
-1. Show an invariant violation (e.g., two refunds for one charge, negative inventory, exceeding quotas)
-2. Provide side-by-side evidence for intended vs abused flows with the same principal
-3. Demonstrate durability: the undesired state persists and is observable in authoritative sources (ledger, emails, admin views)
-4. Quantify impact per action and at scale (unit loss × feasible repetitions)
-
-## False Positives
-
-- Promotional behavior explicitly allowed by policy (documented free trials, goodwill credits)
-- Visual-only inconsistencies with no durable or exploitable state change
-- Admin-only operations with proper audit and approvals
-
-## Impact
-
-- Direct financial loss (fraud, arbitrage, over-refunds, unpaid consumption)
-- Regulatory/contractual violations (billing accuracy, consumer protection)
-- Denial of inventory/services to legitimate users through resource exhaustion
-- Privilege retention or unauthorized access to premium features
-
-## Pro Tips
-
-1. Start from invariants and ledgers, not UI—prove conservation of value breaks
-2. Test with time and concurrency; many bugs only appear under pressure
-3. Recompute totals server-side; never accept client math—flag when you observe otherwise
-4. Treat idempotency and retries as first-class: verify key scope and persistence
-5. Probe background workers and webhooks separately; they often skip auth and rule checks
-6. Validate role/feature gates at the service that mutates state, not only at the edge
-7. Explore end-of-period edges (month-end, trial end, DST) for rounding and window issues
-8. Use minimal, auditable PoCs that demonstrate durable state change and exact loss
-9. Chain with authorization tests (IDOR/Function-level access) to magnify impact
-10. When in doubt, map the state machine; gaps appear where transitions lack server-side guards
-
-## Summary
-
-Business logic security is the enforcement of domain invariants under adversarial sequencing, timing, and inputs. If any step trusts the client or prior steps, expect abuse.
+- [ ] **Authoritative Persistence Proof**: Document the exact database/ledger state query showing the invariant was broken (not just the HTTP 200 response).
+- [ ] **Exact Financial / Operational Loss**: Clearly calculate the financial impact (e.g. "Purchased $500 item for $0.00", "Redeemed single-use $20 gift card 8 times for $160 credit").
+- [ ] **Control vs Attack Traces**: Provide the full HTTP request/response traces for both legitimate baseline and tampered attack.
+- [ ] **HTTP Exchange IDs**: Attach all relevant Caido `http_exchange_ids=[...]`.
+- [ ] **Reproducibility**: Ensure the step sequence is completely deterministic and reproducible by a human triage team.
+- [ ] **CWE Tagging**:
+  - Business Logic Flaws: Set `cwe="CWE-840"`.
+  - Workflow Bypass / Improper Enforcement of Behavioral Workflow: Set `cwe="CWE-841"`.
+  - Concurrent Execution using Shared Resource (Race Condition): Set `cwe="CWE-362"`.

@@ -1,179 +1,146 @@
 ---
 name: mass-assignment
-description: Mass assignment testing for unauthorized field binding and privilege escalation via API parameters
+description: Mass assignment and API over-exposure testing for unauthorized field binding, privilege escalation, and schema introspection
 ---
 
-# Mass Assignment
+# Mass Assignment and API Over-Exposure Specialist Playbook
 
-Mass assignment binds client-supplied fields directly into models/DTOs without field-level allowlists. It commonly leads to privilege escalation, ownership changes, and unauthorized state transitions in modern APIs and GraphQL.
+Mass assignment (also known as Auto-binding or Object Injection) occurs when modern web frameworks and API controllers bind client-supplied request parameters directly into internal database models, domain transfer objects (DTOs), or ORM entities without strict field allowlists. API over-exposure occurs when endpoints return complete internal data models—exposing administrative flags, tenant secrets, internal IDs, and PII that were never intended for client display.
 
-## Attack Surface
+On modern bug bounty platforms (HackerOne, Bugcrowd, YesWeHack), mass assignment is a top bounty multiplier because it often elevates an unprivileged user directly to tenant admin (`role: "admin"`), unlocks premium enterprise tiers, or overwrites tenant ownership identifiers (`organization_id`, `tenant_id`).
 
-- REST/JSON, GraphQL inputs, form-encoded and multipart bodies
-- Model binding in controllers/resolvers; ORM create/update helpers
-- Writable nested relations, sparse/patch updates, bulk endpoints
+---
 
-## Reconnaissance
+## Core Rules for the Agent
 
-### Surface Map
+1. **Extract Model Definitions Before Guessing**:
+   Never guess field names blindly. Modern frontend bundles contain full TypeScript interfaces, GraphQL introspection schemas, and API documentation:
+   - Call `harvest_source_maps(script_url=...)` on client `.js` bundles to unpack original TypeScript sources from `.js.map` files.
+   - Run `discover_api_surface()` to extract REST endpoints, GraphQL types, and sensitive parameters.
+2. **Prove Durable State Mutation**:
+   A `200 OK` on a request with injected fields is NOT proof. You MUST prove that the injected field was persisted in the backend database:
+   - Re-fetch the object or user profile via `GET /api/users/me` or `/api/v1/profile`.
+   - Verify that the elevated role, extended quota, or modified tenant ownership appears in the subsequent response.
+3. **Test Alternate Encodings & Nested Paths**:
+   Modern JSON schema middleware often validates top-level JSON fields while ignoring nested object notation (`user.role`, `profile[isAdmin]`), form-encoded parameters, or array-wrapped values.
+4. **Capture Caido HTTP Exchange IDs**:
+   Attach the Caido `request_id` for the baseline probe and the mutation probe in `http_exchange_ids` when filing `create_vulnerability_report`.
 
-- Controllers with automatic binding (e.g., request.json → model)
-- GraphQL input types mirroring models; admin/staff tools exposed via API
-- OpenAPI/GraphQL schemas: uncover hidden fields or enums
-- Client bundles and mobile apps: inspect forms and mutation payloads for field names
+---
 
-### Parameter Strategies
+## 1. High-Value Target Fields by Vulnerability Impact
 
-- Flat fields: `isAdmin`, `role`, `roles[]`, `permissions[]`, `status`, `plan`, `tier`, `premium`, `verified`, `emailVerified`
-- Ownership/tenancy: `userId`, `ownerId`, `accountId`, `organizationId`, `tenantId`, `workspaceId`
-- Limits/quotas: `usageLimit`, `seatCount`, `maxProjects`, `creditBalance`
-- Feature flags/gates: `features`, `flags`, `betaAccess`, `allowImpersonation`
-- Billing: `price`, `amount`, `currency`, `prorate`, `nextInvoice`, `trialEnd`
+When auditing API endpoints (especially `POST`, `PUT`, `PATCH` on profile, registration, organization, and billing endpoints), probe these high-value attribute clusters:
 
-### Shape Variants
+| Impact Category | High-Value Candidate Fields |
+| :--- | :--- |
+| **Privilege Escalation** | `role`, `roles`, `isAdmin`, `is_admin`, `admin`, `super_user`, `superuser`, `is_staff`, `permissions`, `scopes`, `access_level`, `security_group` |
+| **Tenancy & Ownership Seizure** | `organization_id`, `org_id`, `tenant_id`, `account_id`, `workspace_id`, `owner_id`, `user_id`, `creator_id`, `parent_id` |
+| **Account Verification Bypass** | `verified`, `email_verified`, `is_verified`, `emailVerified`, `status`, `account_status`, `state`, `email_verification_token` |
+| **Billing & Tier Elevation** | `tier`, `plan`, `subscription_tier`, `plan_id`, `credits`, `balance`, `max_projects`, `seat_count`, `max_seats`, `trial_end`, `is_trial` |
+| **Feature Flag Inversion** | `features`, `feature_flags`, `beta_access`, `can_impersonate`, `allow_impersonation`, `mfa_enabled`, `two_factor_required` |
 
-- Alternate shapes: arrays vs scalars; nested JSON; objects under unexpected keys
-- Dot/bracket paths: `profile.role`, `profile[role]`, `settings[roles][]`
-- Duplicate keys and precedence: `{"role":"user","role":"admin"}`
-- Sparse/patch formats: JSON Patch/JSON Merge Patch; try adding forbidden paths
+---
 
-### Encodings and Channels
+## 2. Framework-Specific Model Binding Vectors
 
-- Content-types: `application/json`, `application/x-www-form-urlencoded`, `multipart/form-data`, `text/plain`
-- GraphQL: add suspicious fields to input objects; overfetch response to detect changes
-- Batch/bulk: arrays of objects; verify per-item allowlists not skipped
+Modern frameworks handle parameter binding with unique vulnerabilities:
 
-## Key Vulnerabilities
+- **Node.js / Express / TypeScript (Prisma, Mongoose, TypeORM)**:
+  - Often passes `req.body` directly to `prisma.user.update({ where: { id }, data: req.body })` or `User.findByIdAndUpdate(id, req.body)`.
+  - Nested documents and virtual attributes are frequently writable without validation.
+- **Ruby on Rails**:
+  - `strong_parameters` misconfiguration: using `params.permit!` or accepting nested parameters via `accepts_nested_attributes_for` without strict limits.
+- **Python (Django REST Framework / FastAPI)**:
+  - ModelSerializers with `fields = '__all__'` or missing `read_only_fields` allow updating foreign keys and permissions.
+  - Pydantic models with `extra = "allow"` allow passing unvalidated fields directly to ORMs.
+- **PHP / Laravel**:
+  - Eloquent models with empty `$guarded = []` or overly permissive `$fillable` arrays.
+- **Java / Spring Boot**:
+  - `@ModelAttribute` or Jackson `@RequestBody` deserializes JSON directly into domain entity classes, populating setter methods automatically.
 
-### Privilege Escalation
+---
 
-- Set role/isAdmin/permissions during signup/profile update
-- Toggle admin/staff flags where exposed
+## 3. Autonomous Probing Pipeline & Tool Orchestration
 
-### Ownership Takeover
+### Step 1: Client Schema & Interface Mining
+1. Harvest frontend bundles to uncover the complete backend model structure:
+   - Call `harvest_source_maps(script_url="https://app.target.com/assets/index.js")`.
+   - Inspect unpacked TypeScript interfaces (e.g. `interface UserProfile { id: string; role: 'user'|'admin'; isVerified: boolean; tenantId: string; }`).
+2. Run `discover_api_surface()` to extract all mutation endpoints and sensitive parameters captured in proxy history.
 
-- Change ownerId/accountId/tenantId to seize resources
-- Move objects across users/tenants
+### Step 2: Automated Mass Assignment Probing via `test_mass_assignment`
+Use the dedicated Metis semantic mutation engine to inject administrative attributes into captured requests:
+1. Call `test_mass_assignment` with automated privilege elevation:
+   ```python
+   test_mass_assignment(
+       request_id="<caido_request_id>",
+       auto_elevate=True
+   )
+   ```
+   - Automatically injects: `{"role": "admin", "isAdmin": true, "tier": "enterprise", "verified": true, "permissions": ["*"]}`.
+   - Compares baseline vs mutated response, checks for reflection or persistence, and auto-records confirmed vectors to exploit primitives.
+2. For domain-specific business fields (e.g. credits, tenant ID):
+   ```python
+   test_mass_assignment(
+       request_id="<caido_request_id>",
+       custom_fields={
+           "tenant_id": "target_tenant_uuid",
+           "plan": "unlimited",
+           "seat_count": 999
+       }
+   )
+   ```
 
-### Feature Gate Bypass
+### Step 3: Nested & Bracket Notation Probing
+If top-level JSON fields are rejected or filtered:
+1. Probe nested objects:
+   ```json
+   {
+     "user": {
+       "role": "admin",
+       "is_admin": true
+     }
+   }
+   ```
+2. Probe bracket and dot paths (common in PHP, Rails, and Express `body-parser`):
+   - `profile.role=admin`
+   - `user[isAdmin]=true`
+   - `settings[permissions][]=admin`
 
-- Enable premium/beta/feature flags via flags/features fields
-- Raise limits/seatCount/quotas
+### Step 4: JSON Schema Tampering & Type Juggling
+Many API controllers validate types loosely:
+1. Array-wrapping: Call `test_json_schema_tampering(request_id="...", target_parameter="role", mutation_type="array_wrap")` to send `{"role": ["admin"]}`.
+2. Null injection: Call `test_json_schema_tampering(request_id="...", target_parameter="status", mutation_type="null_injection")` to reset locks or bypass checks.
+3. HTTP Parameter Pollution: Call `test_http_parameter_pollution(request_id="...", parameter="role", probe_value="admin")` to exploit query vs body parameter precedence in API gateways.
 
-### Billing and Entitlements
+### Step 5: Verification of Persisted State
+1. Execute a subsequent `GET` request as the modified user (e.g. `GET /api/v1/users/me` or view settings page).
+2. Confirm that the injected attribute value is returned in the response or that administrative features/routes become accessible.
+3. Record the confirmed primitive using `record_primitive(primitive_type="mass_assignment_field", ...)`.
 
-- Modify plan/price/prorate/trialEnd or creditBalance
-- Bypass server recomputation
+---
 
-### Nested and Relation Writes
+## 4. API Over-Exposure & Sensitive Data Harvesting
 
-- Writable nested serializers or ORM relations allow creating or linking related objects beyond caller's scope
+API Over-Exposure occurs when APIs return full internal database models:
+1. Inspect Caido responses for endpoints returning user records, organizations, or audit logs.
+2. Look for excessive fields omitted from UI rendering:
+   - Password hashes (`bcrypt`, `argon2`), password reset tokens, MFA secret seeds.
+   - Internal microservice URLs, AWS/GCP bucket names, staging endpoints.
+   - PII of other tenants (emails, phone numbers, home addresses, billing details).
+3. If an endpoint exposes sensitive internal tokens or other users' PII, file an Information Disclosure or Mass Data Exposure finding.
 
-## Advanced Techniques
+---
 
-### GraphQL Specific
+## 5. Verification Checklist Before Reporting
 
-- Field-level authz missing on input types: attempt forbidden fields in mutation inputs
-- Combine with aliasing/batching to compare effects
-- Use fragments to overfetch changed fields immediately after mutation
+Before calling `create_vulnerability_report`, ensure your proof meets the highest evidentiary standard:
 
-### ORM Framework Edges
-
-- **Rails**: strong parameters misconfig or deep nesting via `accepts_nested_attributes_for`
-- **Laravel**: $fillable/$guarded misuses; `guarded=[]` opens all; casts mutating hidden fields
-- **Django REST Framework**: writable nested serializer, read_only/extra_kwargs gaps, partial updates
-- **Mongoose/Prisma**: schema paths not filtered; `select:false` doesn't prevent writes; upsert defaults
-
-### Parser and Validator Gaps
-
-- Validators run post-bind and do not cover extra fields
-- Unknown fields silently dropped in response but persisted underneath
-- Inconsistent allowlists between mobile/web/gateway; alt encodings bypass validation pipeline
-
-## Bypass Techniques
-
-### Content-Type Switching
-
-- Switch JSON ↔ form-encoded ↔ multipart ↔ text/plain; some code paths only validate one
-
-### Key Path Variants
-
-- Dot/bracket/object re-shaping to reach nested fields through different binders
-
-### Batch Paths
-
-- Per-item checks skipped in bulk operations
-- Insert a single malicious object within a large batch
-
-### Race and Reorder
-
-- Race two updates: first sets forbidden field, second normalizes
-- Final state may retain forbidden change
-
-## Autonomous Metis Tool Orchestration for Mass Assignment
-
-In mature applications, mass assignment is rarely obvious on primary fields. It is discovered by extracting model definitions from client code, transmuting input zones, and verifying state persistence.
-
-### 1. Source Map Model & Attribute Mining
-Do not guess parameter names blindly. Modern frontend bundles contain full TypeScript interfaces and DTO definitions:
-- Run `harvest_source_maps(script_url=...)` on client `.js` bundles to unpack original TypeScript sources from `.js.map` files.
-- Harvest hidden model attributes: `role`, `is_admin`, `isAdmin`, `verified`, `plan`, `tier`, `tenant_id`, `organization_role`, `permissions`, `quota`.
-- Extract API endpoint routes handling PUT/PATCH/POST requests.
-
-### 2. Automated Mass Assignment Probing via `test_mass_assignment`
-Use the dedicated semantic mutation engine to inject and verify privilege escalation attributes:
-- Call `test_mass_assignment(request_id="101", auto_elevate=True)`:
-  - Automatically injects standard administrative attributes (`role: "admin"`, `isAdmin: true`, `tier: "enterprise"`, `verified: true`, `permissions: ["*"]`).
-  - Replays against Caido, compares pre- and post-mutation responses, detects reflected or persisted attributes, and automatically records confirmed vectors as `mass_assignment_vector` exploit primitives.
-- Call `test_mass_assignment(request_id="101", custom_fields={"account_tier": "unlimited", "credits": 99999})` for custom domain attributes.
-
-### 3. JSON Schema Tampering & Type Juggling via `test_json_schema_tampering`
-Many modern API controllers fail when presented with alternate JSON data structures:
-- `test_json_schema_tampering(request_id="101", target_parameter="role", mutation_type="array_wrap")`: tests `{"role": ["admin"]}`.
-- `test_json_schema_tampering(request_id="101", target_parameter="status", mutation_type="null_injection")`: tests `{"status": null}` to reset account locks or verification requirements.
-- `test_json_schema_tampering(request_id="101", target_parameter="user_id", mutation_type="nosql_operator")`: tests `{"user_id": {"$ne": ""}}` for NoSQL auth bypass.
-
-### 4. HTTP Parameter Pollution via `test_http_parameter_pollution`
-- Test query vs body parameter precedence: `test_http_parameter_pollution(request_id="101", parameter="role", probe_value="admin")` to determine whether backend ORM binders take the attacker's value over sanitized gateway values.
-
-## Testing Methodology
-
-1. **Identify endpoints** - Create/update endpoints and GraphQL mutations
-2. **Capture responses** - Observe returned fields to build candidate list
-3. **Build sensitive-field dictionary** - Per resource: role, isAdmin, ownerId, status, plan, limits, flags
-4. **Inject candidates** - Alongside legitimate updates across transports and encodings
-5. **Compare state** - Before/after diffs across roles
-6. **Test variations** - Nested objects, arrays, alternative shapes, duplicate keys, batch operations
-
-## Validation
-
-1. Show a minimal request where adding a sensitive field changes persisted state for a non-privileged caller
-2. Provide before/after evidence (response body, subsequent GET, or GraphQL query) proving the forbidden attribute value
-3. Demonstrate consistency across at least two encodings or channels
-4. For nested/bulk, show that protected fields are written within child objects or array elements
-5. Quantify impact (e.g., role flip, cross-tenant move, quota increase) and reproducibility
-
-## False Positives
-
-- Server recomputes derived fields (plan/price/role) ignoring client input
-- Fields marked read-only and enforced consistently across encodings
-- Only UI-side changes with no persisted effect
-
-## Impact
-
-- Privilege escalation and admin feature access
-- Cross-tenant or cross-account resource takeover
-- Financial/billing manipulation and quota abuse
-- Policy/approval bypass by toggling verification or status flags
-
-## Pro Tips
-
-1. Build a sensitive-field dictionary per resource and fuzz systematically
-2. Always try alternate shapes and encodings; many validators are shape/CT-specific
-3. For GraphQL, diff the resource immediately after mutation; effects are often visible even if the mutation returns filtered fields
-4. Inspect SDKs/mobile apps for hidden field names and nested write examples
-5. Prefer minimal PoCs that prove durable state changes; avoid UI-only effects
-
-## Summary
-
-Mass assignment is eliminated by explicit mapping and per-field authorization. Treat every client-supplied attribute—especially nested or batch inputs—as untrusted until validated against an allowlist and caller scope.
+- [ ] **Persisted State Confirmation**: Demonstrate that the injected field was saved to the database (proven via subsequent GET or access to restricted functionality).
+- [ ] **Privilege Delta**: Clearly demonstrate what permissions or capabilities were gained (e.g. "User upgraded from free tier to enterprise plan", "Standard user elevated to organization admin").
+- [ ] **Minimal Reproduction Request**: Provide the clean HTTP request/response showing the minimal injected payload.
+- [ ] **HTTP Exchange IDs**: Attach Caido exchange IDs (`http_exchange_ids=[...]`).
+- [ ] **CWE Tagging**:
+  - Mass Assignment / Auto-Binding: Set `cwe="CWE-915"`.
+  - Sensitive Data Exposure / Excessive Data Exposure: Set `cwe="CWE-213"`.

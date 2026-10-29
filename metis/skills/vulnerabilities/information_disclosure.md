@@ -1,226 +1,123 @@
 ---
 name: information-disclosure
-description: Information disclosure testing covering error messages, debug endpoints, metadata leakage, and source exposure
+description: Information disclosure testing covering source maps, exposed assets, credential leakage, debug endpoints, and secret verification
 ---
 
-# Information Disclosure
+# Secrets and Exposed Assets Specialist Playbook
 
-Information leaks accelerate exploitation by revealing code, configuration, identifiers, and trust boundaries. Treat every response byte, artifact, and header as potential intelligence. Minimize, normalize, and scope disclosure across all channels.
+Information disclosure and asset exposure vulnerabilities provide attackers with the building blocks for high-severity exploitation: source code reconstruction, configuration secrets, internal API keys, database credentials, staging environments, and undocumented administrative endpoints. On bug bounty platforms (HackerOne, Bugcrowd, YesWeHack), exposing critical cloud keys (AWS, GCP, Azure), database connection strings, or production source maps often commands high or critical severity payouts.
 
-## Attack Surface
+As an autonomous penetration testing agent, your objective is to systematically harvest, verify without disruption, and report actionable credential leaks and exposed infrastructure assets.
 
-- Errors and exception pages: stack traces, file paths, SQL, framework versions
-- Debug/dev tooling reachable in prod: debuggers, profilers, feature flags
-- DVCS/build artifacts and temp/backup files: .git, .svn, .hg, .bak, .swp, archives
-- Configuration and secrets: .env, phpinfo, appsettings.json, Docker/K8s manifests
-- API schemas and introspection: OpenAPI/Swagger, GraphQL introspection, gRPC reflection
-- Client bundles and source maps: webpack/Vite maps, embedded env, `__NEXT_DATA__`, static JSON
-- Headers and response metadata: Server/X-Powered-By, tracing, ETag, Accept-Ranges, Server-Timing
-- Storage/export surfaces: public buckets, signed URLs, export/download endpoints
-- Observability/admin: /metrics, /actuator, /health, tracing UIs (Jaeger, Zipkin), Kibana, Admin UIs
-- Directory listings and indexing: autoindex, sitemap/robots revealing hidden routes
+---
 
-## High-Value Surfaces
+## Core Rules for the Agent
 
-### Errors and Exceptions
+1. **Information Without Impact Is NOT a Vulnerability**:
+   Merely discovering software version numbers (e.g. `Server: Apache/2.4.41` or `X-Powered-By: Express`) or public API documentation without actionable risk is Informational and does NOT justify a standalone report. You MUST demonstrate:
+   - Direct leakage of sensitive secrets (private keys, API tokens with verified privileges, database passwords, session seeds).
+   - Sensitive internal infrastructure disclosure (unauthenticated admin dashboards, staging environments, internal microservices).
+   - Direct source code extraction (`.git` dumps, source maps with proprietary business logic or hidden endpoints).
+2. **Always Verify Token Authenticity Safely**:
+   When an API key or secret token is discovered, perform safe, non-destructive validation to prove validity (e.g. AWS `sts get-caller-identity`, Stripe `GET /v1/balance` with read-only test, GitHub `GET /user`). Never perform destructive operations (deleting data, creating resources that incur financial charges).
+3. **Automate JS Bundle & Source Map Analysis**:
+   Do not read minified JavaScript manually. Use Metis's automated tools:
+   - `discover_api_surface()`: Scans all captured JS responses in Caido to extract hidden REST endpoints, GraphQL operations, sensitive parameters, and potential secrets.
+   - `harvest_source_maps()`: Fetches `.js.map` files to unpack original TypeScript sources, exposing unlinked admin routes, backend DTO interfaces, and hidden keys.
+4. **Capture Caido HTTP Exchange IDs**:
+   Attach the Caido `request_id` for the request that disclosed the secret or exposed asset in `http_exchange_ids`.
 
-- SQL/ORM errors: reveal table/column names, DBMS, query fragments
-- Stack traces: absolute paths, class/method names, framework versions, developer emails
-- Template engine probes: `{{7*7}}`, `${7*7}` identify templating stack
-- JSON/XML parsers: type mismatches leak internal model names
+---
 
-### Debug and Env Modes
+## 1. High-Value Target Asset Categories
 
-- Debug pages: Django DEBUG, Laravel Telescope, Rails error pages, Flask/Werkzeug debugger, ASP.NET customErrors Off
-- Profiler endpoints: `/debug/pprof`, `/actuator`, `/_profiler`, custom `/debug` APIs
-- Feature/config toggles exposed in JS or headers
+### 1. Source Maps & Client Code Reconstruction
+- **Vectors**: Frontend bundles (`app.js`, `main.js`, `vendor.js`) that reference `.js.map` files via `//# sourceMappingURL=...`.
+- **Target Assets**: Original TypeScript files, internal React/Next.js/Vue component code, comments containing developer credentials, unlinked administrative routes (`/admin/dashboard`, `/internal/metrics`), and backend API request models.
 
-### DVCS and Backups
+### 2. Exposed Version Control & Configuration Artifacts
+- **Git Repositories**: `/.git/HEAD`, `/.git/config`, `/.git/index` allowing full repository cloning.
+- **Environment & Configuration Files**: `/.env`, `/.env.local`, `/.env.production`, `/web.config`, `/appsettings.json`, `/config/database.yml`, `/docker-compose.yml`.
+- **Backup & Temporary Files**: Editor backups (`index.php~`, `.index.php.swp`), database dumps (`backup.sql`, `dump.sql.gz`), archive snapshots (`backup.zip`, `site.tar.gz`).
 
-- DVCS: `/.git/` (HEAD, config, index, objects), `.svn/entries`, `.hg/store` → reconstruct source and secrets
-- Backups/temp: `.bak`/`.old`/`~`/`.swp`/`.swo`/`.tmp`/`.orig`, db dumps, zipped deployments
-- Build artifacts: dist artifacts containing `.map`, env prints, internal URLs
+### 3. Debug, Profiler & Observability Endpoints
+- **Framework Debuggers**: Django debug mode (`DEBUG=True`), Flask/Werkzeug interactive console, Rails error console, Laravel Telescope (`/telescope`).
+- **Spring Boot Actuators**: `/actuator`, `/actuator/env`, `/actuator/heapdump`, `/actuator/mappings`, `/actuator/beans`.
+- **Profilers & Metrics**: `/debug/pprof` (Go pprof memory/CPU dumps), `/metrics` (Prometheus endpoints leaking internal hostnames and process arguments).
 
-### Configs and Secrets
+### 4. Hardcoded Credentials & API Secrets
+- **Cloud Infrastructure Keys**: AWS Access Key (`AKIA...`), GCP Service Account keys, Azure Client Secrets.
+- **Service Tokens**: Slack Webhooks (`https://hooks.slack.com/services/...`), SendGrid keys (`SG....`), Stripe API keys (`sk_live_...`), JWT signing secrets, database connection URIs (`postgres://user:pass@host:5432/db`).
 
-- Classic: web.config, appsettings.json, settings.py, config.php, phpinfo.php
-- Containers/cloud: Dockerfile, docker-compose.yml, Kubernetes manifests, service account tokens
-- Credentials and connection strings; internal hosts and ports; JWT secrets
+---
 
-### API Schemas and Introspection
+## 2. Autonomous Testing Methodology & Tool Orchestration
 
-- OpenAPI/Swagger: `/swagger`, `/api-docs`, `/openapi.json` — enumerate hidden/privileged operations
-- GraphQL: introspection enabled; field suggestions; error disclosure via invalid fields
-- gRPC: server reflection exposing services/messages
+### Step 1: Automated JS Asset & Source Map Harvesting
+1. As pages are browsed or crawled in `agent_browser`, Caido captures all JavaScript bundles.
+2. Call `discover_api_surface()`:
+   ```python
+   discover_api_surface(max_js_files=30)
+   ```
+   - Analyzes all captured `.js` files for potential secrets, DOM sinks, and sensitive parameters.
+3. For any JavaScript file containing a source map comment:
+   ```python
+   harvest_source_maps(
+       script_url="https://target.com/static/js/main.chunk.js"
+   )
+   ```
+   - Automatically downloads and parses the `.map` file.
+   - Extracts TypeScript source tree, uncovered routes, and internal endpoints.
+   - Automatically registers unlinked administrative endpoints as `shadow_api_endpoint` exploit primitives.
 
-### Client Bundles and Maps
+### Step 2: Sensitive Directory & Artifact Probing
+Probe common exposed root artifacts using Caido `repeat_request` or container shell:
+1. Probe `.git/HEAD`:
+   - Check if response contains `ref: refs/heads/` with `Content-Type` text/plain.
+2. Probe `/.env`:
+   - Check if response contains key-value pairs (`DB_PASSWORD=`, `AWS_SECRET_KEY=`).
+3. Probe Spring Boot Actuators:
+   - Check `/actuator/env` for internal property dumps.
+   - Check `/actuator/heapdump` for memory dumps containing credentials.
 
-- Source maps (`.map`) reveal original sources, comments, and internal logic
-- Client env leakage: `NEXT_PUBLIC_`/`VITE_`/`REACT_APP_` variables; embedded secrets
-- `__NEXT_DATA__` and pre-fetched JSON can include internal IDs, flags, or PII
+### Step 3: Secret Verification & Impact Proof
+When an API token or secret is uncovered:
+1. **Verify Token Format & Entropy**:
+   - Check standard regex patterns (AWS `AKIA[0-9A-Z]{16}`, GitHub `ghp_[0-9a-zA-Z]{36}`, Stripe `sk_live_[0-9a-zA-Z]{24}`).
+2. **Execute Non-Destructive Proof**:
+   - For AWS keys: Run `aws sts get-caller-identity` from container sandbox to confirm IAM role and account ID.
+   - For Stripe keys: Check read-only public info (e.g. balance or charges count).
+   - For JWT secrets: Verify that forging a token with `HS256` and the discovered secret generates a valid authenticated session.
+3. **Record Exploit Primitive**:
+   - Call `record_primitive(primitive_type="leaked_secret", details={"secret_type": "...", "preview": "..."})`.
 
-### Headers and Response Metadata
+### Step 4: Chaining with Secondary Sinks
+1. Use `synthesize_attack_chains()` to chain discovered secrets into complete account takeover or remote code execution:
+   - Leaked JWT secret $\rightarrow$ Forge administrative JWT $\rightarrow$ Admin dashboard access.
+   - Leaked database connection string $\rightarrow$ Direct database access or SQL injection pivot.
+   - Discovered shadow API endpoint $\rightarrow$ IDOR/BOLA or mass assignment probe.
 
-- Fingerprinting: Server, X-Powered-By, X-AspNet-Version
-- Tracing: X-Request-Id, traceparent, Server-Timing, debug headers
-- Caching oracles: ETag/If-None-Match, Last-Modified/If-Modified-Since, Accept-Ranges/Range
+---
 
-### Storage and Exports
+## 3. Defense Evasion & Verification Standards
 
-- Public object storage: S3/GCS/Azure blobs with world-readable ACLs or guessable keys
-- Signed URLs: long-lived, weakly scoped, re-usable across tenants
-- Export/report endpoints returning foreign data sets or unfiltered fields
+1. **Differentiating Test Keys from Production Keys**:
+   - Many frontend applications embed public client-side keys by design (e.g. Firebase `apiKey`, Stripe `pk_live_...`, Google Maps API keys). These are public keys and NOT vulnerabilities unless misconfigured with excessive API permissions.
+   - Private secrets (Stripe `sk_live_...`, AWS `SecretAccessKey`, database passwords) are genuine vulnerabilities.
+2. **Handling 403 Forbidden on Exposed Folders**:
+   - If `/.git/` returns 403 Forbidden, test direct object paths: `/.git/HEAD`, `/.git/config`, `/.git/logs/HEAD`. Web servers often restrict directory listings while serving specific files.
 
-### Observability and Admin
+---
 
-- Metrics: Prometheus `/metrics` exposing internal hostnames, process args
-- Health/config: `/actuator/health`, `/actuator/env`, Spring Boot info endpoints
-- Tracing UIs: Jaeger/Zipkin/Kibana/Grafana exposed without auth
+## 4. Verification Checklist Before Reporting
 
-### Cross-Origin Signals
+Before calling `create_vulnerability_report`, ensure your proof meets the highest evidentiary standard for bug bounty platforms:
 
-- Referrer leakage: missing/weak referrer policy leading to path/query/token leaks to third parties
-- CORS: overly permissive Access-Control-Allow-Origin/Expose-Headers revealing data cross-origin; preflight error shapes
-
-### File Metadata
-
-- EXIF, PDF/Office properties: authors, paths, software versions, timestamps, embedded objects
-
-### Cloud Storage
-
-- S3/GCS/Azure: anonymous listing disabled but object reads allowed; metadata headers leak owner/project identifiers
-- Pre-signed URLs: audience not bound; observe key scope and lifetime in URL params
-
-## Key Vulnerabilities
-
-### Differential Oracles
-
-- Compare owner vs non-owner vs anonymous for the same resource
-- Track: status, length, ETag, Last-Modified, Cache-Control
-- HEAD vs GET: header-only differences can confirm existence
-- Conditional requests: 304 vs 200 behaviors leak existence/state
-
-### CDN and Cache Keys
-
-- Identity-agnostic caches: CDN/proxy keys missing Authorization/tenant headers
-- Vary misconfiguration: user-agent/language vary without auth vary leaks content
-- 206 partial content + stale caches leak object fragments
-
-### Cross-Channel Mirroring
-
-- Inconsistent hardening between REST, GraphQL, WebSocket, and gRPC
-- SSR vs CSR: server-rendered pages omit fields while JSON API includes them
-
-## Triage Rubric
-
-- **Critical**: Direct disclosure of secrets that provide broad privileged control, with successful use validated where safe
-- **High**: Direct disclosure of highly sensitive data, cross-tenant data, or credentials with serious demonstrated access
-- **Medium**: Unauthorized access to a limited set of genuinely restricted data, or a fully validated chain from the disclosure to a concrete security consequence
-- **Low**: Limited unauthorized disclosure with modest sensitivity and no serious direct consequence
-- **Informational / no report**: Public or intended client data, generic headers, internal names or private addresses, versions without a reachable exploit, and source maps or diagnostics that expose no secrets or restricted source
-
-Do not assign Confidentiality Low merely because information helps reconnaissance. CVSS C:L requires actual access to restricted information. If a path, hostname, version, source map, schema, or debug value only suggests a possible second vulnerability, either validate that complete chain and score its demonstrated outcome or leave C:N and omit the vulnerability report.
-
-## Exploitation Chains
-
-### Credential Extraction
-- DVCS/config dumps exposing secrets (DB, SMTP, JWT, cloud)
-- Keys → cloud control plane access
-
-### Version to CVE
-1. Derive precise component versions from headers/errors/bundles
-2. Map to known CVEs and confirm reachability
-3. Execute minimal proof targeting disclosed component
-
-### Path Disclosure to LFI
-1. Paths from stack traces/templates reveal filesystem layout
-2. Use LFI/traversal to fetch config/keys
-
-### Schema to Auth Bypass
-1. Schema reveals hidden fields/endpoints
-2. Attempt requests with those fields; confirm missing authorization
-
-## Testing Methodology
-
-1. **Build channel map** - Web, API, GraphQL, WebSocket, gRPC, mobile, background jobs, exports, CDN
-2. **Establish diff harness** - Compare owner vs non-owner vs anonymous; normalize on status/body length/ETag/headers
-3. **Trigger controlled failures** - Malformed types, boundary values, missing params, alternate content-types
-4. **Enumerate artifacts** - DVCS folders, backups, config endpoints, source maps, client bundles, API docs
-5. **Correlate to impact** - Versions→CVE, paths→LFI/RCE, keys→cloud access, schemas→auth bypass
-
-## Autonomous Metis Tool Orchestration for Information Disclosure
-
-In enterprise web applications, information leaks are harvested through script bundle analysis and deterministic differential oracles:
-
-### 1. Automated JavaScript Bundle & Secret Extraction
-Never review minified frontend bundles manually:
-- Fetch all `.js` and `.map` files loaded by the application.
-- Pass the script contents directly to `extract_endpoints_from_js`:
-  ```json
-  extract_endpoints_from_js(js_content=bundle_code)
-  ```
-- The extractor automatically scans for:
-  - Hardcoded API tokens, JWTs, Stripe/AWS keys, and internal service credentials.
-  - Hidden `/admin/`, `/internal/`, and `/debug/` endpoints.
-  - Query parameters and GraphQL mutation signatures.
-
-### 2. Differential Oracles & Dynamic Noise Normalization
-- When comparing responses across authentication states (e.g. anonymous vs member vs admin):
-  - Call `normalize_dynamic_response` to strip volatile CSRF tokens and timestamps.
-  - Use `evaluate_boolean_differential(truthy_id, falsy_id, candidate_id)` to prove whether sensitive fields or internal error messages were exposed.
-
-### 3. Blackboard Primitive Recording
-- Record discovered secrets or exposed endpoints via:
-  ```json
-  record_primitive(
-    primitive_type="leaked_secret",
-    endpoint=path,
-    details={"secret_type": "api_key", "value": "ak_live_..."}
-  )
-  ```
-- Use `synthesize_attack_chains()` to chain leaked tokens into authentication bypass or BFLA.
-
-## Validation
-
-1. Provide raw evidence (headers/body/artifact) and explain exact data revealed
-2. Determine intent: cross-check docs/UX; classify per triage rubric
-3. Attempt minimal, reversible exploitation or present a concrete step-by-step chain
-4. Show reproducibility and minimal request set
-5. Bound scope (user, tenant, environment) and data sensitivity classification
-6. Map each non-None CVSS impact metric to evidence of actual restricted disclosure, modification, or service interruption
-
-## Minimum Proof
-
-- The restricted content itself, shown in a response — the secret, the internal value, or another identity's data
-- Why that content is restricted: the identity or tenant boundary it crosses (an unauthenticated or different-tenant caller receiving it)
-- For "sensitive" claims: what makes it sensitive — a credential, PII, internal topology. Internal-looking names alone are observations
-- Scale where it matters: one record proves the leak; mass-extraction claims need the demonstrated count or a narrower claim
-
-## False Positives
-
-- Intentional public docs or non-sensitive metadata with no exploit path
-- Generic errors with no actionable details
-- Redacted fields that do not change differential oracles
-- Version banners with no exposed vulnerable surface and no chain
-- Owner-visible-only details that do not cross identity/tenant boundaries
-
-## Impact
-
-- Accelerated exploitation of RCE/LFI/SSRF via precise versions and paths
-- Credential/secret exposure leading to persistent external compromise
-- Cross-tenant data disclosure through exports, caches, or mis-scoped signed URLs
-- Privacy/regulatory violations and business intelligence leakage
-
-## Pro Tips
-
-1. Start with artifacts (DVCS, backups, maps) before payloads; artifacts yield the fastest wins
-2. Normalize responses and diff by digest to reduce noise when comparing roles
-3. Hunt source maps and client data JSON; they often carry internal IDs and flags
-4. Probe caches/CDNs for identity-unaware keys; verify Vary includes Authorization/tenant
-5. Treat introspection and reflection as configuration findings across GraphQL/gRPC
-6. Mine observability endpoints last; they are noisy but high-yield in misconfigured setups
-7. Chain quickly to a concrete risk and stop—proof should be minimal and reversible
-
-## Summary
-
-Information disclosure is an amplifier. Convert leaks into precise, minimal exploits or clear architectural risks.
+- [ ] **Restricted Content Disclosed**: Clearly show the confidential data disclosed (not generic public metadata).
+- [ ] **Non-Destructive Validation**: For leaked API tokens, prove validity via safe read-only commands (e.g. `sts get-caller-identity`).
+- [ ] **Clear Business Impact**: Demonstrate what an attacker can do with the disclosed information (e.g. "Allows full cloud infrastructure takeover", "Exposes customer PII and database credentials").
+- [ ] **HTTP Exchange IDs**: Attach Caido exchange IDs (`http_exchange_ids=[...]`).
+- [ ] **CWE Tagging**:
+  - Information Disclosure: Set `cwe="CWE-200"`.
+  - Hard-coded Credentials: Set `cwe="CWE-798"`.
+  - Exposure of Sensitive Information via Backup / Config: Set `cwe="CWE-538"`.
