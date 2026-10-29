@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
+from typing import Any, Self
 
 import pytest
 from agents.tool_context import ToolContext
@@ -265,3 +265,83 @@ async def test_concurrent_reauth_serialization() -> None:
 
     assert all(r == "Bearer refreshed_probe_key" for r in results)
     assert reauth_count == 1
+
+
+@pytest.mark.asyncio
+async def test_mailtm_provision_and_poll_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 1. Force Metis Cloud request to fail (simulating local/unauthenticated CLI scan)
+    def fake_cloud_request(*_args: Any, **_kwargs: Any) -> FakeResponse:
+        return FakeResponse(status_code=401, text="Unauthorized")
+
+    monkeypatch.setattr(cloud_http, "request", fake_cloud_request)
+
+    class MockHttpxResponse:
+        def __init__(self, status_code: int, data: Any):
+            self.status_code = status_code
+            self._data = data
+
+        def json(self) -> Any:
+            return self._data
+
+    class MockAsyncClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> Self:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            pass
+
+        async def get(self, url: str, **_kwargs: Any) -> MockHttpxResponse:
+            if "api.mail.tm/domains" in url:
+                return MockHttpxResponse(
+                    200,
+                    {"hydra:member": [{"domain": "testmail.com", "isActive": True}]},
+                )
+            if "api.mail.tm/messages/" in url:
+                return MockHttpxResponse(200, {
+                    "text": "Your verification code is: 456789. Link: https://target.com/verify?token=tok99",
+                })
+            if "api.mail.tm/messages" in url:
+                return MockHttpxResponse(200, {
+                    "hydra:member": [{
+                        "id": "msg_uuid_123",
+                        "subject": "Target Signup Code",
+                        "from": {"address": "no-reply@target.com"},
+                        "intro": "Your code is 456789",
+                    }],
+                })
+            return MockHttpxResponse(404, {})
+
+        async def post(self, url: str, **_kwargs: Any) -> MockHttpxResponse:
+            if "api.mail.tm/accounts" in url:
+                return MockHttpxResponse(201, {"id": "acc_uuid_456"})
+            if "api.mail.tm/token" in url:
+                return MockHttpxResponse(200, {"token": "jwt_tok_789"})
+            return MockHttpxResponse(404, {})
+
+    monkeypatch.setattr("httpx.AsyncClient", MockAsyncClient)
+
+    # 2. Invoke provision_cloud_inbox -> should automatically fall back to Mail.tm
+    prov_raw = await provision_cloud_inbox.on_invoke_tool(
+        _tctx("provision_cloud_inbox", {"target_domain": "target.com"}),
+        json.dumps({"target_domain": "target.com"}),
+    )
+    prov_res = json.loads(prov_raw)
+    assert prov_res["success"] is True
+    assert prov_res["domain_id"] == "mailtm"
+    assert "testmail.com" in prov_res["email"]
+    assert prov_res["user_id"] == "acc_uuid_456"
+    assert "Mail.tm" in prov_res["provider"]
+
+    # 3. Invoke poll_cloud_inbox with domain_id="mailtm"
+    poll_raw = await poll_cloud_inbox.on_invoke_tool(
+        _tctx("poll_cloud_inbox", {"domain_id": "mailtm", "user_id": "acc_uuid_456"}),
+        json.dumps({"domain_id": "mailtm", "user_id": "acc_uuid_456"}),
+    )
+    poll_res = json.loads(poll_raw)
+    assert poll_res["success"] is True
+    assert poll_res["email_received"] is True
+    assert poll_res["otp_code"] == "456789"
+    assert poll_res["verification_link"] == "https://target.com/verify?token=tok99"
