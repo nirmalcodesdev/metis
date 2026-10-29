@@ -109,12 +109,47 @@ def test_matches_target_class_logic() -> None:
     assert _matches_target_class({"description": "Server-side request forgery in webhook"}, "ssrf")
     assert not _matches_target_class({"title": "Cross-Site Request Forgery (CSRF)"}, "ssrf")
 
-    # 6. Auth Bypass is no longer a mandatory primary target
-    assert not _matches_target_class({"cwe": "CWE-287"}, "auth")
-    assert not _matches_target_class(
-        {"title": "Authentication bypass via algorithm confusion"}, "auth"
+    # 6. Business Logic tests
+    assert _matches_target_class({"cwe": "CWE-840"}, "business_logic")
+    assert _matches_target_class({"cwe": "CWE-362"}, "business_logic")
+    assert _matches_target_class(
+        {"title": "Race condition in coupon redemption leading to double spending"},
+        "business_logic",
     )
-    assert not _matches_target_class({"title": "Missing HSTS header"}, "auth")
+    assert _matches_target_class(
+        {"description": "Workflow bypass via step skipping in checkout"}, "business_logic"
+    )
+    assert not _matches_target_class({"title": "Reflected XSS in search"}, "business_logic")
+
+    # 7. Secrets and Exposed Assets tests
+    assert _matches_target_class({"cwe": "CWE-200"}, "secrets_exposed_assets")
+    assert _matches_target_class({"cwe": "CWE-552"}, "secrets_exposed_assets")
+    assert _matches_target_class(
+        {"title": "Exposed git repository directory at /.git/"}, "secrets_exposed_assets"
+    )
+    assert _matches_target_class(
+        {"technical_analysis": "Hardcoded API key exposure in client bundle"},
+        "secrets_exposed_assets",
+    )
+    assert not _matches_target_class({"title": "SQL Injection in query"}, "secrets_exposed_assets")
+
+    # 8. Mass Assignment and API Over-exposure tests
+    assert _matches_target_class({"cwe": "CWE-915"}, "mass_assignment_api_exposure")
+    assert _matches_target_class({"cwe": "CWE-213"}, "mass_assignment_api_exposure")
+    assert _matches_target_class(
+        {"title": "Mass assignment on profile update granting admin role"},
+        "mass_assignment_api_exposure",
+    )
+    assert _matches_target_class(
+        {"description": "Excessive data exposure returning full customer PII and hashed password"},
+        "mass_assignment_api_exposure",
+    )
+    assert not _matches_target_class(
+        {"title": "Missing HSTS header"}, "mass_assignment_api_exposure"
+    )
+
+    # Auth Bypass is no longer a mandatory primary target
+    assert not _matches_target_class({"cwe": "CWE-287"}, "auth")
 
 
 @pytest.mark.asyncio
@@ -153,6 +188,9 @@ async def test_finish_scan_rejected_when_only_low_medium_info(
     assert "XSS" in result["error"]
     assert "RCE" in result["error"]
     assert "SSRF" in result["error"]
+    assert "Business Logic Flaws" in result["error"]
+    assert "Secrets and Exposed Assets" in result["error"]
+    assert "Mass Assignment and API Over-exposure" in result["error"]
     assert "Authentication Bypass" not in result["error"]
     assert coordinator.statuses["root"] != "completed"
 
@@ -197,10 +235,22 @@ async def test_finish_scan_passes_when_all_primary_targets_found(
         target="https://target.local/preview",
     )
     _reset_state.add_vulnerability_report(
-        title="Authentication Bypass in JWT validation",
-        severity="critical",
-        cwe="CWE-287",
-        target="https://target.local/auth",
+        title="Double spending via race condition in payment checkout",
+        severity="high",
+        cwe="CWE-362",
+        target="https://target.local/checkout",
+    )
+    _reset_state.add_vulnerability_report(
+        title="Exposed .git repository directory leaking source code and secrets",
+        severity="high",
+        cwe="CWE-552",
+        target="https://target.local/.git/",
+    )
+    _reset_state.add_vulnerability_report(
+        title="Mass assignment privilege escalation to role admin",
+        severity="high",
+        cwe="CWE-915",
+        target="https://target.local/api/users",
     )
 
     result = await _invoke_finish(coordinator)
@@ -242,6 +292,13 @@ async def test_finish_scan_passes_when_missing_targets_are_ruled_out_or_covered(
             "cwe": "CWE-89",
             "status": "ruled_out",
         }
+        _hypotheses_storage["hyp-biz-1"] = {
+            "id": "hyp-biz-1",
+            "title": "Race condition in coupon application",
+            "surface": "POST /api/coupon/apply",
+            "cwe": "CWE-362",
+            "status": "ruled_out",
+        }
 
     # 2. XSS ruled out via coverage
     _record_impl(
@@ -269,6 +326,26 @@ async def test_finish_scan_passes_when_missing_targets_are_ruled_out_or_covered(
         risk_area="Server-Side Request Forgery",
         outcome="no_issue_found",
         evidence="Egress traffic restricted to RFC1918 deny-by-default; cloud metadata blocked.",
+        agent_id="child",
+        agent_name="test-agent",
+    )
+
+    # 5. Secrets and Exposed Assets ruled out via coverage
+    _record_impl(
+        surface="GET /.git/ /_profiler /.env",
+        risk_area="Secrets and Exposed Assets",
+        outcome="no_issue_found",
+        evidence="All sensitive paths returned 404/403 with no leaked keys or directory listings.",
+        agent_id="child",
+        agent_name="test-agent",
+    )
+
+    # 6. Mass Assignment and API Over-exposure ruled out via coverage
+    _record_impl(
+        surface="PUT /api/user/profile",
+        risk_area="Mass Assignment and API Over-exposure",
+        outcome="no_issue_found",
+        evidence="Controller strictly binds fields using DTO allowlist; extra fields rejected.",
         agent_id="child",
         agent_name="test-agent",
     )

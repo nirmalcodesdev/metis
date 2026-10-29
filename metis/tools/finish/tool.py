@@ -94,6 +94,63 @@ _CORE_HIGH_IMPACT_CLASSES: dict[str, dict[str, Any]] = {
             "internal network access",
         ),
     },
+    "business_logic": {
+        "display_name": (
+            "Business Logic Flaws (Workflow Bypass, State Invariant Violations, Race Conditions)"
+        ),
+        "cwe_numbers": frozenset({"840", "841", "362", "799", "670"}),
+        "keywords": (
+            "business logic",
+            "workflow bypass",
+            "domain invariant",
+            "race condition",
+            "state manipulation",
+            "double spending",
+            "price tampering",
+            "step skipping",
+            "coupon reuse",
+        ),
+    },
+    "secrets_exposed_assets": {
+        "display_name": (
+            "Secrets and Exposed Assets (Information Disclosure, Credential Leakage, "
+            "Exposed Backups/Admin)"
+        ),
+        "cwe_numbers": frozenset({"200", "540", "552", "538", "798"}),
+        "keywords": (
+            "exposed asset",
+            "exposed assets",
+            "secret leakage",
+            "leaked secret",
+            "credential leakage",
+            "sensitive information disclosure",
+            "information disclosure",
+            "exposed git",
+            "exposed env",
+            "backup file",
+            "source map",
+            "api key exposure",
+            "token leakage",
+        ),
+    },
+    "mass_assignment_api_exposure": {
+        "display_name": (
+            "Mass Assignment and API Over-exposure (Object Injection, Shadow APIs, "
+            "Excessive Data Exposure)"
+        ),
+        "cwe_numbers": frozenset({"915", "213", "1059"}),
+        "keywords": (
+            "mass assignment",
+            "api over-exposure",
+            "api overexposure",
+            "excessive data exposure",
+            "object injection",
+            "parameter binding",
+            "shadow api",
+            "undocumented endpoint",
+            "zombie api",
+        ),
+    },
 }
 
 
@@ -199,7 +256,8 @@ def _check_mandatory_high_impact_targets(
         return (
             "MANDATORY_TARGETS_INCOMPLETE: Cannot finalize scan. The findings so far only "
             "consist of Low/Medium/Info issues. Metis mandates thorough investigation and testing "
-            "for primary high-impact targets (IDOR/BOLA, SQLi, XSS, RCE, SSRF) "
+            "for primary high-impact targets (IDOR/BOLA, SQLi, XSS, RCE, SSRF, "
+            "Business Logic, Secrets & Exposed Assets, Mass Assignment & API Over-exposure) "
             f"before finishing. Missing target investigations: [{names_str}]. You MUST NOT "
             "stop with only low/medium/info findings! Deploy specialized subagents to vigorously "
             "test these attack surfaces. If these surfaces have been exhaustively tested and "
@@ -454,7 +512,8 @@ async def finish_scan(
        TLS ciphers, or cookie flags) is considered incomplete. You MUST
        NOT finish without actively investigating and seeking findings
        for the primary targets: (1) IDOR/BOLA, (2) SQLi, (3) XSS,
-       (4) RCE, and (5) SSRF. If these attack
+       (4) RCE, (5) SSRF, (6) Business Logic Flaws, (7) Secrets and Exposed
+       Assets, and (8) Mass Assignment and API Over-exposure. If these attack
        surfaces have been thoroughly tested and proven absent, record
        coverage or hypotheses ruling them out before finishing, or
        provide force=True if all targets have been verified.
@@ -561,8 +620,8 @@ async def finish_scan(
         technical_analysis: Consolidated findings + systemic themes.
         recommendations: Prioritized, actionable remediation.
         force: Bypass the mandatory high-impact targets gate (IDOR/BOLA, SQLi, XSS,
-            RCE, SSRF) if testing was exhaustively completed or surfaces
-            are genuinely absent.
+            RCE, SSRF, Business Logic, Secrets, Mass Assignment) if testing was
+            exhaustively completed or surfaces are genuinely absent.
     """
     inner = ctx.context if isinstance(ctx.context, dict) else {}
     coordinator = coordinator_from_context(inner)
