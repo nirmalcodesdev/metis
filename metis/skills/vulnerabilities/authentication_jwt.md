@@ -59,13 +59,19 @@ When onboarding or testing across multiple subdomains (`app.target.com`, `admin.
    - **Interactive CAPTCHA (Turnstile/reCAPTCHA)**: Print the DevTools screencast link (`http://localhost:9222/devtools/...`) or prompt for cookie paste, then call `wait_for_user(reason="Awaiting CAPTCHA solution from operator")`. Upon resume, call `harvest_browser_telemetry_cookies`.
    - **Headless Mode (`-n`)**: `wait_for_user` records an `open_proof_gap` and `needs_follow_up` coverage entry so the operator can supply credentials on `metis --resume`.
 
-### 1.1 Session Resilience, Fast Expiration Handling & Concurrency Locking
+### 1.1 Session Resilience, Isolated Browser Profiles & Destructive Testing Safety
 
-Web applications frequently employ sliding inactivity timeouts (5–15 minutes) or issue memory-only session cookies that vanish upon browser closure:
+Web applications frequently employ sliding inactivity timeouts (5–15 minutes) or issue memory-only session cookies that vanish upon browser closure. Furthermore, multiple subagents run in parallel across the sandbox:
 
-1. **Persistent Browser Profile**: Always invoke `agent-browser` with `--user-data-dir=/workspace/.metis_browser_profile` to ensure cookies, `localStorage`, and session tokens survive process restarts and sandbox idle reclamation.
-2. **Session Keep-Alive Heartbeat**: Dispatch lightweight authenticated pings (`HEAD /` or `GET /api/me`) every 60–90 seconds via Caido or curl to reset sliding backend inactivity timers.
-3. **Passive 401 Watchdog & Autonomous Re-Auth**: When HTTP 401/403 or `Set-Cookie: Max-Age=0` is detected:
+1. **Dedicated Isolated Browser Profile**: The Authentication Specialist MUST maintain its own dedicated Chromium profile at `--user-data-dir=/workspace/.metis_browser_profiles/auth_specialist` and session `--session auth-specialist` (or call `get_isolated_browser_profile("auth_specialist")`). NEVER use the shared default browser session or `/workspace/.metis_browser_profile`, as logout operations or cookie clearing will kill active sessions for other concurrent agents.
+2. **Protected Primary Principals**: Once `user_a` and `user_b` are registered in the Principal Vault, they are protected primary principals (`is_protected=True`). Multiple concurrent subagents (IDOR, BOLA, BFLA, business logic) rely on their active sessions. NEVER perform logout or session invalidation on `user_a` or `user_b`.
+3. **Safe Logout & Session Revocation Testing (CWE-613)**: To test whether the server properly destroys session tokens upon logout:
+   - Onboard an ephemeral disposable account (`disposable_auth_probe` or `user_c`) or clone a session via `clone_principal(source_name="user_a", new_name="user_a_logout_probe")`.
+   - Run the logout flow inside an isolated sandbox session:
+     `agent-browser --session auth-destructive --user-data-dir=/workspace/.metis_browser_profiles/auth_destructive`
+   - Test whether the post-logout token still accesses protected endpoints. The primary `user_a` and `user_b` accounts remain completely unaffected and active for the rest of the scan.
+4. **Session Keep-Alive Heartbeat**: Dispatch lightweight authenticated pings (`HEAD /` or `GET /api/me`) every 60–90 seconds via Caido or curl to reset sliding backend inactivity timers.
+5. **Passive 401 Watchdog & Autonomous Re-Auth**: When HTTP 401/403 or `Set-Cookie: Max-Age=0` is detected:
    - Check if refresh tokens or stored credentials exist.
    - Re-authenticate silently via stored credentials or Cloud Mail OTP without human intervention.
    - When multiple subagents run in parallel, synchronize session renewal using `get_principal_reauth_lock(principal_name)` to prevent duplicate OTP requests and race conditions.

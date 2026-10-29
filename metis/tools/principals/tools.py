@@ -625,6 +625,8 @@ def add_principal(
     totp_secret: str | None = None,
     owned_canaries: list[str] | None = None,
     notes: str | None = None,
+    is_protected: bool | None = None,
+    is_disposable: bool = False,
 ) -> dict[str, Any]:
     """Register or update an authenticated security principal (Python API)."""
     key = (name or "").strip().lower()
@@ -649,6 +651,18 @@ def add_principal(
             owned_canaries,
         )
 
+        if is_disposable:
+            final_protected = False
+            final_disposable = True
+        else:
+            if is_protected is not None:
+                final_protected = bool(is_protected)
+            elif existing.get("is_protected") is not None:
+                final_protected = bool(existing["is_protected"])
+            else:
+                final_protected = key in {"user_a", "user_b", "admin"}
+            final_disposable = bool(existing.get("is_disposable", False))
+
         record: dict[str, Any] = {
             "name": key,
             "role": role_clean,
@@ -662,11 +676,153 @@ def add_principal(
             "sessions_by_origin": sessions_by_origin,
             "owned_canaries": merged_canaries,
             "notes": (notes or "").strip() or existing.get("notes"),
+            "is_protected": final_protected,
+            "is_disposable": final_disposable,
             "updated_at": now,
         }
         _principals_storage[key] = record
         _persist_locked()
     return {"success": True, "principal": record}
+
+
+def remove_principal(name: str, force: bool = False) -> dict[str, Any]:
+    """Remove a principal from storage (Python API)."""
+    key = (name or "").strip().lower()
+    with _principals_lock:
+        if key not in _principals_storage:
+            return {"success": False, "error": f"Principal '{name}' not found."}
+        rec = _principals_storage[key]
+        if rec.get("is_protected") and not force:
+            return {
+                "success": False,
+                "error": (
+                    f"Principal '{name}' is marked as protected (is_protected=True) because "
+                    "other agents rely on it. Pass force=True if you really want to delete it."
+                ),
+            }
+        deleted = _principals_storage.pop(key)
+        _persist_locked()
+    return {"success": True, "deleted_principal": deleted}
+
+
+@function_tool(strict_mode=False)
+def delete_principal(name: str, force: bool = False) -> str:
+    """Safely remove a registered principal from the blackboard.
+
+    Guards against accidental deletion of primary testing principals (``user_a``, ``user_b``,
+    ``admin``). If a principal is marked ``is_protected=True``, deletion requires ``force=True``.
+
+    Args:
+        name: Principal handle to delete.
+        force: Set True to bypass protection and force deletion of primary principals.
+    """
+    return json.dumps(remove_principal(name=name, force=force))
+
+
+@function_tool(strict_mode=False)
+def clone_principal(
+    source_name: str,
+    new_name: str,
+    notes: str | None = None,
+) -> str:
+    """Clone an existing security principal to a new name for isolated or destructive testing.
+
+    Creates an exact copy of the source principal's auth headers, cookies, credentials,
+    and origin sessions under a new principal handle (e.g. ``source_name="user_a"``,
+    ``new_name="user_a_logout_probe"``). The cloned principal is marked as disposable
+    (``is_disposable=True``, ``is_protected=False``) so tests targeting logout, session
+    invalidation, or token destruction do not mutate or invalidate the primary protected
+    principal used by other concurrent subagents.
+
+    Args:
+        source_name: Existing principal handle to clone (e.g. ``user_a``).
+        new_name: New principal handle for testing (e.g. ``user_a_logout_probe``).
+        notes: Optional explanation of the clone's purpose.
+    """
+    s_key = (source_name or "").strip().lower()
+    n_key = (new_name or "").strip().lower()
+    if not s_key or not n_key:
+        return json.dumps({"success": False, "error": "source_name and new_name are required"})
+    if s_key == n_key:
+        return json.dumps({
+            "success": False,
+            "error": "source_name and new_name cannot be identical",
+        })
+
+    with _principals_lock:
+        source_rec = _principals_storage.get(s_key)
+        if not source_rec:
+            return json.dumps({
+                "success": False,
+                "error": f"Source principal '{source_name}' does not exist in vault.",
+            })
+
+        clone_notes = (
+            notes.strip()
+            if notes and notes.strip()
+            else f"Disposable clone of '{source_name}' for isolated testing"
+        )
+        res = add_principal(
+            name=n_key,
+            role=source_rec.get("role"),
+            tenant_id=source_rec.get("tenant_id"),
+            csrf_token=source_rec.get("csrf_token"),
+            origin=None,
+            auth_headers=dict(source_rec.get("auth_headers") or {}),
+            cookies=dict(source_rec.get("cookies") or {}),
+            username=source_rec.get("username"),
+            password=source_rec.get("password"),
+            totp_secret=source_rec.get("totp_secret"),
+            owned_canaries=list(source_rec.get("owned_canaries") or []),
+            notes=clone_notes,
+            is_protected=False,
+            is_disposable=True,
+        )
+        if res.get("success") and res.get("principal"):
+            res["principal"]["sessions_by_origin"] = {
+                k: dict(v) for k, v in (source_rec.get("sessions_by_origin") or {}).items()
+            }
+            _persist_locked()
+
+    return json.dumps({
+        "success": True,
+        "cloned_from": s_key,
+        "new_principal": n_key,
+        "is_disposable": True,
+        "is_protected": False,
+    })
+
+
+@function_tool(strict_mode=False)
+def get_isolated_browser_profile(
+    agent_name: str = "auth_specialist",
+    purpose: str = "authentication",
+) -> str:
+    """Return recommended agent-browser command-line flags for an isolated browser profile.
+
+    Ensures subagents (especially Authentication Specialists) run with a completely
+    isolated browser session and storage profile so logins, signups, cookie changes,
+    and logout tests do NOT disturb the shared default browser session or other agents.
+
+    Args:
+        agent_name: Handle or role of the agent (e.g. "auth_specialist", "user_b_tester").
+        purpose: Reason for isolation (e.g. "authentication", "destructive_testing").
+    """
+    clean_agent = re.sub(r"[^a-zA-Z0-9_\-]", "_", agent_name.strip().lower()) or "auth_specialist"
+    clean_purpose = re.sub(r"[^a-zA-Z0-9_\-]", "_", purpose.strip().lower()) or "auth"
+    session_name = f"{clean_agent}-{clean_purpose}"
+    profile_dir = f"/workspace/.metis_browser_profiles/{session_name}"
+    cmd_example = f"agent-browser --session {session_name} --user-data-dir={profile_dir}"
+    return json.dumps({
+        "success": True,
+        "session_name": session_name,
+        "user_data_dir": profile_dir,
+        "recommended_command_prefix": cmd_example,
+        "usage_guidance": (
+            f"Invoke all browser commands with `{cmd_example} ...`. "
+            "This ensures cookies and storage remain completely isolated from other agents."
+        ),
+    })
 
 
 @function_tool(strict_mode=False)
@@ -683,12 +839,15 @@ def register_principal(
     totp_secret: str | None = None,
     owned_canaries: list[str] | None = None,
     notes: str | None = None,
+    is_protected: bool | None = None,
+    is_disposable: bool = False,
 ) -> str:
     """Register or update an authenticated security principal for cross-account and subdomain tests.
 
-    Supports storing both reusable login credentials (``username``, ``password``,
-    ``totp_secret``) and origin-scoped sessions (``origin="https://sub.example.com"``)
-    so subdomain sessions never overwrite main-domain sessions.
+    Supports storing reusable login credentials (``username``, ``password``,
+    ``totp_secret``), origin-scoped sessions (``origin="https://sub.example.com"``),
+    and protection flags (``is_protected``, ``is_disposable``) to prevent destructive
+    auth tests from invalidating primary accounts used by other agents.
 
     Args:
         name: Unique handle for the principal (e.g. ``user_a``, ``user_b``, ``admin``).
@@ -706,6 +865,10 @@ def register_principal(
         owned_canaries: Optional list of private object IDs or canary strings
             owned exclusively by this principal.
         notes: Optional notes on how the session was obtained or its scope constraints.
+        is_protected: Optional boolean flag marking this as a protected primary test account
+            (defaults True for ``user_a``, ``user_b``, ``admin``).
+        is_disposable: Optional boolean flag marking this account as ephemeral/disposable for
+            destructive logout or invalidation testing.
     """
     return json.dumps(
         add_principal(
@@ -721,6 +884,8 @@ def register_principal(
             totp_secret=totp_secret,
             owned_canaries=owned_canaries,
             notes=notes,
+            is_protected=is_protected,
+            is_disposable=is_disposable,
         )
     )
 
@@ -745,6 +910,8 @@ def list_principals(origin: str | None = None) -> str:
         entry = dict(item)
         entry["has_totp_secret"] = bool(entry.get("totp_secret"))
         entry["registered_origins"] = sorted((entry.get("sessions_by_origin") or {}).keys())
+        entry["is_protected"] = bool(entry.get("is_protected", False))
+        entry["is_disposable"] = bool(entry.get("is_disposable", False))
         if target_host:
             resolved = resolve_session_for_origin(entry, target_host)
             entry["matched_origin"] = resolved["matched_origin"]

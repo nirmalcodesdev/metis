@@ -234,15 +234,27 @@ AGENT_BROWSER_SESSION_NAME=my-app agent-browser open https://app.example.com
 # State is auto-saved and restored on subsequent runs with the same name.
 ```
 
-### Persistent Browser Profile & Fast Cookie Expiration Prevention
+### Persistent Browser Profiles & Multi-Agent Isolation
 
 Websites frequently issue session cookies with short TTLs or omit `Max-Age`/`expires` (memory-only session cookies). If Chromium closes or the 3-minute idle timeout triggers, these cookies are discarded.
 
-To ensure sessions, cookies, `localStorage`, and IndexedDB survive across idle timeouts, restarts, and child commands:
-```bash
-# Always pass the persistent profile directory when interacting with authenticated targets:
-agent-browser --user-data-dir=/workspace/.metis_browser_profile open https://app.example.com
-```
+To ensure sessions, cookies, `localStorage`, and IndexedDB survive across idle timeouts, restarts, and child commands while **never interfering with other concurrent agents in the sandbox**:
+
+1. **Root / Recon Agent Profile**:
+   ```bash
+   agent-browser --session recon --user-data-dir=/workspace/.metis_browser_profiles/recon open https://app.example.com
+   ```
+2. **Authentication Specialist Profile (CRITICAL ISOLATION)**:
+   The Authentication Specialist agent onboarding accounts or testing auth flows MUST use its own profile:
+   ```bash
+   agent-browser --session auth-specialist --user-data-dir=/workspace/.metis_browser_profiles/auth_specialist open https://app.example.com
+   ```
+   *Why this is mandatory:* If the Auth Specialist logs out, clears cookies, or resets passwords in the shared default session, all other subagents (crawlers, IDOR/BOLA testers) immediately get their active sessions killed!
+3. **Destructive Logout Sandbox**:
+   When testing logout (CWE-613 Insufficient Session Expiration) or token revocation:
+   ```bash
+   agent-browser --session auth-destructive --user-data-dir=/workspace/.metis_browser_profiles/auth_destructive open https://app.example.com
+   ```
 
 ### Automated Session Keep-Alive (Beating Sliding Inactivity Timeouts)
 

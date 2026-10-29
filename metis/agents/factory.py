@@ -72,8 +72,11 @@ from metis.tools.principals import (
 )
 from metis.tools.principals.tools import (
     audit_access_matrix,
+    clone_principal,
+    delete_principal,
     evaluate_differential_access,
     generate_totp_code,
+    get_isolated_browser_profile,
     list_principals,
     register_principal,
     replay_across_principals,
@@ -701,6 +704,9 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     list_hypotheses,
     register_principal,
     list_principals,
+    clone_principal,
+    delete_principal,
+    get_isolated_browser_profile,
     generate_totp_code,
     provision_cloud_inbox,
     poll_cloud_inbox,
