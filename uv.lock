@@ -10,7 +10,7 @@ resolution-markers = [
 ]
 
 [options]
-exclude-newer = "2026-10-22T05:49:35.7614787Z"
+exclude-newer = "2026-10-26T07:31:30.2658444Z"
 exclude-newer-span = "P5D"
 
 [[package]]
@@ -1235,7 +1235,7 @@ wheels = [
 
 [[package]]
 name = "metis-agent"
-version = "1.10.0"
+version = "1.11.0"
 source = { editable = "." }
 dependencies = [
     { name = "boto3" },
