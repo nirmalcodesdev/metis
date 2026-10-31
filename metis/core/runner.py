@@ -308,6 +308,7 @@ async def run_metis_scan(
 
     from metis.tools.callbacks.tools import (
         hydrate_callbacks_from_disk,
+        set_callback_targets,
         stop_callback_server,
     )
     from metis.tools.coverage.tools import hydrate_coverage_from_disk
@@ -325,11 +326,33 @@ async def run_metis_scan(
     hydrate_hypotheses_from_disk(state_dir)
     hydrate_principals_from_disk(state_dir)
     hydrate_primitives_from_disk(state_dir)
+    set_callback_targets(scan_config.get("targets") or [])
     hydrate_callbacks_from_disk(state_dir)
 
     cli_headers = scan_config.get("custom_headers") or {}
     cli_cookies = scan_config.get("custom_cookies") or {}
     cli_origin_ip = scan_config.get("origin_ip")
+    if scan_config.get("interactive_auth"):
+        from metis.tools.principals.gateway import (
+            harvest_session_from_dict,
+            parse_browser_storage_state,
+            register_tri_profiles,
+        )
+
+        profiles_dir = Path("/workspace/.metis/profiles")
+        p_a = profiles_dir / "user_a" / "state.json"
+        p_b = profiles_dir / "user_b" / "state.json"
+        if p_a.exists() and p_b.exists():
+            c_a, ls_a, can_a = parse_browser_storage_state(p_a.read_text(encoding="utf-8"))
+            c_b, ls_b, can_b = parse_browser_storage_state(p_b.read_text(encoding="utf-8"))
+            sess_a = harvest_session_from_dict(
+                "user_a", "owner", cookies=c_a, local_storage=ls_a, extra_canaries=can_a
+            )
+            sess_b = harvest_session_from_dict(
+                "user_b", "attacker", cookies=c_b, local_storage=ls_b, extra_canaries=can_b
+            )
+            register_tri_profiles(sess_a, sess_b)
+            logger.info("Hydrated interactive tri-profiles from disk: user_a, user_b, unauth")
     if cli_headers or cli_cookies:
         from metis.tools.principals.tools import add_principal
 
@@ -431,6 +454,34 @@ async def run_metis_scan(
     set_scan_phase("agent_setup")
 
     sandbox_session = bundle["session"]
+
+    if scan_config.get("interactive_auth"):
+        targets = scan_config.get("targets") or []
+        first_target = targets[0] if targets else {}
+        target_details = (
+            first_target.get("details") or {} if isinstance(first_target, dict) else {}
+        )
+        t_url = (
+            target_details.get("target_url")
+            or target_details.get("domain")
+            or "http://localhost"
+        )
+        login_url = scan_config.get("login_url") or t_url
+        novnc_port = int(scan_config.get("novnc_port") or 6080)
+
+        from metis.tools.principals.gateway import launch_interactive_vnc_gateway
+
+        try:
+            vnc_url = await launch_interactive_vnc_gateway(
+                sandbox_session,
+                target_url=t_url,
+                login_url=login_url,
+                novnc_port=novnc_port,
+            )
+            report(f"Interactive Tri-Profile Browser Gateway: {vnc_url}")
+            logger.info("Interactive Tri-Profile Browser Gateway active at %s", vnc_url)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to launch interactive VNC gateway: %s", exc)
 
     async def _spill_to_workspace(output_id: str, text: str) -> str | None:
         """Write an oversized tool result into the sandbox; return its path or None."""
@@ -761,6 +812,11 @@ async def run_metis_scan(
             await stop_callback_server()
         with contextlib.suppress(Exception):
             await coordinator._maybe_snapshot()
+        from metis.tools.principals.gateway import KeepAliveRegistry
+
+        if KeepAliveRegistry.get():
+            KeepAliveRegistry.set(None)
+
         if cleanup_on_exit:
             logger.info("Tearing down sandbox session for scan %s", scan_id)
             await session_manager.cleanup(scan_id)

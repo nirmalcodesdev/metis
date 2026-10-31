@@ -1,0 +1,559 @@
+"""Interactive Tri-Profile Browser Gateway, Harvester, and Session Keep-Alive.
+
+Provides multi-profile browser management for differential authorization testing
+(Owner User A, Attacker User B, and Unauthenticated Baseline). Supports:
+1. Isolated browser profile directories (/workspace/.metis/profiles/{user_a,user_b,unauth}).
+2. Automated harvesting of HttpOnly cookies, localStorage/sessionStorage JWTs,
+   anti-CSRF tokens, and identity canaries (UUIDs, user IDs, emails, org IDs).
+3. Registration of harvested principals into Metis's Principal Registry.
+4. Background session keep-alive to prevent short-lived token expiration mid-scan.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_NOVNC_PORT = 6080
+DEFAULT_KEEPALIVE_INTERVAL = 180  # 3 minutes
+
+# Common claim and payload keys that hold identifier canaries
+_CANARY_KEYS: frozenset[str] = frozenset(
+    {
+        "id",
+        "user_id",
+        "userid",
+        "sub",
+        "email",
+        "username",
+        "user_name",
+        "account_id",
+        "accountid",
+        "tenant_id",
+        "tenantid",
+        "org_id",
+        "orgid",
+        "organization_id",
+        "uuid",
+    }
+)
+
+@dataclass
+class HarvestedSession:
+    """Represents an extracted authentication session for a security principal."""
+
+    name: str
+    role: str
+    cookies: dict[str, str] = field(default_factory=dict)
+    auth_headers: dict[str, str] = field(default_factory=dict)
+    origin: str | None = None
+    tenant_id: str | None = None
+    csrf_token: str | None = None
+    username: str | None = None
+    owned_canaries: list[str] = field(default_factory=list)
+    notes: str | None = None
+
+    def to_principal_args(self) -> dict[str, Any]:
+        """Convert into arguments compatible with ``add_principal``."""
+        return {
+            "name": self.name,
+            "role": self.role,
+            "tenant_id": self.tenant_id,
+            "csrf_token": self.csrf_token,
+            "origin": self.origin,
+            "auth_headers": self.auth_headers or None,
+            "cookies": self.cookies or None,
+            "username": self.username,
+            "owned_canaries": self.owned_canaries or None,
+            "notes": self.notes,
+        }
+
+
+def extract_jwt_claims_and_canaries(token: str) -> tuple[dict[str, Any], list[str]]:
+    """Safely decode an unverified JWT payload to extract claims and identifier canaries.
+
+    Args:
+        token: Raw JWT string (or Bearer token string).
+
+    Returns:
+        Tuple of (claims_dict, list_of_canary_strings).
+    """
+    clean_token = token.strip()
+    if clean_token.lower().startswith("bearer "):
+        clean_token = clean_token[7:].strip()
+
+    parts = clean_token.split(".")
+    if len(parts) != 3:
+        return {}, []
+
+    payload_b64 = parts[1]
+    rem = len(payload_b64) % 4
+    if rem > 0:
+        payload_b64 += "=" * (4 - rem)
+
+    try:
+        decoded_bytes = base64.urlsafe_b64decode(payload_b64)
+        claims = json.loads(decoded_bytes.decode("utf-8", errors="replace"))
+        if not isinstance(claims, dict):
+            return {}, []
+    except (ValueError, json.JSONDecodeError) as exc:
+        logger.debug("Failed to decode JWT payload: %s", exc)
+        return {}, []
+
+    canaries: list[str] = []
+    for k, v in claims.items():
+        if k.lower() in _CANARY_KEYS and v is not None:
+            str_v = str(v).strip()
+            if str_v and str_v not in canaries and len(str_v) < 120:
+                canaries.append(str_v)
+
+    return claims, canaries
+
+
+def _parse_cookies_list(raw_cookies: Any) -> dict[str, str]:
+    cookies: dict[str, str] = {}
+    if not isinstance(raw_cookies, list):
+        return cookies
+    for c in raw_cookies:
+        if isinstance(c, dict) and "name" in c and "value" in c:
+            c_name = str(c["name"]).strip()
+            c_val = str(c["value"]).strip()
+            if c_name:
+                cookies[c_name] = c_val
+    return cookies
+
+
+def _parse_origins_storage(raw_origins: Any) -> tuple[dict[str, str], list[str]]:
+    local_storage: dict[str, str] = {}
+    canaries: list[str] = []
+    if not isinstance(raw_origins, list):
+        return local_storage, canaries
+
+    for o in raw_origins:
+        if not isinstance(o, dict):
+            continue
+        ls = o.get("localStorage")
+        if not isinstance(ls, list):
+            continue
+        for item in ls:
+            if isinstance(item, dict) and "name" in item and "value" in item:
+                k = str(item["name"]).strip()
+                v = str(item["value"]).strip()
+                if not k:
+                    continue
+                local_storage[k] = v
+                if v.startswith("ey") and "." in v:
+                    _, jwt_canaries = extract_jwt_claims_and_canaries(v)
+                    for can in jwt_canaries:
+                        if can not in canaries:
+                            canaries.append(can)
+                if k.lower() in _CANARY_KEYS and v not in canaries and len(v) < 120:
+                    canaries.append(v)
+    return local_storage, canaries
+
+
+def parse_browser_storage_state(
+    state_data: dict[str, Any] | str,
+) -> tuple[dict[str, str], dict[str, str], list[str]]:
+    """Parse a browser storage state file (e.g. from agent-browser state save).
+
+    Args:
+        state_data: Dictionary or JSON string representing browser state.
+
+    Returns:
+        Tuple of (cookies_map, local_storage_map, canaries_list).
+    """
+    if isinstance(state_data, str):
+        try:
+            raw = json.loads(state_data)
+        except json.JSONDecodeError:
+            return {}, {}, []
+    else:
+        raw = state_data
+
+    cookies = _parse_cookies_list(raw.get("cookies"))
+    local_storage, canaries = _parse_origins_storage(raw.get("origins"))
+    return cookies, local_storage, canaries
+
+
+def _extract_storage_auth(
+    local_storage: dict[str, str],
+    headers: dict[str, str],
+    canaries: list[str],
+) -> tuple[str | None, str | None, str | None]:
+    """Scan localStorage items for tokens, csrf, tenant_id, and username."""
+    csrf_token: str | None = None
+    tenant_id: str | None = None
+    username: str | None = None
+
+    for k, v in local_storage.items():
+        k_lower = k.lower()
+        if "token" in k_lower or "jwt" in k_lower or "auth" in k_lower:
+            if "authorization" not in (h.lower() for h in headers) and (
+                v.startswith("ey") or (len(v) > 20 and not v.startswith("{"))
+            ):
+                headers["Authorization"] = f"Bearer {v}"
+            if v.startswith("ey") and "." in v:
+                claims, jwt_can = extract_jwt_claims_and_canaries(v)
+                for c in jwt_can:
+                    if c not in canaries:
+                        canaries.append(c)
+                tenant_id = tenant_id or (
+                    str(claims["tenant_id"]) if "tenant_id" in claims else None
+                )
+                tenant_id = tenant_id or (str(claims["org_id"]) if "org_id" in claims else None)
+                username = username or (str(claims["email"]) if "email" in claims else None)
+                username = username or (str(claims["sub"]) if "sub" in claims else None)
+        if ("csrf" in k_lower or "xsrf" in k_lower) and not csrf_token:
+            csrf_token = v
+
+    return csrf_token, tenant_id, username
+
+
+def harvest_session_from_dict(
+    name: str,
+    role: str,
+    *,
+    cookies: dict[str, str] | None = None,
+    local_storage: dict[str, str] | None = None,
+    captured_headers: dict[str, str] | None = None,
+    origin: str | None = None,
+    extra_canaries: list[str] | None = None,
+    notes: str | None = None,
+) -> HarvestedSession:
+    """Consolidate browser cookies, web storage, and HTTP headers into a HarvestedSession."""
+    resolved_cookies = dict(cookies or {})
+    resolved_headers = dict(captured_headers or {})
+    canaries: list[str] = list(extra_canaries or [])
+
+    ls_csrf, ls_tenant, ls_user = _extract_storage_auth(
+        local_storage or {}, resolved_headers, canaries
+    )
+    csrf_token = ls_csrf
+    tenant_id = ls_tenant
+    username = ls_user
+
+    # Inspect cookies for anti-CSRF
+    if not csrf_token:
+        for c_name, c_val in resolved_cookies.items():
+            cn_lower = c_name.lower()
+            if "csrf" in cn_lower or "xsrf" in cn_lower:
+                csrf_token = c_val
+                break
+
+    # Inspect headers for anti-CSRF or tenant
+    for h_name, h_val in resolved_headers.items():
+        hn_lower = h_name.lower()
+        if ("csrf" in hn_lower or "xsrf" in hn_lower) and not csrf_token:
+            csrf_token = h_val
+        if ("tenant" in hn_lower or "org" in hn_lower) and not tenant_id:
+            tenant_id = h_val
+
+    return HarvestedSession(
+        name=name,
+        role=role,
+        cookies=resolved_cookies,
+        auth_headers=resolved_headers,
+        origin=origin,
+        tenant_id=tenant_id,
+        csrf_token=csrf_token,
+        username=username,
+        owned_canaries=canaries,
+        notes=notes or f"Harvested via Interactive Tri-Profile Gateway for {name}",
+    )
+
+
+def register_tri_profiles(
+    session_a: HarvestedSession,
+    session_b: HarvestedSession,
+    *,
+    origin: str | None = None,
+) -> dict[str, Any]:
+    """Register User A (Owner), User B (Attacker), and Unauthenticated baseline principals.
+
+    Args:
+        session_a: Harvested session for Primary User (Owner / High-privilege / Tenant A).
+        session_b: Harvested session for Secondary User (Attacker / Lower-privilege / Tenant B).
+        origin: Optional common target origin URL to bind sessions to.
+
+    Returns:
+        Summary dictionary with registered principal details.
+    """
+    if origin:
+        session_a.origin = session_a.origin or origin
+        session_b.origin = session_b.origin or origin
+
+    from metis.tools.principals.tools import add_principal  # noqa: PLC0415
+
+    add_principal(**session_a.to_principal_args())
+    add_principal(**session_b.to_principal_args())
+    add_principal(
+        name="unauth",
+        role="anonymous",
+        origin=origin,
+        auth_headers={},
+        cookies={},
+        notes="Unauthenticated baseline principal for public-endpoint validation",
+    )
+
+    logger.info(
+        "Successfully registered tri-profiles: User A (%s), User B (%s), Unauth",
+        session_a.name,
+        session_b.name,
+    )
+
+    has_auth = bool(
+        session_a.cookies
+        or session_a.auth_headers
+        or session_b.cookies
+        or session_b.auth_headers
+    )
+    if origin and has_auth:
+        keepalive = SessionKeepAliveManager(target_origin=origin)
+        keepalive.start()
+        KeepAliveRegistry.set(keepalive)
+        logger.info("Session Keep-Alive loop activated for origin: %s", origin)
+
+    return {
+        "success": True,
+        "principals": {
+            "user_a": {
+                "name": session_a.name,
+                "role": session_a.role,
+                "cookies_count": len(session_a.cookies),
+                "headers_count": len(session_a.auth_headers),
+                "canaries": session_a.owned_canaries,
+                "tenant_id": session_a.tenant_id,
+            },
+            "user_b": {
+                "name": session_b.name,
+                "role": session_b.role,
+                "cookies_count": len(session_b.cookies),
+                "headers_count": len(session_b.auth_headers),
+                "canaries": session_b.owned_canaries,
+                "tenant_id": session_b.tenant_id,
+            },
+            "unauth": {
+                "name": "unauth",
+                "role": "anonymous",
+            },
+        },
+    }
+
+
+def generate_vnc_startup_script(
+    *,
+    target_url: str,
+    login_url: str | None = None,
+    novnc_port: int = DEFAULT_NOVNC_PORT,
+    display: str = ":99",
+) -> str:
+    """Generate shell startup script for containerized Xvfb + noVNC desktop.
+
+    Spawns Xvfb virtual framebuffer, fluxbox window manager, x11vnc,
+    websockify (noVNC), and opens two Chromium windows side-by-side for User A and User B.
+    """
+    effective_login = login_url or target_url
+    return f"""#!/bin/bash
+set -e
+
+DISPLAY_NUM="{display}"
+NOVNC_PORT="{novnc_port}"
+TARGET_LOGIN="{effective_login}"
+
+# 1. Start Xvfb if not already running
+if ! pgrep -f "Xvfb $DISPLAY_NUM" > /dev/null 2>&1; then
+    echo "Starting Xvfb on display $DISPLAY_NUM..."
+    Xvfb "$DISPLAY_NUM" -screen 0 1920x1080x24 &
+    sleep 1
+fi
+
+export DISPLAY="$DISPLAY_NUM"
+
+# 2. Start window manager
+if command -v fluxbox > /dev/null 2>&1 && ! pgrep -x "fluxbox" > /dev/null 2>&1; then
+    fluxbox &
+fi
+
+# 3. Start x11vnc server
+if ! pgrep -x "x11vnc" > /dev/null 2>&1; then
+    echo "Starting x11vnc on port 5900..."
+    x11vnc -display "$DISPLAY_NUM" -forever -shared -rfbport 5900 -nopw -bg
+fi
+
+# 4. Start websockify / noVNC web server
+if ! pgrep -f "websockify.*$NOVNC_PORT" > /dev/null 2>&1; then
+    echo "Starting noVNC websockify bridge on port $NOVNC_PORT..."
+    NOVNC_DIR="/usr/share/novnc"
+    if [ ! -d "$NOVNC_DIR" ]; then
+        NOVNC_DIR="/opt/novnc"
+    fi
+    websockify --web "$NOVNC_DIR" "$NOVNC_PORT" localhost:5900 &
+fi
+
+# 5. Initialize isolated profile directories
+mkdir -p /workspace/.metis/profiles/user_a
+mkdir -p /workspace/.metis/profiles/user_b
+
+# 6. Launch Chromium for User A (Left Window)
+chromium --user-data-dir=/workspace/.metis/profiles/user_a \\
+         --window-position=0,0 --window-size=960,1080 \\
+         --no-first-run --no-default-browser-check \\
+         "$TARGET_LOGIN" &
+
+# 7. Launch Chromium for User B (Right Window)
+chromium --user-data-dir=/workspace/.metis/profiles/user_b \\
+         --window-position=960,0 --window-size=960,1080 \\
+         --no-first-run --no-default-browser-check \\
+         "$TARGET_LOGIN" &
+
+echo "✅ Interactive Tri-Profile Browser Gateway running on port $NOVNC_PORT"
+"""
+
+
+class SessionKeepAliveManager:
+    """Manages background keepalive pings to keep authenticated sessions active."""
+
+    def __init__(
+        self,
+        target_origin: str,
+        interval_seconds: int = DEFAULT_KEEPALIVE_INTERVAL,
+    ) -> None:
+        self.target_origin = target_origin
+        self.interval = interval_seconds
+        self._task: asyncio.Task[None] | None = None
+        self._stop_event = asyncio.Event()
+
+    async def _ping_principal(self, principal_name: str) -> None:
+        """Send a lightweight ping request for the principal to keep its session warm."""
+        from metis.tools.principals.tools import get_principal_record  # noqa: PLC0415
+
+        record = get_principal_record(principal_name)
+        if not record:
+            return
+
+        headers = dict(record.get("auth_headers") or {})
+        cookies = dict(record.get("cookies") or {})
+        if not headers and not cookies:
+            return
+
+        if cookies and "Cookie" not in headers:
+            headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
+
+        try:
+            # Using verify=False because local sandbox routes through testing MITM CA
+            async with httpx.AsyncClient(verify=False, timeout=10.0) as client:  # noqa: S501
+                resp = await client.get(self.target_origin, headers=headers)
+                logger.debug(
+                    "Keep-alive ping for %s returned status %d",
+                    principal_name,
+                    resp.status_code,
+                )
+        except (httpx.HTTPError, OSError) as exc:
+            logger.debug("Keep-alive ping failed for %s: %s", principal_name, exc)
+
+    async def _loop(self) -> None:
+        logger.info("Session Keep-Alive loop started for target: %s", self.target_origin)
+        while not self._stop_event.is_set():
+            try:
+                await asyncio.sleep(self.interval)
+                if self._stop_event.is_set():
+                    break
+                await self._ping_principal("user_a")
+                await self._ping_principal("user_b")
+            except asyncio.CancelledError:
+                break
+            except (RuntimeError, ValueError) as exc:
+                logger.debug("Keep-alive iteration error: %s", exc)
+
+    def start(self) -> None:
+        """Start the background keep-alive loop if an event loop is running."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            logger.debug("No running event loop; keep-alive loop deferred")
+            return
+
+        if self._task is None or self._task.done():
+            self._stop_event.clear()
+            self._task = loop.create_task(self._loop())
+
+    def stop(self) -> None:
+        """Stop the background keep-alive loop."""
+        self._stop_event.set()
+        if self._task and not self._task.done():
+            self._task.cancel()
+        self._task = None
+
+    @property
+    def is_running(self) -> bool:
+        """Return whether keepalive loop is actively running."""
+        return self._task is not None and not self._task.done()
+
+
+class KeepAliveRegistry:
+    """Singleton container to manage the active session keep-alive instance."""
+
+    _instance: SessionKeepAliveManager | None = None
+
+    @classmethod
+    def get(cls) -> SessionKeepAliveManager | None:
+        return cls._instance
+
+    @classmethod
+    def set(cls, mgr: SessionKeepAliveManager | None) -> None:
+        if cls._instance and cls._instance.is_running:
+            cls._instance.stop()
+        cls._instance = mgr
+
+async def launch_interactive_vnc_gateway(
+    sandbox_session: Any,
+    *,
+    target_url: str,
+    login_url: str | None = None,
+    novnc_port: int = DEFAULT_NOVNC_PORT,
+) -> str:
+    """Stage and execute the VNC startup script in the sandbox session, and resolve the web URL.
+
+    Args:
+        sandbox_session: The active sandbox session (with .exec and .resolve_exposed_port).
+        target_url: The target base URL.
+        login_url: Optional explicit login URL.
+        novnc_port: Internal noVNC port (default 6080).
+
+    Returns:
+        The host-accessible web URL (e.g. http://127.0.0.1:32768/vnc.html).
+    """
+    from metis.runtime.session_manager import resolve_novnc_url  # noqa: PLC0415
+
+    script_content = generate_vnc_startup_script(
+        target_url=target_url,
+        login_url=login_url,
+        novnc_port=novnc_port,
+    )
+
+    b64_script = base64.b64encode(script_content.encode("utf-8")).decode("ascii")
+    exec_cmd = (
+        f"echo '{b64_script}' | base64 -d > /tmp/start_novnc.sh && "
+        "chmod +x /tmp/start_novnc.sh && "
+        "bash /tmp/start_novnc.sh"
+    )
+
+    try:
+        res = await sandbox_session.exec("bash", "-c", exec_cmd, timeout=30)
+        if not res.ok():
+            err = res.stderr.decode("utf-8", errors="replace")
+            logger.warning("VNC startup script returned non-zero (%s): %s", res.exit_code, err)
+    except (RuntimeError, OSError) as exc:
+        logger.warning("Failed executing VNC startup script in sandbox: %s", exc)
+
+    return await resolve_novnc_url(sandbox_session)

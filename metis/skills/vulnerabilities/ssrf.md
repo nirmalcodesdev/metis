@@ -127,9 +127,13 @@ When `repeat_request` returns `blocked_by_waf: true` or an edge filter blocks an
 
 ### 3. Out-of-Band Listener Configuration
 - For blind SSRF where response content is not reflected:
-  - Invoke `configure_callback_endpoint(protocol="http")` to generate a dedicated listener.
+  - Invoke `configure_callback_endpoint()` to generate a dedicated listener.
+  - Automatically selects transport based on target scope:
+    - **Remote targets (Public Bug Bounty / Cloud Apps)**: Uses `interactsh` transport, generating real internet-routable public OAST URLs (`https://<correlation-token>.<domain>/<path>`) and DNS listeners. Works seamlessly through NAT/firewalls without local ports.
+    - **Local lab targets (127.0.0.1 / Docker / Private IPs)**: Uses `local` transport with direct HTTP callback listeners and `host.docker.internal` gateways.
+  - Optional transport override: `configure_callback_endpoint(transport="interactsh")` or `configure_callback_endpoint(transport="local")`.
   - Submit the callback URL to the SSRF sink.
-  - Verify interaction using `check_callback_hits(token=callback_token)`.
+  - Verify interaction using `check_callback_hits(token_filter=callback_token)` (polls both local listeners and remote Interactsh collaborator sessions on demand).
 
 ---
 

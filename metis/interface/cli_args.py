@@ -254,6 +254,46 @@ Metis Cloud:
     )
 
     parser.add_argument(
+        "--interactive-auth",
+        action="store_true",
+        dest="interactive_auth",
+        help=(
+            "Launch the interactive tri-profile browser gateway (User A, User B, Unauth) "
+            "to manually authenticate through MFA/SSO/CAPTCHAs with automatic "
+            "credential harvesting."
+        ),
+    )
+
+    parser.add_argument(
+        "--login-url",
+        dest="login_url",
+        type=str,
+        default=None,
+        metavar="URL",
+        help="Optional explicit login URL for the interactive authentication gateway.",
+    )
+
+    parser.add_argument(
+        "--novnc-port",
+        dest="novnc_port",
+        type=int,
+        default=6080,
+        metavar="PORT",
+        help="Port to expose the interactive web desktop gateway on (default: 6080).",
+    )
+
+    parser.add_argument(
+        "--oob-transport",
+        dest="oob_transport",
+        choices=["auto", "local", "interactsh"],
+        default=None,
+        help=(
+            "Transport for Out-of-Band (OOB) callbacks: 'auto' (default: local for private "
+            "targets, interactsh for remote targets), 'local', or 'interactsh'."
+        ),
+    )
+
+    parser.add_argument(
         "-n",
         "--non-interactive",
         action="store_true",
@@ -397,6 +437,12 @@ Metis Cloud:
     args.custom_headers = {}
     args.custom_cookies = {}
     args.origin_ip = None
+    args.interactive_auth = False
+    args.login_url = None
+    args.novnc_port = 6080
+    args.oob_transport = getattr(args, "oob_transport", None)
+    if args.oob_transport and "METIS_CALLBACK_TRANSPORT" not in os.environ:
+        os.environ["METIS_CALLBACK_TRANSPORT"] = args.oob_transport
 
     if args.config:
         apply_config_override(validate_config_file(args.config))

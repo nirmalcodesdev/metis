@@ -1,15 +1,12 @@
-"""Local Out-of-Band (OOB) Callback, Custom-DTD & HTTP Redirector Server.
+"""Out-of-Band (OOB) Callback, Custom-DTD, HTTP Redirector & Collaborator System.
 
-Solves three critical blind-vulnerability testing gaps:
-1. **Blind SSRF / RCE / XSS Correlation**: Captures incoming HTTP callbacks with
-   cryptographic correlation tokens, headers, query strings, and bodies when
-   external OAST services (``*.oast.fun``) are unreachable from private/Docker targets.
-2. **Blind OOB XXE DTD Hosting**: Serves custom ``.dtd`` / XML / SVG payloads
-   with exact ``Content-Type`` headers so XML parsers can fetch external DTDs
-   and exfiltrate file contents via follow-up callback URLs.
-3. **SSRF Redirect-Bypass Hosting**: Serves ``302 Found`` / ``307 Temporary Redirect``
-   responses pointing at internal targets (``http://169.254.169.254/``, ``http://127.0.0.1:...``)
-   to bypass first-hop URL allowlists.
+Provides unified OOB interaction testing across local and remote targets:
+1. **Local Transport**: Embedded asyncio HTTP listener on 0.0.0.0 / 127.0.0.1 and
+   ``host.docker.internal`` for private network/Docker targets, custom XML DTD hosting,
+   and HTTP 302/307 redirects to bypass URL allowlists.
+2. **Interactsh Transport**: Zero-infrastructure public or self-hosted collaborator
+   using the ProjectDiscovery Interactsh protocol for remote bug-bounty targets,
+   capturing public HTTP and DNS out-of-band callbacks with cryptographic correlation tokens.
 """
 
 from __future__ import annotations
@@ -27,6 +24,10 @@ from urllib.parse import parse_qs, urlsplit
 
 from agents import function_tool
 
+from metis.config import load_settings
+from metis.tools.callbacks.interactsh import InteractshClient
+from metis.tools.callbacks.transport import resolve_transport_name
+
 
 logger = logging.getLogger(__name__)
 
@@ -39,12 +40,46 @@ _server: asyncio.AbstractServer | None = None
 _bound_port: int = 0
 _server_lock = asyncio.Lock()
 
+_callback_targets: list[dict[str, Any]] = []
+_interactsh_client: InteractshClient | None = None
+
+
+def set_callback_targets(targets: list[dict[str, Any]] | None) -> None:
+    """Set the active scan targets used by 'auto' transport resolution."""
+    global _callback_targets  # noqa: PLW0603
+    _callback_targets = list(targets or [])
+
+
+def get_callback_targets() -> list[dict[str, Any]]:
+    """Retrieve the active scan targets."""
+    return list(_callback_targets)
+
+
+def get_interactsh_client() -> InteractshClient:
+    """Get or create the singleton InteractshClient instance configured from settings."""
+    global _interactsh_client  # noqa: PLW0603
+    if _interactsh_client is None:
+        settings = load_settings()
+        _interactsh_client = InteractshClient(
+            server=settings.callback.interactsh_server,
+            domain=settings.callback.domain,
+            token=settings.callback.interactsh_token,
+        )
+    return _interactsh_client
+
 
 def clear_callbacks_state() -> None:
-    """Clear registered routes and recorded callback hits."""
+    """Clear registered routes, recorded callback hits, and close remote client sessions."""
+    global _interactsh_client  # noqa: PLW0603
     with _callbacks_lock:
         _routes.clear()
         _hits.clear()
+        if _interactsh_client is not None:
+            try:
+                _interactsh_client.close()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Exception closing interactsh client: %s", exc)
+            _interactsh_client = None
 
 
 def hydrate_callbacks_from_disk(state_dir: Path) -> None:
@@ -74,22 +109,36 @@ def hydrate_callbacks_from_disk(state_dir: Path) -> None:
         hits_data = data.get("hits")
         if isinstance(hits_data, list):
             _hits.extend(dict(item) for item in hits_data if isinstance(item, dict))
+
+        interactsh_state = data.get("interactsh")
+        if isinstance(interactsh_state, dict):
+            client = get_interactsh_client()
+            client.hydrate_state(interactsh_state)
+
         logger.info(
-            "callbacks hydrated from %s (%d route(s), %d hit(s))",
+            "callbacks hydrated from %s (%d route(s), %d hit(s), interactsh_reg=%s)",
             _callbacks_path,
             len(_routes),
             len(_hits),
+            bool(interactsh_state and interactsh_state.get("registered")),
         )
 
 
 def _persist_locked() -> None:
-    """Mirror routes and hits to disk. Callers must hold ``_callbacks_lock``."""
+    """Mirror routes, hits, and interactsh state to disk. Callers must hold ``_callbacks_lock``."""
     path = _callbacks_path
     if path is None:
         return
     try:
+        interactsh_state = (
+            _interactsh_client.export_state() if _interactsh_client is not None else None
+        )
         payload = json.dumps(
-            {"routes": _routes, "hits": _hits},
+            {
+                "routes": _routes,
+                "hits": _hits,
+                "interactsh": interactsh_state,
+            },
             ensure_ascii=False,
             default=str,
         )
@@ -110,8 +159,8 @@ def _persist_locked() -> None:
 
 
 async def stop_callback_server() -> None:
-    """Stop the running callback server if active."""
-    global _server, _bound_port  # noqa: PLW0603
+    """Stop the running local callback server and close remote collaborator sessions."""
+    global _server, _bound_port, _interactsh_client  # noqa: PLW0603
     async with _server_lock:
         if _server is not None:
             try:
@@ -122,6 +171,13 @@ async def stop_callback_server() -> None:
             finally:
                 _server = None
                 _bound_port = 0
+
+    if _interactsh_client is not None:
+        try:
+            _interactsh_client.close()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Exception closing interactsh client on stop: %s", exc)
+        _interactsh_client = None
 
 
 def _build_route_response(route: dict[str, Any] | None) -> bytes:
@@ -181,6 +237,8 @@ async def _handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWri
 
         hit_record: dict[str, Any] = {
             "id": f"hit-{secrets.token_hex(4)}",
+            "protocol": "http",
+            "transport": "local",
             "method": method,
             "path": path,
             "query": query,
@@ -210,8 +268,6 @@ async def ensure_callback_server(port: int = 0) -> int:
         if _server is not None and _bound_port > 0:
             return _bound_port
         try:
-            # Bind 0.0.0.0 so targets inside the Docker sandbox (reaching
-            # host.docker.internal:<port>) and localhost targets can both connect.
             srv = await asyncio.start_server(
                 _handle_client,
                 host="0.0.0.0",  # nosec B104
@@ -233,12 +289,34 @@ async def register_callback_route(
     content_type: str = "text/plain",
     redirect_location: str | None = None,
     correlation_token: str | None = None,
+    transport: str | None = None,
 ) -> dict[str, Any]:
-    """Register an HTTP route on the local callback server and return its endpoint info."""
+    """Register an HTTP or OAST route and return its endpoint information."""
     norm_path = "/" + (path or "oob").strip().lstrip("/")
     corr_token = correlation_token or f"oob-{secrets.token_hex(6)}"
-    actual_port = await ensure_callback_server(0)
 
+    selected_transport = resolve_transport_name(
+        requested=transport,
+        targets=_callback_targets,
+    )
+
+    if selected_transport == "interactsh":
+        client = get_interactsh_client()
+        result = client.generate_endpoint(
+            path=norm_path,
+            correlation_token=corr_token,
+            response_body=response_body,
+            status_code=status_code,
+            content_type=content_type,
+            redirect_location=redirect_location,
+        )
+        with _callbacks_lock:
+            _routes[norm_path] = result["route"]
+            _persist_locked()
+        return result
+
+    # Local transport path
+    actual_port = await ensure_callback_server(0)
     status = int(status_code)
     if redirect_location and status == 200:
         status = 302
@@ -250,6 +328,7 @@ async def register_callback_route(
         "content_type": content_type or "text/plain",
         "redirect_location": (redirect_location or "").strip() or None,
         "correlation_token": corr_token,
+        "transport": "local",
     }
     with _callbacks_lock:
         _routes[norm_path] = route_cfg
@@ -262,6 +341,7 @@ async def register_callback_route(
 
     return {
         "success": True,
+        "transport": "local",
         "port": actual_port,
         "endpoint_url": base_url,
         "docker_gateway_url": docker_gateway_url,
@@ -272,11 +352,29 @@ async def register_callback_route(
     }
 
 
+def _poll_remote_hits_locked() -> None:
+    """Poll the remote interactsh client if registered and merge newly arrived hits."""
+    if _interactsh_client is None or not _interactsh_client.registered:
+        return
+    try:
+        new_hits = _interactsh_client.poll(timeout=3.0)
+        if new_hits:
+            with _callbacks_lock:
+                _hits.extend(new_hits)
+                _persist_locked()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Failed polling remote collaborator: %s", exc)
+
+
 def get_recorded_hits(
     path_filter: str | None = None,
     token_filter: str | None = None,
+    poll_remote: bool = True,
 ) -> list[dict[str, Any]]:
     """Retrieve captured callback hits optionally filtered by path or token substring."""
+    if poll_remote:
+        _poll_remote_hits_locked()
+
     with _callbacks_lock:
         items = [dict(h) for h in _hits]
     if path_filter and path_filter.strip():
@@ -291,6 +389,8 @@ def get_recorded_hits(
             or tok in str(h.get("body") or "").lower()
             or tok in str(h.get("path") or "").lower()
             or tok in json.dumps(h.get("headers") or {}).lower()
+            or tok in str(h.get("full_id") or "").lower()
+            or tok in str(h.get("id") or "").lower()
         ]
     return items
 
@@ -302,22 +402,23 @@ async def configure_callback_endpoint(
     status_code: int = 200,
     content_type: str = "text/plain",
     redirect_location: str | None = None,
+    transport: str | None = None,
 ) -> str:
-    """Start the local OOB callback HTTP server and configure a custom payload, DTD, or redirect.
+    """Configure an Out-of-Band (OOB) callback endpoint for blind vulnerability testing.
 
-    Use this tool to:
-    1. Catch Blind SSRF, Blind RCE, or Blind XSS callbacks with a unique correlation token.
-    2. Host an external XML DTD (e.g. ``path="/evil.dtd"``, ``content_type="application/xml-dtd"``)
-       for Out-of-Band XXE file exfiltration.
-    3. Host an HTTP ``302`` redirector (e.g. ``status_code=302``,
-       ``redirect_location="http://169.254.169.254/latest/meta-data/"``) for SSRF allowlist tests.
+    Automatically selects the best transport:
+    1. 'interactsh': Public or self-hosted collaborator for remote targets (e.g. public
+       bug-bounty web apps), minting real public HTTP and DNS URLs.
+    2. 'local': Embedded HTTP server for localhost, Docker, and private network targets,
+       custom XML DTD payload hosting, and HTTP 302/307 redirects to bypass URL allowlists.
 
     Args:
-        path: URL path on the callback server (e.g. ``/evil.dtd``, ``/redirect``, ``/oob``).
-        response_body: Body content to serve when the target requests ``path`` (e.g. DTD contents).
+        path: URL path on the callback endpoint (e.g. ``/evil.dtd``, ``/redirect``, ``/oob``).
+        response_body: Body content to serve when the target requests ``path`` (local transport).
         status_code: HTTP status code to return (default ``200``; use ``302`` or ``307``).
         content_type: MIME ``Content-Type`` header (e.g. ``application/xml-dtd``).
         redirect_location: Optional target ``Location`` URL when serving a ``301/302/307`` redirect.
+        transport: Optional transport override: 'auto' (default), 'local', or 'interactsh'.
     """
     res = await register_callback_route(
         path=path,
@@ -325,6 +426,7 @@ async def configure_callback_endpoint(
         status_code=status_code,
         content_type=content_type,
         redirect_location=redirect_location,
+        transport=transport,
     )
     return json.dumps(res)
 
@@ -334,13 +436,17 @@ def check_callback_hits(
     path_filter: str | None = None,
     token_filter: str | None = None,
 ) -> str:
-    """Check captured Out-of-Band (OOB) HTTP requests received by the local callback server.
+    """Check captured Out-of-Band (OOB) HTTP/DNS requests received by callback listeners.
+
+    Polls both local listeners and remote Interactsh collaborator sessions on demand,
+    merging and deduplicating interaction records.
 
     Args:
         path_filter: Optional substring filter on the request path (e.g. ``/evil.dtd`` or ``/oob``).
-        token_filter: Optional correlation token or substring to search across query/body/headers.
+        token_filter: Optional correlation token or substring to search across
+            query/body/headers/domain.
     """
-    items = get_recorded_hits(path_filter=path_filter, token_filter=token_filter)
+    items = get_recorded_hits(path_filter=path_filter, token_filter=token_filter, poll_remote=True)
     return json.dumps(
         {
             "success": True,

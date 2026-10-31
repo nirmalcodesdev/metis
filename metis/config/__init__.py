@@ -17,6 +17,8 @@ from metis.config.loader import (
     persist_current,
 )
 from metis.config.settings import (
+    CallbackSettings,
+    CallbackTransportType,
     ContextSettings,
     DedupeSettings,
     IntegrationSettings,
@@ -28,6 +30,8 @@ from metis.config.settings import (
 
 
 __all__ = [
+    "CallbackSettings",
+    "CallbackTransportType",
     "ContextSettings",
     "DedupeSettings",
     "IntegrationSettings",

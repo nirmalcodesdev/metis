@@ -38,6 +38,11 @@ logger = logging.getLogger(__name__)
 # In-container Caido sidecar port (matches the image's caido-cli bind).
 _CONTAINER_CAIDO_PORT = 48080
 
+# In-container noVNC gateway port for interactive browser access.
+_CONTAINER_NOVNC_PORT = 6080
+
+_CONTAINER_EXPOSED_PORTS: tuple[int, ...] = (_CONTAINER_CAIDO_PORT, _CONTAINER_NOVNC_PORT)
+
 
 _SESSION_CACHE: dict[str, dict[str, Any]] = {}
 
@@ -63,7 +68,11 @@ def _host_identity_env() -> dict[str, str]:
         return {}
     # Bind-mount ownership only needs mapping on Linux, where the container uid
     # must match the host's.
-    return {"METIS_HOST_UID": str(os.getuid()), "METIS_HOST_GID": str(os.getgid())}
+    getuid_fn = getattr(os, "getuid", None)
+    getgid_fn = getattr(os, "getgid", None)
+    uid = str(getuid_fn()) if callable(getuid_fn) else "1000"
+    gid = str(getgid_fn()) if callable(getgid_fn) else "1000"
+    return {"METIS_HOST_UID": uid, "METIS_HOST_GID": gid}
 
 
 def build_bind_mounts(local_sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -343,7 +352,7 @@ async def create_or_reuse(
             backend(
                 image=image,
                 manifest=manifest,
-                exposed_ports=(_CONTAINER_CAIDO_PORT,),
+                exposed_ports=_CONTAINER_EXPOSED_PORTS,
                 bind_mounts=bind_mounts,
             )
         )
@@ -377,7 +386,7 @@ async def create_or_reuse(
         deferred = DeferredSandboxSession(
             bring_up,
             manifest=manifest,
-            exposed_ports=(_CONTAINER_CAIDO_PORT,),
+            exposed_ports=_CONTAINER_EXPOSED_PORTS,
         )
 
         async def _caido_when_up() -> Any:
@@ -475,3 +484,9 @@ async def cleanup(scan_id: str) -> None:
             docker_client.close()
         except Exception:  # noqa: BLE001
             logger.debug("cleanup(%s): docker_client.close() raised", scan_id, exc_info=True)
+
+async def resolve_novnc_url(session: Any) -> str:
+    """Resolve the host-accessible URL for the interactive noVNC browser gateway."""
+    endpoint = await session.resolve_exposed_port(_CONTAINER_NOVNC_PORT)
+    scheme = "https" if endpoint.tls else "http"
+    return f"{scheme}://{endpoint.host}:{endpoint.port}/vnc.html"

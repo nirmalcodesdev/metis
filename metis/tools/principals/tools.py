@@ -32,6 +32,10 @@ from metis.tools.principals.erg import (
     register_canary_callback,
     substitute_omni_zone_ids,
 )
+from metis.tools.principals.gateway import (
+    harvest_session_from_dict,
+    register_tri_profiles,
+)
 from metis.tools.proxy import caido_api
 from metis.tools.proxy.tools import _call as _caido_call
 from metis.tools.proxy.tools import _ctx_client
@@ -698,6 +702,112 @@ def register_principal(
             notes=notes,
         )
     )
+
+
+@function_tool(strict_mode=False)
+def register_tri_profile_sessions(
+    user_a_cookies: dict[str, str] | None = None,
+    user_a_auth_headers: dict[str, str] | None = None,
+    user_a_storage: dict[str, str] | None = None,
+    user_a_canaries: list[str] | None = None,
+    user_b_cookies: dict[str, str] | None = None,
+    user_b_auth_headers: dict[str, str] | None = None,
+    user_b_storage: dict[str, str] | None = None,
+    user_b_canaries: list[str] | None = None,
+    origin: str | None = None,
+) -> str:
+    """Register tri-profile sessions (User A, User B, Unauth) for differential testing.
+
+    Args:
+        user_a_cookies: Optional cookies dictionary for User A (Owner / High privilege).
+        user_a_auth_headers: Optional HTTP auth headers for User A (e.g. Bearer token).
+        user_a_storage: Optional localStorage key-value dictionary for User A.
+        user_a_canaries: Optional private object IDs or canaries owned by User A.
+        user_b_cookies: Optional cookies dictionary for User B (Attacker / Tenant 2).
+        user_b_auth_headers: Optional HTTP auth headers for User B (e.g. Bearer token).
+        user_b_storage: Optional localStorage key-value dictionary for User B.
+        user_b_canaries: Optional private object IDs or canaries owned by User B.
+        origin: Optional common target origin URL to scope sessions to.
+    """
+
+    sess_a = harvest_session_from_dict(
+        name="user_a",
+        role="owner",
+        cookies=user_a_cookies,
+        local_storage=user_a_storage,
+        captured_headers=user_a_auth_headers,
+        origin=origin,
+        extra_canaries=user_a_canaries,
+        notes="Tri-profile session registered for User A (Owner)",
+    )
+    sess_b = harvest_session_from_dict(
+        name="user_b",
+        role="attacker",
+        cookies=user_b_cookies,
+        local_storage=user_b_storage,
+        captured_headers=user_b_auth_headers,
+        origin=origin,
+        extra_canaries=user_b_canaries,
+        notes="Tri-profile session registered for User B (Attacker)",
+    )
+
+    result = register_tri_profiles(sess_a, sess_b, origin=origin)
+    return json.dumps(result)
+
+
+@function_tool(strict_mode=False)
+async def launch_interactive_browser_gateway(
+    ctx: RunContextWrapper,
+    target_url: str,
+    login_url: str | None = None,
+) -> str:
+    """Launch the interactive tri-profile noVNC web browser gateway for manual authentication.
+
+    Spawns the virtual desktop (Xvfb + fluxbox + x11vnc + websockify) and opens two Chromium
+    windows (User A and User B) on the target login page. Returns the clickable noVNC URL
+    so the human operator can open it in their browser and log in directly.
+
+    Args:
+        ctx: SDK tool context carrying the active sandbox session.
+        target_url: The primary target URL or application root.
+        login_url: Optional explicit login URL (e.g. "https://login.example.com").
+    """
+    ctx_dict = ctx.context if isinstance(ctx.context, dict) else {}
+    sandbox_session = ctx_dict.get("sandbox_session")
+    if sandbox_session is None or not hasattr(sandbox_session, "exec"):
+        return json.dumps(
+            {
+                "success": False,
+                "error": "Sandbox session not available in context to launch VNC gateway",
+            }
+        )
+
+    from metis.tools.principals.gateway import launch_interactive_vnc_gateway  # noqa: PLC0415
+
+    try:
+        vnc_url = await launch_interactive_vnc_gateway(
+            sandbox_session,
+            target_url=target_url,
+            login_url=login_url,
+        )
+        return json.dumps(
+            {
+                "success": True,
+                "vnc_url": vnc_url,
+                "message": (
+                    f"Interactive Tri-Profile Browser Gateway launched at {vnc_url}. "
+                    "Two browser windows are open for User A and User B. Please log in and "
+                    "reply when done."
+                ),
+            }
+        )
+    except Exception as exc:  # noqa: BLE001
+        return json.dumps(
+            {
+                "success": False,
+                "error": f"Failed to launch interactive browser gateway: {exc}",
+            }
+        )
 
 
 @function_tool(strict_mode=False)

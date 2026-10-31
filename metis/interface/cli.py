@@ -101,6 +101,10 @@ async def run_cli(args: Any) -> None:  # noqa: PLR0915
         "custom_headers": getattr(args, "custom_headers", None) or {},
         "custom_cookies": getattr(args, "custom_cookies", None) or {},
         "origin_ip": getattr(args, "origin_ip", None),
+        "interactive_auth": bool(getattr(args, "interactive_auth", False)),
+        "login_url": getattr(args, "login_url", None),
+        "novnc_port": getattr(args, "novnc_port", 6080),
+        "oob_transport": getattr(args, "oob_transport", None),
     }
 
     report_state = ReportState(args.run_name)

@@ -2006,7 +2006,11 @@ async def _probe_oob_callbacks(
     direct_tok = direct_route["correlation_token"]
     redir_tok = redir_route["correlation_token"]
 
-    await replay_fn(direct_route["tokenized_docker_gateway_url"])
+    direct_url = (
+        direct_route.get("tokenized_docker_gateway_url")
+        or direct_route["tokenized_callback_url"]
+    )
+    await replay_fn(direct_url)
     await asyncio.sleep(0.5)
     hits_direct = get_recorded_hits(token_filter=direct_tok)
     if not hits_direct:
@@ -2023,7 +2027,11 @@ async def _probe_oob_callbacks(
                 break
 
     redirect_followed = False
-    await replay_fn(redir_route["tokenized_docker_gateway_url"])
+    redir_url = (
+        redir_route.get("tokenized_docker_gateway_url")
+        or redir_route["tokenized_callback_url"]
+    )
+    await replay_fn(redir_url)
     await asyncio.sleep(0.5)
     hits_redir = get_recorded_hits(token_filter=redir_tok)
     if not hits_redir:

@@ -133,6 +133,8 @@ sudo -u pentester certutil -A -n "Testing Root CA" -t "C,," -i /app/certs/ca.crt
 echo "✅ CA added to browser trust store"
 
 mkdir -p /workspace/.agent-browser-screenshots
+mkdir -p /workspace/.metis/profiles/user_a /workspace/.metis/profiles/user_b /workspace/.metis/profiles/unauth
+chown -R pentester:pentester /workspace/.metis
 
 echo "✅ Container ready"
 

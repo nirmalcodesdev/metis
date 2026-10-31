@@ -371,6 +371,27 @@ agent-browser --session a close
 agent-browser --session b close
 ```
 
+### Tri-Profile Differential Testing (BOLA / IDOR)
+
+For access control, privilege escalation, and multi-tenant testing, maintain three separate
+principal profiles: `user_a` (Owner / Tenant 1), `user_b` (Attacker / Tenant 2), and `unauth` (Anonymous).
+
+```bash
+# 1. Drive User A session
+agent-browser --session user_a open https://app.example.com
+# ... authenticate or explore ...
+agent-browser --session user_a state save /workspace/.metis/profiles/user_a/state.json
+
+# 2. Drive User B session
+agent-browser --session user_b open https://app.example.com
+# ... authenticate or explore ...
+agent-browser --session user_b state save /workspace/.metis/profiles/user_b/state.json
+```
+
+Once saved, call the `register_tri_profile_sessions` tool to register both accounts and the unauthenticated
+baseline into Metis's Principal Registry. You can then run `replay_across_principals` or `audit_access_matrix`
+to systematically test all endpoints for unauthorized access.
+
 ### Mock network requests
 
 ```bash

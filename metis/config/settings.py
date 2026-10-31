@@ -213,6 +213,31 @@ class ViewerSettings(BaseSettings):
     app_url: str = Field(default="https://app.metis.ai", alias="METIS_APP_URL")
 
 
+CallbackTransportType = Literal["auto", "local", "interactsh"]
+
+
+class CallbackSettings(BaseSettings):
+    model_config = _BASE_CONFIG
+
+    transport: CallbackTransportType = Field(
+        default="auto",
+        validation_alias="METIS_CALLBACK_TRANSPORT",
+    )
+    interactsh_server: str = Field(
+        default="oast.fun,oast.live,oast.pro,oast.site,oast.online,oast.me",
+        validation_alias="METIS_CALLBACK_INTERACTSH_SERVER",
+    )
+    domain: str | None = Field(
+        default=None,
+        validation_alias="METIS_CALLBACK_DOMAIN",
+    )
+    interactsh_token: str | None = Field(
+        default=None,
+        validation_alias="METIS_CALLBACK_INTERACTSH_TOKEN",
+        repr=False,
+    )
+
+
 class Settings(BaseSettings):
     model_config = _BASE_CONFIG
 
@@ -223,3 +248,4 @@ class Settings(BaseSettings):
     telemetry: TelemetrySettings = Field(default_factory=TelemetrySettings)
     integrations: IntegrationSettings = Field(default_factory=IntegrationSettings)
     viewer: ViewerSettings = Field(default_factory=ViewerSettings)
+    callback: CallbackSettings = Field(default_factory=CallbackSettings)

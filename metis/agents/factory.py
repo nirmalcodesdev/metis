@@ -70,8 +70,10 @@ from metis.tools.principals.tools import (
     audit_access_matrix,
     evaluate_differential_access,
     generate_totp_code,
+    launch_interactive_browser_gateway,
     list_principals,
     register_principal,
+    register_tri_profile_sessions,
     replay_across_principals,
 )
 from metis.tools.proxy.bypass_403 import test_403_bypass
@@ -694,6 +696,8 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     update_hypothesis,
     list_hypotheses,
     register_principal,
+    launch_interactive_browser_gateway,
+    register_tri_profile_sessions,
     list_principals,
     generate_totp_code,
     evaluate_differential_access,
