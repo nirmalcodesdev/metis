@@ -148,8 +148,23 @@ def test_matches_target_class_logic() -> None:
         {"title": "Missing HSTS header"}, "mass_assignment_api_exposure"
     )
 
-    # Auth Bypass is no longer a mandatory primary target
-    assert not _matches_target_class({"cwe": "CWE-287"}, "auth")
+    # 9. Account Takeover and Authentication Flaws tests
+    assert _matches_target_class({"cwe": "CWE-287"}, "account_takeover_auth")
+    assert _matches_target_class({"cwe": "CWE-640"}, "account_takeover_auth")
+    assert _matches_target_class({"cwe": "CWE-942"}, "account_takeover_auth")
+    assert _matches_target_class(
+        {"title": "OAuth open redirect leading to account takeover"},
+        "account_takeover_auth",
+    )
+    assert _matches_target_class(
+        {"description": "Password reset poisoning via Host header injection"},
+        "account_takeover_auth",
+    )
+    assert _matches_target_class(
+        {"title": "CORS arbitrary origin reflection with credentials"},
+        "account_takeover_auth",
+    )
+    assert not _matches_target_class({"title": "SQL Injection in query"}, "account_takeover_auth")
 
 
 @pytest.mark.asyncio
@@ -191,7 +206,7 @@ async def test_finish_scan_rejected_when_only_low_medium_info(
     assert "Business Logic Flaws" in result["error"]
     assert "Secrets and Exposed Assets" in result["error"]
     assert "Mass Assignment and API Over-exposure" in result["error"]
-    assert "Authentication Bypass" not in result["error"]
+    assert "Account Takeover and Authentication Flaws" in result["error"]
     assert coordinator.statuses["root"] != "completed"
 
 
@@ -251,6 +266,12 @@ async def test_finish_scan_passes_when_all_primary_targets_found(
         severity="high",
         cwe="CWE-915",
         target="https://target.local/api/users",
+    )
+    _reset_state.add_vulnerability_report(
+        title="Account takeover via OAuth redirect_uri validation bypass",
+        severity="high",
+        cwe="CWE-601",
+        target="https://target.local/oauth/authorize",
     )
 
     result = await _invoke_finish(coordinator)
@@ -346,6 +367,16 @@ async def test_finish_scan_passes_when_missing_targets_are_ruled_out_or_covered(
         risk_area="Mass Assignment and API Over-exposure",
         outcome="no_issue_found",
         evidence="Controller strictly binds fields using DTO allowlist; extra fields rejected.",
+        agent_id="child",
+        agent_name="test-agent",
+    )
+
+    # 7. Account Takeover and Authentication Flaws ruled out via coverage
+    _record_impl(
+        surface="POST /api/auth/reset-password",
+        risk_area="Account Takeover and Authentication Flaws",
+        outcome="no_issue_found",
+        evidence="Password reset token generated safely, Host header ignored, no OOB callback.",
         agent_id="child",
         agent_name="test-agent",
     )

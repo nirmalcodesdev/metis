@@ -199,12 +199,16 @@ async def _connect_h2(
     selected_alpn = sock.selected_alpn_protocol() if sock else None
     if selected_alpn != "h2":
         writer.close()
-        return None, None, {
-            "success": False,
-            "supported": False,
-            "selected_alpn": selected_alpn,
-            "error": f"Negotiated {selected_alpn} instead of HTTP/2.",
-        }
+        return (
+            None,
+            None,
+            {
+                "success": False,
+                "supported": False,
+                "selected_alpn": selected_alpn,
+                "error": f"Negotiated {selected_alpn} instead of HTTP/2.",
+            },
+        )
 
     if sock is not None:
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -220,22 +224,40 @@ async def _stage_h2_streams(
     authority: str,
     headers: dict[str, str],
     body_bytes: bytes,
+    stream_requests: list[dict[str, Any]] | None = None,
 ) -> None:
     """Pre-warm HTTP/2 connection with preface and open streams without END_STREAM."""
     writer.write(H2_PREFACE + pack_h2_frame(FRAME_SETTINGS, 0x00, 0, b""))
     await writer.drain()
 
-    for sid in stream_ids:
+    for idx, sid in enumerate(stream_ids):
+        if stream_requests and idx < len(stream_requests):
+            s_req = stream_requests[idx]
+            s_method = str(s_req.get("method") or method)
+            s_path = str(s_req.get("path") or path)
+            s_hdrs = dict(s_req.get("headers") or headers)
+            s_body = s_req.get("body_bytes")
+            if s_body is None:
+                raw_b = str(s_req.get("body") or "")
+                s_body = raw_b.encode("utf-8") if raw_b else b""
+            if s_body:
+                s_hdrs["content-length"] = str(len(s_body))
+        else:
+            s_method = method
+            s_path = path
+            s_hdrs = headers
+            s_body = body_bytes
+
         h_block = encode_request_headers(
-            method=method,
-            path=path,
+            method=s_method,
+            path=s_path,
             scheme="https",
             authority=authority,
-            headers=headers,
+            headers=s_hdrs,
         )
         writer.write(pack_h2_frame(FRAME_HEADERS, FLAG_END_HEADERS, sid, h_block))
-        if body_bytes:
-            writer.write(pack_h2_frame(FRAME_DATA, 0x00, sid, body_bytes))
+        if s_body:
+            writer.write(pack_h2_frame(FRAME_DATA, 0x00, sid, s_body))
 
     await writer.drain()
     await asyncio.sleep(0.04)
@@ -302,6 +324,7 @@ async def execute_h2_single_packet_burst(
     concurrency: int = 20,
     expected_max_successes: int = 1,
     timeout_seconds: float = 10.0,
+    stream_requests: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Execute synchronized HTTP/2 Single-Packet Attack over 1 TLS connection."""
     parsed = urlparse(url)
@@ -328,7 +351,16 @@ async def execute_h2_single_packet_burst(
     stream_ids = [(2 * i) + 1 for i in range(bounded_n)]
 
     try:
-        await _stage_h2_streams(writer, stream_ids, method, path, parsed.netloc, hdrs, body_bytes)
+        await _stage_h2_streams(
+            writer,
+            stream_ids,
+            method,
+            path,
+            parsed.netloc,
+            hdrs,
+            body_bytes,
+            stream_requests=stream_requests,
+        )
 
         # Single-Packet delivery: combine all final frames into one TCP buffer
         single_packet = bytearray()
@@ -348,12 +380,14 @@ async def execute_h2_single_packet_burst(
     for sid, s_rec in sorted(raw_responses.items()):
         status = s_rec["status_code"] or (200 if len(s_rec["body"]) > 0 else 0)
         preview = bytes(s_rec["body"]).decode("utf-8", errors="replace")[:240]
-        completed_list.append({
-            "stream_id": sid,
-            "status_code": status,
-            "body_length": len(s_rec["body"]),
-            "body_preview": preview,
-        })
+        completed_list.append(
+            {
+                "stream_id": sid,
+                "status_code": status,
+                "body_length": len(s_rec["body"]),
+                "body_preview": preview,
+            }
+        )
 
     status_counts = Counter(r["status_code"] for r in completed_list if r["status_code"] > 0)
     success_2xx = sum(count for code, count in status_counts.items() if 200 <= code < 300)

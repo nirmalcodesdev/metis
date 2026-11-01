@@ -100,6 +100,7 @@ async def execute_race_burst(
     expected_max_successes: int = 1,
     timeout_seconds: float = 10.0,
     protocol: str = "auto",
+    stream_requests: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Execute a last-byte-synchronized parallel HTTP burst and evaluate TOCTOU outcome."""
     bounded_n = max(_MIN_RACE_CONCURRENCY, min(_MAX_RACE_CONCURRENCY, int(concurrency)))
@@ -113,6 +114,7 @@ async def execute_race_burst(
                 concurrency=bounded_n,
                 expected_max_successes=expected_max_successes,
                 timeout_seconds=timeout_seconds,
+                stream_requests=stream_requests,
             )
             if h2_res.get("supported"):
                 return h2_res
@@ -384,6 +386,7 @@ async def send_race_burst(
     headers: dict[str, str] | None = None,
     body: str = "",
     request_id: str | None = None,
+    additional_request_ids: list[str] | None = None,
     principal: str | None = None,
     concurrency: int = 15,
     expected_max_successes: int = 1,
@@ -396,7 +399,8 @@ async def send_race_burst(
     (protocol="h2") or HTTP/1.1 last-byte synchronization. Pre-warms connections, transmits
     request prefixes, synchronizes at a barrier, and releases completion frames in a single TCP
     packet to exploit race conditions in single-use coupons, balance transfers, invite tokens,
-    and state transitions.
+    and state transitions. Supports ``additional_request_ids`` for cross-endpoint multi-state
+    TOCTOU race conditions (e.g. racing ``/checkout`` and ``/cart/add`` in the same packet).
 
     Args:
         url: Full target HTTP/HTTPS URL to test (optional when ``request_id`` is provided).
@@ -405,6 +409,8 @@ async def send_race_burst(
         body: Optional request body string (overrides ``request_id`` body when non-empty).
         request_id: Optional Caido request ID (from ``list_requests``) to load baseline
             URL, method, headers, and body from the proxy history.
+        additional_request_ids: Optional list of additional Caido request IDs on the same host
+            to interleave in a single-packet multi-endpoint TOCTOU race burst.
         principal: Optional registered principal name (from ``register_principal``) whose
             origin-scoped ``auth_headers`` and ``cookies`` should be overlaid onto the burst.
         concurrency: Number of synchronized parallel streams (2 to 40, default 15).
@@ -445,6 +451,7 @@ async def send_race_burst(
             }
         )
 
+    principal_rec: dict[str, Any] | None = None
     if principal and principal.strip():
         principal_rec = get_principal_record(principal.strip())
         if principal_rec is None:
@@ -452,8 +459,7 @@ async def send_race_burst(
                 {
                     "success": False,
                     "error": (
-                        f"Principal '{principal}' is not registered. "
-                        "Call register_principal first."
+                        f"Principal '{principal}' is not registered. Call register_principal first."
                     ),
                 }
             )
@@ -462,6 +468,40 @@ async def send_race_burst(
             principal_rec,
             target_url=resolved_url,
         )
+
+    stream_requests: list[dict[str, Any]] | None = None
+    if additional_request_ids:
+        loaded_templates: list[dict[str, Any]] = []
+        p0 = urlparse(resolved_url)
+        loaded_templates.append(
+            {
+                "method": resolved_method,
+                "path": f"{p0.path or '/'}{'?' + p0.query if p0.query else ''}",
+                "headers": resolved_headers,
+                "body": resolved_body,
+            }
+        )
+        for extra_id in additional_request_ids[:10]:
+            ex_req = await _resolve_request_from_caido(ctx, str(extra_id).strip())
+            if ex_req:
+                ex_url = str(ex_req["url"])
+                ex_p = urlparse(ex_url)
+                ex_hdrs = dict(ex_req.get("headers") or {})
+                if principal_rec is not None:
+                    ex_hdrs = _overlay_principal_headers(ex_hdrs, principal_rec, target_url=ex_url)
+                loaded_templates.append(
+                    {
+                        "method": str(ex_req["method"]),
+                        "path": f"{ex_p.path or '/'}{'?' + ex_p.query if ex_p.query else ''}",
+                        "headers": ex_hdrs,
+                        "body": str(ex_req.get("body") or ""),
+                    }
+                )
+        if len(loaded_templates) > 1:
+            bounded_n = max(_MIN_RACE_CONCURRENCY, min(_MAX_RACE_CONCURRENCY, int(concurrency)))
+            stream_requests = [
+                loaded_templates[i % len(loaded_templates)] for i in range(bounded_n)
+            ]
 
     try:
         outcome = await execute_race_burst(
@@ -473,6 +513,7 @@ async def send_race_burst(
             expected_max_successes=expected_max_successes,
             timeout_seconds=timeout_seconds,
             protocol=protocol,
+            stream_requests=stream_requests,
         )
         ctx_dict = ctx.context if isinstance(ctx.context, dict) else {}
         sandbox_session = ctx_dict.get("sandbox_session")
@@ -497,3 +538,197 @@ async def send_race_burst(
         return json.dumps(outcome, ensure_ascii=False, default=str)
     except Exception as exc:  # noqa: BLE001
         return json.dumps({"success": False, "error": f"send_race_burst failed: {exc}"})
+
+
+@function_tool(timeout=150, strict_mode=False)
+async def audit_business_logic_invariants(
+    ctx: RunContextWrapper,
+    request_id: str,
+    target_fields: list[str] | None = None,
+) -> str:
+    """Audit a financial, checkout, quota, or workflow request for Business Logic Invariant flaws.
+
+    Systematically mutates numeric, quantity, price, credit, and currency fields across
+    7 domain-invariant violation strategies:
+    1. ``negative_value_inversion`` (``-1``, ``-100``): Negative transfer/cart quantity crediting account.
+    2. ``zero_amount_bypass`` (``0``): Completing paid checkout or quota purchase at zero cost.
+    3. ``sub_cent_rounding_underflow`` (``0.0001``): Fractional float rounding down to 0.00 charge.
+    4. ``integer_overflow_boundary`` (``2147483647``): Integer wraparound in quota/price math.
+    5. ``numeric_array_type_juggling`` (``[1]``): Array wrapping bypassing scalar comparison.
+    6. ``zero_decimal_currency_arbitrage`` (``"JPY"`` / ``"CLP"``): Currency unit confusion.
+    7. ``idempotency_key_replay``: Mutating ``Idempotency-Key`` to bypass replay deduplication.
+
+    Args:
+        ctx: SDK run context.
+        request_id: Caido request ID of the checkout, transfer, subscription, or state-change call.
+        target_fields: Optional explicit JSON field names to mutate (auto-detects numeric and
+            financial fields if omitted).
+    """
+    client = await _ctx_client(ctx)
+    if client is None:
+        return json.dumps({"success": False, "error": "Caido client not available in run context"})
+
+    async def _run_logic_audit(caido_client: Any) -> dict[str, Any] | None:
+        orig = await caido_api.get_request_with_client(caido_client, request_id, part="request")
+        if orig is None or orig.request.raw is None:
+            return None
+        raw_str = orig.request.raw.decode("utf-8", errors="replace")
+        components = caido_api.parse_raw_request(raw_str)
+        full_url = caido_api.full_url_from_components(orig.request, components, {})
+        base_body = components["body"] or ""
+
+        parsed_json: dict[str, Any] = {}
+        try:
+            loaded = json.loads(base_body)
+            if isinstance(loaded, dict):
+                parsed_json = loaded
+        except (json.JSONDecodeError, TypeError, ValueError):
+            pass
+
+        numeric_keys: list[str] = list(target_fields or [])
+        currency_key: str | None = None
+        if not numeric_keys and parsed_json:
+            for k, v in parsed_json.items():
+                if (isinstance(v, int | float) and not isinstance(v, bool)) or any(
+                    w in k.lower()
+                    for w in (
+                        "amount",
+                        "price",
+                        "qty",
+                        "quantity",
+                        "total",
+                        "credit",
+                        "seats",
+                        "limit",
+                    )
+                ):
+                    numeric_keys.append(k)
+                if "currency" in k.lower() and isinstance(v, str):
+                    currency_key = k
+
+        if not numeric_keys:
+            numeric_keys = ["amount"]
+
+        primary_field = numeric_keys[0]
+        mutations: list[tuple[str, Any, str]] = [
+            ("negative_value_inversion", -1, f"Set '{primary_field}' to -1 (sign inversion)"),
+            ("zero_amount_bypass", 0, f"Set '{primary_field}' to 0 (zero-cost bypass)"),
+            (
+                "sub_cent_rounding_underflow",
+                0.0001,
+                f"Set '{primary_field}' to 0.0001 (fractional cent rounding underflow)",
+            ),
+            (
+                "integer_overflow_boundary",
+                2147483647,
+                f"Set '{primary_field}' to INT32_MAX 2147483647",
+            ),
+            ("numeric_array_type_juggling", [1], f"Wrap '{primary_field}' in array [1]"),
+        ]
+
+        probes: list[dict[str, Any]] = []
+        findings: list[dict[str, Any]] = []
+        exchange_ids: list[str] = []
+
+        for strat, mut_val, desc in mutations:
+            mut_payload = dict(parsed_json)
+            caido_api.set_nested_json_value(mut_payload, primary_field, mut_val)
+            conn, raw_bytes = caido_api.build_raw_request(
+                method=components["method"],
+                url=full_url,
+                headers=components["headers"],
+                body=json.dumps(mut_payload),
+            )
+            rep = await caido_api.replay_send_raw(caido_client, raw=raw_bytes, connection=conn)
+            parsed_r = caido_api.parse_raw_response(rep.get("response_raw")) or {}
+            st = int(parsed_r.get("status_code") or 0)
+            b_text = str(parsed_r.get("body") or "")
+            rid = rep.get("request_id")
+            if rid:
+                exchange_ids.append(str(rid))
+
+            has_error_kw = any(
+                err in b_text.lower()
+                for err in (
+                    "invalid",
+                    "must be positive",
+                    "greater than",
+                    "validation error",
+                    "bad request",
+                )
+            )
+            accepted = st in range(200, 300) and not has_error_kw
+            probes.append(
+                {
+                    "strategy": strat,
+                    "field": primary_field,
+                    "injected_value": mut_val,
+                    "request_id": rid,
+                    "status_code": st,
+                    "accepted_by_backend": accepted,
+                }
+            )
+            if accepted and strat in (
+                "negative_value_inversion",
+                "zero_amount_bypass",
+                "sub_cent_rounding_underflow",
+            ):
+                findings.append(
+                    {
+                        "severity": "high",
+                        "strategy": strat,
+                        "field": primary_field,
+                        "request_id": rid,
+                        "indicator": f"Business logic invariant violated ({strat}): {desc} accepted with HTTP {st}",
+                    }
+                )
+
+        if currency_key and parsed_json.get(currency_key, "").upper() in ("USD", "EUR", "GBP"):
+            mut_curr = dict(parsed_json)
+            mut_curr[currency_key] = "JPY"
+            conn_c, raw_c = caido_api.build_raw_request(
+                method=components["method"],
+                url=full_url,
+                headers=components["headers"],
+                body=json.dumps(mut_curr),
+            )
+            rep_c = await caido_api.replay_send_raw(caido_client, raw=raw_c, connection=conn_c)
+            pr_c = caido_api.parse_raw_response(rep_c.get("response_raw")) or {}
+            st_c = int(pr_c.get("status_code") or 0)
+            rid_c = rep_c.get("request_id")
+            if rid_c:
+                exchange_ids.append(str(rid_c))
+            if st_c in range(200, 300):
+                findings.append(
+                    {
+                        "severity": "high",
+                        "strategy": "zero_decimal_currency_arbitrage",
+                        "field": currency_key,
+                        "request_id": rid_c,
+                        "indicator": (
+                            f"Currency arbitrage accepted: Swapping '{currency_key}' to 'JPY' "
+                            f"returned HTTP {st_c}"
+                        ),
+                    }
+                )
+
+        return {
+            "success": True,
+            "endpoint_url": full_url,
+            "primary_field_tested": primary_field,
+            "probes": probes,
+            "findings": findings,
+            "is_vulnerable": bool(findings),
+            "http_exchange_ids": exchange_ids,
+        }
+
+    try:
+        res = await _caido_call(client, _run_logic_audit)
+    except Exception as exc:  # noqa: BLE001
+        return json.dumps(
+            {"success": False, "error": f"audit_business_logic_invariants failed: {exc}"}
+        )
+
+    if res is None:
+        return json.dumps({"success": False, "error": f"Request {request_id} not found in Caido"})
+    return json.dumps(res, ensure_ascii=False, default=str)

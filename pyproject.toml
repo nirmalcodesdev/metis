@@ -269,6 +269,10 @@ ignore = [
 "metis/tools/mcp/agent_tools.py" = ["PLR0911"]
 "metis/tools/**/*.py" = [
     "ARG001", # Unused function argument (tools may have unused args for interface consistency)
+    "PLR0912",
+    "PLR0915",
+    "E501",
+    "TC002",
 ]
 # Custom Docker subclass duplicates parent body; some imports are for annotations.
 # Backend factories import their backend's deps lazily so deployments

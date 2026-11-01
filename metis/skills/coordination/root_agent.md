@@ -47,14 +47,24 @@ Structure agents by function:
 - Asset discovery and enumeration
 - Technology fingerprinting
 - Attack surface mapping
+- Multi-principal ERG harvesting (`harvest_erg_from_traffic`)
 
-**Vulnerability Assessment**
-- Access control testing (IDOR/BOLA, privilege escalation)
-- Injection testing (SQLi, XSS, RCE, command injection, SSTI)
-- Business logic flaws and race conditions
-- Mass assignment and API over-exposure
-- SSRF and cloud metadata pivoting
-- Secrets and exposed asset auditing
+**Vulnerability Assessment (Parallel Specialist Tracks)**
+1. **Access Control & Relational IDOR Track**:
+   - Multi-tenant ERG modeling, container vs. leaf ID boundary testing (`harvest_erg_from_traffic`, `audit_access_matrix`)
+   - Cross-principal relational IDOR, piggybacking, foreign key attachments (`test_relational_idor`)
+2. **Account Takeover & Identity Track**:
+   - OAuth redirect tampering, state fixation, response mode leaks (`audit_oauth_sso_flow`)
+   - Password reset Host header injection, token leakage, OOB callback verification (`audit_password_reset_flow`)
+   - Cross-Origin Resource Sharing credential exfiltration (`audit_cors_surface`)
+3. **Deep Injection & Server-Side Execution Track**:
+   - Dot/bracket nested JSON mutations and OOB callback triggers (`fuzz_parameter`)
+   - Prototype pollution via query, JSON, and merge paths (`audit_sspp_surface`)
+   - Document/HTML/PDF renderers, SVG SSRF/XXE, and upload sink auditing (`audit_renderer_and_upload_sinks`)
+4. **Client-Side & Business Logic Track**:
+   - CDP runtime DOM sink instrumentation and postMessage auditing (`trace_dom_xss_sinks`)
+   - Multi-step stored and blind XSS auditing (`audit_stored_and_blind_xss`)
+   - Multi-endpoint single-packet HTTP/2 race condition & state invariant testing (`send_race_burst`, `audit_business_logic_invariants`)
 
 **Exploitation and Validation**
 - Proof-of-concept development
@@ -92,6 +102,16 @@ Akamai, Fastly) is not a platform match.
 | WebSockets, gRPC, server-sent events | `browser_security` + manual protocol testing |
 
 ## Coordination Principles
+
+**Workflow-Centric Decomposition (XBOW Model for Mature Targets)**
+
+Do NOT spawn generic catch-all agents that blindly fire canned sweep tools across the entire target. Break mature targets into **concrete functional workflows**:
+1. Identify high-risk business flows: Billing/Invoicing, Member/Team Invitations, OAuth/SSO Account Linking, Document/PDF Generation, Webhook & Connector Callbacks, and State-Changing Checkout/Transfers.
+2. Spawn micro-scoped specialists tasked with reverse-engineering that specific flow:
+   - Extract the hidden frontend state and API sequence from client JS (`harvest_source_maps`, `extract_endpoints_from_js`).
+   - Map parameters, DTO validations, and multi-tenant boundary checks.
+   - Run iterative differential reasoning: change types, inject unexpected sub-keys, and test state machine orderings.
+   - Use `audit_*` tools only as Phase 0 baseline checks—never as proof of security.
 
 **Task Independence**
 

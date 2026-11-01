@@ -52,6 +52,7 @@ _CANARY_KEYS: frozenset[str] = frozenset(
     }
 )
 
+
 @dataclass
 class HarvestedSession:
     """Represents an extracted authentication session for a security principal."""
@@ -190,7 +191,7 @@ def parse_browser_storage_state(
     return cookies, local_storage, canaries
 
 
-def extract_profile_cookies_and_storage(  # noqa: PLR0912
+def extract_profile_cookies_and_storage(
     profile_dir: Path | str,
 ) -> tuple[dict[str, str], dict[str, str], list[str]]:
     """Extract cookies, localStorage, and identifier canaries from a Chromium profile directory.
@@ -381,10 +382,7 @@ def register_tri_profiles(
     )
 
     has_auth = bool(
-        session_a.cookies
-        or session_a.auth_headers
-        or session_b.cookies
-        or session_b.auth_headers
+        session_a.cookies or session_a.auth_headers or session_b.cookies or session_b.auth_headers
     )
     if origin and has_auth:
         keepalive = SessionKeepAliveManager(target_origin=origin)
@@ -645,6 +643,7 @@ class KeepAliveRegistry:
         if cls._instance and cls._instance.is_running:
             cls._instance.stop()
         cls._instance = mgr
+
 
 async def launch_interactive_vnc_gateway(
     sandbox_session: Any,

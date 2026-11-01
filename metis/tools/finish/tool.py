@@ -35,6 +35,28 @@ _CORE_HIGH_IMPACT_CLASSES: dict[str, dict[str, Any]] = {
             "mass_assignment",
         ),
     },
+    "account_takeover_auth": {
+        "display_name": (
+            "Account Takeover and Authentication Flaws (OAuth/SSO, Password Reset Poisoning, CORS Exfiltration, Session Hijacking)"
+        ),
+        "cwe_numbers": frozenset({"287", "306", "384", "640", "601", "942", "798"}),
+        "keywords": (
+            "account takeover",
+            "ato",
+            "oauth",
+            "password reset",
+            "password_reset",
+            "cors",
+            "session fixation",
+            "token leakage",
+            "host header injection",
+            "jwt bypass",
+            "sso bypass",
+            "magic link",
+            "authentication bypass",
+            "broken authentication",
+        ),
+    },
     "sqli": {
         "display_name": (
             "SQL Injection (SQLi - Blind, Error-based, Time-based, In-band)"
@@ -256,7 +278,7 @@ def _check_mandatory_high_impact_targets(
         return (
             "MANDATORY_TARGETS_INCOMPLETE: Cannot finalize scan. The findings so far only "
             "consist of Low/Medium/Info issues. Metis mandates thorough investigation and testing "
-            "for primary high-impact targets (IDOR/BOLA, SQLi, XSS, RCE, SSRF, "
+            "for primary high-impact targets (IDOR/BOLA, Account Takeover & Authentication, SQLi, XSS, RCE, SSRF, "
             "Business Logic, Secrets & Exposed Assets, Mass Assignment & API Over-exposure) "
             f"before finishing. Missing target investigations: [{names_str}]. You MUST NOT "
             "stop with only low/medium/info findings! Deploy specialized subagents to vigorously "

@@ -389,13 +389,14 @@ ABSOLUTE COMPLETION MANDATE ("DO NOT STOP"):
 - If your scan currently only has Low/Medium/Info findings, DO NOT call `finish_scan`. Doing so will be REJECTED with `MANDATORY_TARGETS_INCOMPLETE`.
 - You MUST actively spawn specialist subagents for:
   1. IDOR/BOLA Specialist
-  2. SQLi Specialist
-  3. XSS Specialist
-  4. RCE Specialist
-  5. SSRF Specialist
-  6. Business Logic Specialist
-  7. Secrets & Exposed Assets Specialist
-  8. Mass Assignment & API Over-exposure Specialist
+  2. Account Takeover & Authentication (ATO) Specialist
+  3. SQLi Specialist
+  4. XSS Specialist
+  5. RCE Specialist
+  6. SSRF Specialist
+  7. Business Logic Specialist
+  8. Secrets & Exposed Assets Specialist
+  9. Mass Assignment & API Over-exposure Specialist
 - You MUST pursue every lead, API endpoint, input sink, and user role.
 - If after exhaustive investigation a mandatory class is genuinely not present or applicable on the target, you MUST record explicit coverage (`record_coverage` with `no_issue_found` or `ruled_out`) or resolve hypotheses for it before calling `finish_scan`.
 

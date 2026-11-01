@@ -102,9 +102,7 @@ def register_origin_clearance_cookies(hostname: str, cookies: dict[str, str]) ->
     filtered = {
         k: v
         for k, v in cookies.items()
-        if k.lower() in telemetry_keys
-        or k.lower().startswith("cf_")
-        or k.lower().startswith("bm_")
+        if k.lower() in telemetry_keys or k.lower().startswith("cf_") or k.lower().startswith("bm_")
     }
     if not filtered:
         filtered = dict(cookies)
@@ -348,8 +346,10 @@ def parse_raw_response(
     """
     if not raw_bytes:
         return None
-    limit = None if (max_chars is not None and max_chars <= 0) else (
-        _RESPONSE_BODY_MAX_CHARS if max_chars is None else max_chars
+    limit = (
+        None
+        if (max_chars is not None and max_chars <= 0)
+        else (_RESPONSE_BODY_MAX_CHARS if max_chars is None else max_chars)
     )
     try:
         head, _, body_bytes = raw_bytes.partition(b"\r\n\r\n")
@@ -422,6 +422,73 @@ def full_url_from_components(
     return f"{scheme}://{host_header}{components['url_path']}"
 
 
+_PATH_TOKEN_RE = re.compile(r"([^\.\[\]]+)|\[(\d+)\]")
+
+
+def set_nested_json_value(root: dict[str, Any], path_expr: str, value: Any) -> None:
+    """Mutate a nested dictionary/list in-place using dot/bracket path notation (e.g. ``a.b[0].c``)."""
+    if path_expr in root or ("." not in path_expr and "[" not in path_expr):
+        root[path_expr] = value
+        return
+
+    tokens: list[str | int] = []
+    for match in _PATH_TOKEN_RE.finditer(path_expr):
+        key_tok, idx_tok = match.groups()
+        if idx_tok is not None:
+            tokens.append(int(idx_tok))
+        elif key_tok is not None:
+            tokens.append(key_tok)
+
+    if not tokens:
+        root[path_expr] = value
+        return
+
+    curr: Any = root
+    for i, tok in enumerate(tokens[:-1]):
+        next_tok = tokens[i + 1]
+        if isinstance(tok, str):
+            if not isinstance(curr, dict):
+                return
+            if tok not in curr or not isinstance(curr[tok], dict | list):
+                curr[tok] = [] if isinstance(next_tok, int) else {}
+            curr = curr[tok]
+        elif isinstance(tok, int):
+            if not isinstance(curr, list) or tok >= len(curr):
+                return
+            curr = curr[tok]
+
+    last_tok = tokens[-1]
+    if (isinstance(last_tok, str) and isinstance(curr, dict)) or (
+        isinstance(last_tok, int) and isinstance(curr, list) and last_tok < len(curr)
+    ):
+        curr[last_tok] = value
+
+
+def extract_json_leaf_paths(obj: Any, prefix: str = "", max_depth: int = 6) -> list[str]:
+    """Return dot/bracket paths for all scalar leaf nodes in a JSON structure."""
+    paths: list[str] = []
+    if max_depth <= 0:
+        return paths
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k == "query" and prefix == "" and "variables" in obj:
+                # Skip raw GraphQL query document string when variables dict is present
+                continue
+            cur = f"{prefix}.{k}" if prefix else str(k)
+            if isinstance(v, dict | list):
+                paths.extend(extract_json_leaf_paths(v, cur, max_depth - 1))
+            elif isinstance(v, str | int | float) and not isinstance(v, bool):
+                paths.append(cur)
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj[:5]):
+            cur = f"{prefix}[{idx}]"
+            if isinstance(item, dict | list):
+                paths.extend(extract_json_leaf_paths(item, cur, max_depth - 1))
+            elif isinstance(item, str | int | float) and not isinstance(item, bool):
+                paths.append(cur)
+    return paths
+
+
 def _transmute_request_zone(
     method: str,
     final_url: str,
@@ -446,15 +513,16 @@ def _transmute_request_zone(
     new_body = body
 
     if transmute_type == "json":
-        json_payload = dict(all_params)
+        json_payload: dict[str, Any] = {}
         if new_body:
             try:
                 existing = json.loads(new_body)
                 if isinstance(existing, dict):
-                    existing.update(json_payload)
                     json_payload = existing
             except (json.JSONDecodeError, TypeError, ValueError):
                 pass
+        for pk, pv in all_params.items():
+            set_nested_json_value(json_payload, str(pk), pv)
         new_body = json.dumps(json_payload)
         ct = f"application/json; charset={charset}" if charset else "application/json"
         new_headers["Content-Type"] = ct
@@ -464,9 +532,7 @@ def _transmute_request_zone(
         parts: list[str] = []
         for k, v in all_params.items():
             parts.append(
-                f"--{boundary}\r\n"
-                f'Content-Disposition: form-data; name="{k}"\r\n\r\n'
-                f"{v}\r\n"
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'
             )
         parts.append(f"--{boundary}--\r\n")
         new_body = "".join(parts)
@@ -799,9 +865,7 @@ _INTERNAL_PATH_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"""(?:\/var\/www\/[a-zA-Z0-9_\-\.\/]+|\/home\/[a-zA-Z0-9_\-\.]+\/[a-zA-Z0-9_\-\.\/]+|"""
         r"""\/app\/[a-zA-Z0-9_\-\.\/]+)"""
     ),
-    re.compile(
-        r"[a-zA-Z]:\\(?:inetpub|Users|Windows|Program Files)\\[a-zA-Z0-9_\-\.\\]+"
-    ),
+    re.compile(r"[a-zA-Z]:\\(?:inetpub|Users|Windows|Program Files)\\[a-zA-Z0-9_\-\.\\]+"),
 )
 
 
@@ -1088,9 +1152,7 @@ async def repeat_request(
         )
         replay = await replay_send_raw(client, raw=raw, connection=connection)
         baseline_resp_raw = (
-            result.response.raw
-            if getattr(result, "response", None) is not None
-            else None
+            result.response.raw if getattr(result, "response", None) is not None else None
         )
         baseline_parsed = parse_raw_response(baseline_resp_raw)
         replay_parsed = parse_raw_response(replay.get("response_raw"))

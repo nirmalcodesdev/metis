@@ -2,10 +2,14 @@
 
 from metis.tools.principals.erg import (
     add_entity,
+    build_encoded_id_variants,
     clear_erg,
+    extract_entities_from_payload,
     hydrate_erg_from_disk,
+    is_container_entity_type,
     list_principal_entities,
     map_entity_relationship,
+    normalize_entity_type,
     record_principal_entity,
     substitute_omni_zone_ids,
 )
@@ -22,12 +26,14 @@ from metis.tools.principals.gateway import (
 )
 from metis.tools.principals.tools import (
     analyze_differential_responses,
+    audit_access_matrix,
     clear_principals,
     compute_totp,
     evaluate_differential_access,
     generate_totp_code,
     get_principal_record,
     get_principals_snapshot,
+    harvest_erg_from_traffic,
     hydrate_principals_from_disk,
     launch_interactive_browser_gateway,
     list_principals,
@@ -37,6 +43,7 @@ from metis.tools.principals.tools import (
     replay_across_principals,
     resolve_session_for_origin,
     restore_principals_snapshot,
+    test_relational_idor,
 )
 
 
@@ -46,23 +53,29 @@ __all__ = [
     "SessionKeepAliveManager",
     "add_entity",
     "analyze_differential_responses",
+    "audit_access_matrix",
+    "build_encoded_id_variants",
     "clear_erg",
     "clear_principals",
     "compute_totp",
     "evaluate_differential_access",
+    "extract_entities_from_payload",
     "extract_jwt_claims_and_canaries",
     "generate_totp_code",
     "generate_vnc_startup_script",
     "get_principal_record",
     "get_principals_snapshot",
+    "harvest_erg_from_traffic",
     "harvest_session_from_dict",
     "hydrate_erg_from_disk",
     "hydrate_principals_from_disk",
+    "is_container_entity_type",
     "launch_interactive_browser_gateway",
     "launch_interactive_vnc_gateway",
     "list_principal_entities",
     "list_principals",
     "map_entity_relationship",
+    "normalize_entity_type",
     "normalize_origin_host",
     "parse_browser_storage_state",
     "record_principal_entity",
@@ -73,4 +86,5 @@ __all__ = [
     "resolve_session_for_origin",
     "restore_principals_snapshot",
     "substitute_omni_zone_ids",
+    "test_relational_idor",
 ]

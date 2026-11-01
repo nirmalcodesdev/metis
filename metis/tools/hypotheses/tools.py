@@ -265,6 +265,31 @@ def update_hypothesis(
             }
         )
 
+    if norm_status == "ruled_out":
+        ev_lower = (evidence or "").lower()
+        lazy_canned_patterns = (
+            "audit_",
+            "canned tool returned false",
+            "is_vulnerable: false",
+            "fuzz_parameter returned no anomalies",
+            "tool found nothing",
+            "scan showed clean",
+        )
+        if any(p in ev_lower for p in lazy_canned_patterns) and not any(
+            proof in ev_lower
+            for proof in ("control", "sanitiz", "authoriz", "validat", "allowlist", "denied", "enforced", "403", "401")
+        ):
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": (
+                        "LAZY_RULE_OUT_REJECTED: A hypothesis cannot be ruled out solely because a canned audit/fuzzer tool "
+                        "returned clean. You must name the specific defensive control, validation boundary, or authorization check "
+                        "enforced by the target application that neutralizes the attack vector."
+                    ),
+                }
+            )
+
     with _hypotheses_lock:
         if hid not in _hypotheses_storage:
             return json.dumps({"success": False, "error": f"Hypothesis '{hid}' not found"})

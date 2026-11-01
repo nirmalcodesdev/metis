@@ -27,7 +27,10 @@ from urllib.parse import parse_qs, urlsplit
 from agents import RunContextWrapper, function_tool
 
 from metis.tools.principals.erg import (
+    add_entity,
     clear_erg,
+    extract_entities_from_payload,
+    get_entities_for_principal,
     hydrate_erg_from_disk,
     register_canary_callback,
     substitute_omni_zone_ids,
@@ -1244,6 +1247,8 @@ async def replay_across_principals(
         ensure_ascii=False,
         default=str,
     )
+
+
 async def _audit_single_request(
     caido_client: Any,
     req_id: str,
@@ -1253,7 +1258,7 @@ async def _audit_single_request(
     canaries: list[str],
     substitute_entities: bool = False,
 ) -> dict[str, Any] | None:
-    """Audit one request across owner, attacker, and unauth principals."""
+    """Audit one request across owner, attacker, unauth, and hybrid-scope tenant pivot."""
     orig = await caido_api.get_request_with_client(caido_client, req_id, part="request")
     if orig is None or orig.request.raw is None:
         return None
@@ -1261,19 +1266,26 @@ async def _audit_single_request(
     components = caido_api.parse_raw_request(raw_str)
     full_url = caido_api.full_url_from_components(orig.request, components, {})
 
-    async def _send_for(rec: dict[str, Any] | None) -> dict[str, Any]:
+    async def _send_for(
+        rec: dict[str, Any] | None,
+        *,
+        sub_mode: str | None = None,
+    ) -> dict[str, Any]:
         target_url = full_url
         hdrs = _overlay_principal_headers(components["headers"], rec, target_url=target_url)
         body = components["body"]
+        substitutions_made: list[dict[str, Any]] = []
         if rec is not None and rec.get("name") != owner_rec.get("name"):
             hdrs, body = _substitute_principal_tokens(hdrs, body, owner_rec, rec)
-            if substitute_entities:
-                target_url, hdrs, body, _ = substitute_omni_zone_ids(
+            active_mode = sub_mode or ("all" if substitute_entities else None)
+            if active_mode:
+                target_url, hdrs, body, substitutions_made = substitute_omni_zone_ids(
                     url=target_url,
                     headers=hdrs,
                     body=body,
                     source_principal=owner_rec["name"],
                     target_principal=rec["name"],
+                    mode=active_mode,
                 )
         try:
             conn, raw_bytes = caido_api.build_raw_request(
@@ -1292,6 +1304,8 @@ async def _audit_single_request(
                 "body": str(parsed_resp.get("body") or ""),
                 "length": int(parsed_resp.get("length") or 0),
                 "error": replay_res.get("error"),
+                "substitutions": substitutions_made,
+                "url": target_url,
             }
         except Exception as exc:  # noqa: BLE001
             logger.warning("audit_access_matrix probe failed for %s: %s", target_url, exc)
@@ -1301,9 +1315,25 @@ async def _audit_single_request(
                 "body": "",
                 "length": 0,
                 "error": str(exc),
+                "substitutions": [],
+                "url": target_url,
             }
 
     owner_probe = await _send_for(owner_rec)
+    # Auto-harvest entities and private canaries from the owner baseline response
+    if owner_probe["status_code"] in range(200, 300) and owner_probe["body"]:
+        harvested_entities, harvested_canaries = extract_entities_from_payload(
+            full_url, owner_probe["body"]
+        )
+        for ent in harvested_entities:
+            add_entity(owner_rec["name"], ent["entity_type"], ent["entity_id"])
+            if ent["entity_id"] not in canaries:
+                canaries.append(ent["entity_id"])
+        for h_can in harvested_canaries:
+            _add_principal_canary(owner_rec["name"], h_can)
+            if h_can not in canaries:
+                canaries.append(h_can)
+
     attacker_probe = await _send_for(attacker_rec)
     unauth_probe = await _send_for(None) if include_unauth else None
 
@@ -1350,6 +1380,43 @@ async def _audit_single_request(
         )
         if rid
     ]
+
+    # Hybrid-Scope Tenant Chokepoint Pivot:
+    # If direct replay was denied (e.g. 401/403/404 at org_b middleware), try swapping ONLY
+    # container/tenant IDs (org_b -> org_a) while preserving owner's leaf resource ID (inv_b).
+    hybrid_probe: dict[str, Any] | None = None
+    if not analysis.get("is_vulnerable", False):
+        _, _, _, preview_subs = substitute_omni_zone_ids(
+            url=full_url,
+            headers=components["headers"],
+            body=components["body"],
+            source_principal=owner_rec["name"],
+            target_principal=attacker_rec["name"],
+            mode="container_only",
+        )
+        if preview_subs:
+            hybrid_probe = await _send_for(attacker_rec, sub_mode="container_only")
+            if hybrid_probe.get("request_id"):
+                exchange_ids.append(hybrid_probe["request_id"])
+            hybrid_analysis = analyze_differential_responses(
+                owner_status=owner_probe["status_code"],
+                owner_body=owner_probe["body"],
+                attacker_status=hybrid_probe["status_code"],
+                attacker_body=hybrid_probe["body"],
+                unauth_status=unauth_probe["status_code"] if unauth_probe else None,
+                unauth_body=unauth_probe["body"] if unauth_probe else None,
+                owner_canaries=canaries,
+            )
+            if hybrid_analysis.get("is_vulnerable", False):
+                analysis = hybrid_analysis
+                analysis["verdict"] = "vulnerable_hybrid_scope_bola"
+                analysis["reason"] = (
+                    "Hybrid-Scope Tenant Pivot BOLA confirmed: Swapping container/tenant ID to "
+                    f"attacker's scope ({preview_subs}) bypassed tenant middleware and leaked "
+                    f"owner leaf resource canaries {hybrid_analysis.get('leaked_canaries')}."
+                )
+                attacker_probe = hybrid_probe
+
     return {
         "request_id": req_id,
         "method": components["method"],
@@ -1442,22 +1509,22 @@ async def audit_access_matrix(
                 if rec is not None:
                     results.append(rec)
             except Exception as req_exc:  # noqa: BLE001
-                logger.warning(
-                    "audit_access_matrix skipped failed request %s: %s", rid, req_exc
+                logger.warning("audit_access_matrix skipped failed request %s: %s", rid, req_exc)
+                results.append(
+                    {
+                        "request_id": rid,
+                        "method": "UNKNOWN",
+                        "url": "UNKNOWN",
+                        "is_vulnerable": False,
+                        "verdict": "transport_error",
+                        "reason": f"Audit of request {rid} encountered transport error: {req_exc!s}",
+                        "leaked_canaries": [],
+                        "owner_status": 0,
+                        "attacker_status": 0,
+                        "unauth_status": None,
+                        "http_exchange_ids": [],
+                    }
                 )
-                results.append({
-                    "request_id": rid,
-                    "method": "UNKNOWN",
-                    "url": "UNKNOWN",
-                    "is_vulnerable": False,
-                    "verdict": "transport_error",
-                    "reason": f"Audit of request {rid} encountered transport error: {req_exc!s}",
-                    "leaked_canaries": [],
-                    "owner_status": 0,
-                    "attacker_status": 0,
-                    "unauth_status": None,
-                    "http_exchange_ids": [],
-                })
         return results
 
     try:
@@ -1469,7 +1536,8 @@ async def audit_access_matrix(
     enforced_endpoints = [
         r
         for r in matrix_results
-        if r["verdict"] in {
+        if r["verdict"]
+        in {
             "enforced",
             "enforced_no_canary_leak",
             "false_positive_silent_enforcement",
@@ -1481,11 +1549,7 @@ async def audit_access_matrix(
         for r in matrix_results
         if r["verdict"] in {"public_resource", "false_positive_public_resource"}
     ]
-    failed_endpoints = [
-        r
-        for r in matrix_results
-        if r["verdict"] in {"transport_error", "error"}
-    ]
+    failed_endpoints = [r for r in matrix_results if r["verdict"] in {"transport_error", "error"}]
     inconclusive_endpoints = [
         r
         for r in matrix_results
@@ -1519,3 +1583,351 @@ async def audit_access_matrix(
         ensure_ascii=False,
         default=str,
     )
+
+
+def _match_principal_from_headers(headers: dict[str, str], url: str) -> str | None:
+    """Attribute a captured HTTP request to a registered principal via auth headers or cookies."""
+    with _principals_lock:
+        principals = [dict(p) for p in _principals_storage.values()]
+    if not principals:
+        return None
+
+    req_auth = str(headers.get("Authorization") or headers.get("authorization") or "").strip()
+    req_cookie = str(headers.get("Cookie") or headers.get("cookie") or "").strip()
+
+    for p in principals:
+        resolved = resolve_session_for_origin(p, url)
+        p_hdrs = resolved.get("auth_headers") or {}
+        p_auth = str(p_hdrs.get("Authorization") or p_hdrs.get("authorization") or "").strip()
+        if p_auth and req_auth and p_auth == req_auth:
+            return str(p["name"])
+        p_cookies = resolved.get("cookies") or {}
+        if isinstance(p_cookies, dict) and req_cookie:
+            for ck, cv in p_cookies.items():
+                if cv and len(str(cv)) >= 6 and f"{ck}={cv}" in req_cookie:
+                    return str(p["name"])
+    return None
+
+
+@function_tool(timeout=120, strict_mode=False)
+async def harvest_erg_from_traffic(
+    ctx: RunContextWrapper,
+    principal_name: str | None = None,
+    request_ids: list[str] | None = None,
+    max_requests: int = 40,
+) -> str:
+    """Automatically harvest Entity Relationship Graph (ERG) IDs and private canaries from Caido traffic.
+
+    Scans captured Caido HTTP requests and JSON responses, attributes traffic to registered
+    security principals (via session cookies/Bearer tokens or explicit ``principal_name``),
+    extracts container IDs (``organization``, ``workspace``, ``tenant``), leaf resource IDs
+    (``invoice``, ``document``, ``project``, ``user``, ``webhook``), Relay Base64 IDs, and
+    private canary strings, and populates the ERG automatically.
+
+    Args:
+        ctx: SDK run context.
+        principal_name: Optional explicit principal name to assign discovered entities to
+            when requests cannot be auto-attributed by token/cookie (e.g. ``user_b``).
+        request_ids: Optional explicit list of Caido request IDs to harvest from.
+        max_requests: Maximum number of recent Caido requests to scan when ``request_ids``
+            is omitted (default 40, max 100).
+    """
+    client = await _ctx_client(ctx)
+    if client is None:
+        return json.dumps({"success": False, "error": "Caido client not available in run context"})
+
+    explicit_principal = (principal_name or "").strip().lower() or None
+    cap = max(1, min(100, int(max_requests)))
+
+    async def _do_harvest(caido_client: Any) -> dict[str, Any]:
+        target_ids: list[str] = [str(r).strip() for r in (request_ids or []) if str(r).strip()]
+        if not target_ids:
+            listing = await caido_api.list_requests_with_client(caido_client, first=cap)
+            edges = getattr(getattr(listing, "requests", None), "edges", None) or []
+            for edge in edges:
+                node = getattr(edge, "node", None)
+                rid = getattr(node, "id", None)
+                if rid:
+                    target_ids.append(str(rid))
+
+        entities_added: list[dict[str, Any]] = []
+        canaries_added: list[dict[str, str]] = []
+        scanned = 0
+
+        for rid in target_ids[:cap]:
+            orig = await caido_api.get_request_with_client(caido_client, rid, part="request")
+            if orig is None or orig.request.raw is None:
+                continue
+            scanned += 1
+            raw_str = orig.request.raw.decode("utf-8", errors="replace")
+            components = caido_api.parse_raw_request(raw_str)
+            full_url = caido_api.full_url_from_components(orig.request, components, {})
+            resp_raw = orig.response.raw if getattr(orig, "response", None) is not None else None
+            parsed_resp = caido_api.parse_raw_response(resp_raw) or {}
+            status = int(parsed_resp.get("status_code") or 0)
+            if status not in range(200, 300):
+                continue
+
+            owner = (
+                _match_principal_from_headers(components["headers"], full_url) or explicit_principal
+            )
+            if not owner:
+                continue
+
+            ents, cans = extract_entities_from_payload(full_url, str(parsed_resp.get("body") or ""))
+            for ent in ents:
+                res = add_entity(owner, ent["entity_type"], ent["entity_id"])
+                if res.get("success"):
+                    entities_added.append(
+                        {
+                            "principal": owner,
+                            "entity_type": ent["entity_type"],
+                            "entity_id": ent["entity_id"],
+                            "source_request_id": rid,
+                        }
+                    )
+            for c_val in cans:
+                _add_principal_canary(owner, c_val)
+                canaries_added.append({"principal": owner, "canary": c_val})
+
+        return {
+            "success": True,
+            "requests_scanned": scanned,
+            "entities_harvested_count": len(entities_added),
+            "entities_harvested": entities_added[:50],
+            "canaries_harvested_count": len(canaries_added),
+            "canaries_harvested": canaries_added[:50],
+        }
+
+    try:
+        res = await _caido_call(client, _do_harvest)
+    except Exception as exc:  # noqa: BLE001
+        return json.dumps({"success": False, "error": f"harvest_erg_from_traffic failed: {exc}"})
+
+    return json.dumps(res, ensure_ascii=False, default=str)
+
+
+_RELATIONAL_FK_KEYS: tuple[str, ...] = (
+    "template_id",
+    "source_id",
+    "parent_id",
+    "folder_id",
+    "attachment_id",
+    "document_id",
+    "invoice_id",
+    "project_id",
+    "clone_from",
+    "clone_from_id",
+    "copy_from_id",
+    "target_id",
+    "resource_id",
+    "item_id",
+)
+
+
+@function_tool(timeout=150, strict_mode=False)
+async def test_relational_idor(
+    ctx: RunContextWrapper,
+    request_id: str,
+    owner_principal: str,
+    attacker_principal: str,
+    foreign_key_fields: list[str] | None = None,
+) -> str:
+    """Test advanced relational BOLA/IDOR vectors: Hybrid-Scope Pivot, Foreign-Key Attachment, and Batch Array Piggybacking.
+
+    Designed for mature multi-tenant programs where simple session replay is blocked by central
+    tenant/organization middleware. Executes three specialized attacks:
+    1. ``hybrid_container_swap``: Replays an owner request as the attacker while swapping ONLY
+       container/tenant IDs (e.g. ``org_b -> org_a``) and keeping the owner's leaf resource ID.
+    2. ``leaf_fk_attachment``: Replays an attacker request while swapping leaf resource IDs and
+       injecting the owner's entity IDs into foreign-key parameters (``template_id``, ``source_id``,
+       ``parent_id``, ``attachment_id``, or ``foreign_key_fields``).
+    3. ``batch_array_piggyback``: Wraps or appends ``[attacker_id, victim_id]`` in JSON fields
+       to bypass backend ``authorize(ids[0])`` batch checks.
+
+    Args:
+        ctx: SDK run context.
+        request_id: Caido request ID to mutate and test.
+        owner_principal: Victim principal whose private entities are targeted (e.g. ``user_b``).
+        attacker_principal: Attacker principal executing the request (e.g. ``user_a``).
+        foreign_key_fields: Optional list of JSON keys or query parameter names to inject
+            victim leaf IDs into (e.g. ``["source_document_id", "template_id"]``).
+    """
+    owner_rec = get_principal_record(owner_principal)
+    attacker_rec = get_principal_record(attacker_principal)
+    if owner_rec is None or attacker_rec is None:
+        return json.dumps(
+            {
+                "success": False,
+                "error": "Both owner_principal and attacker_principal must be registered first.",
+            }
+        )
+
+    client = await _ctx_client(ctx)
+    if client is None:
+        return json.dumps({"success": False, "error": "Caido client not available in run context"})
+
+    canaries = list(owner_rec.get("owned_canaries") or [])
+    owner_entities = get_entities_for_principal(owner_rec["name"])
+    for ent in owner_entities:
+        eid = str(ent.get("id") or "").strip()
+        if eid and eid not in canaries:
+            canaries.append(eid)
+
+    async def _run_relational(caido_client: Any) -> dict[str, Any] | None:
+        orig = await caido_api.get_request_with_client(caido_client, request_id, part="request")
+        if orig is None or orig.request.raw is None:
+            return None
+        raw_str = orig.request.raw.decode("utf-8", errors="replace")
+        components = caido_api.parse_raw_request(raw_str)
+        full_url = caido_api.full_url_from_components(orig.request, components, {})
+        base_resp = (
+            caido_api.parse_raw_response(orig.response.raw)
+            if getattr(orig, "response", None) is not None
+            else None
+        ) or {}
+        base_body = str(base_resp.get("body") or "")
+
+        attacker_hdrs = _overlay_principal_headers(
+            components["headers"], attacker_rec, target_url=full_url
+        )
+        attacker_hdrs, base_attacker_body = _substitute_principal_tokens(
+            attacker_hdrs, components["body"], owner_rec, attacker_rec
+        )
+
+        probes_executed: list[dict[str, Any]] = []
+        findings: list[dict[str, Any]] = []
+
+        async def _dispatch_variant(
+            strategy: str,
+            url_v: str,
+            hdrs_v: dict[str, str],
+            body_v: str | None,
+            subs_v: list[dict[str, Any]],
+        ) -> None:
+            conn, raw_bytes = caido_api.build_raw_request(
+                method=components["method"],
+                url=url_v,
+                headers=hdrs_v,
+                body=body_v or "",
+            )
+            replay_res = await caido_api.replay_send_raw(
+                caido_client, raw=raw_bytes, connection=conn
+            )
+            parsed_r = caido_api.parse_raw_response(replay_res.get("response_raw")) or {}
+            st = int(parsed_r.get("status_code") or 0)
+            b_text = str(parsed_r.get("body") or "")
+            rid = replay_res.get("request_id")
+            leaked = [c for c in canaries if len(c) >= 4 and c in b_text and c not in base_body]
+            # Also check if owner canary is in b_text when base_body was owner's response
+            if not leaked and st in range(200, 300):
+                leaked = [c for c in canaries if len(c) >= 4 and c in b_text]
+
+            is_vuln = st in range(200, 300) and bool(leaked)
+            probe_entry = {
+                "strategy": strategy,
+                "request_id": rid,
+                "status_code": st,
+                "length": int(parsed_r.get("length") or 0),
+                "substitutions": subs_v,
+                "leaked_canaries": leaked,
+                "is_vulnerable": is_vuln,
+            }
+            probes_executed.append(probe_entry)
+            if is_vuln:
+                findings.append(
+                    {
+                        "strategy": strategy,
+                        "request_id": rid,
+                        "status_code": st,
+                        "leaked_canaries": leaked,
+                        "substitutions": subs_v,
+                        "verdict": f"vulnerable_{strategy}_idor",
+                    }
+                )
+
+        # Strategy 1: Hybrid-Scope Container Swap (Owner Request -> Attacker Container + Owner Leaf)
+        u1, h1, b1, s1 = substitute_omni_zone_ids(
+            url=full_url,
+            headers=attacker_hdrs,
+            body=base_attacker_body,
+            source_principal=owner_rec["name"],
+            target_principal=attacker_rec["name"],
+            mode="container_only",
+        )
+        if s1:
+            await _dispatch_variant("hybrid_container_swap", u1, h1, b1, s1)
+
+        # Strategy 2: Attacker Request -> Owner Leaf Swap (Foreign-Key Attachment)
+        u2, h2, b2, s2 = substitute_omni_zone_ids(
+            url=full_url,
+            headers=attacker_hdrs,
+            body=base_attacker_body,
+            source_principal=attacker_rec["name"],
+            target_principal=owner_rec["name"],
+            mode="leaf_only",
+        )
+        if s2:
+            await _dispatch_variant("leaf_fk_attachment", u2, h2, b2, s2)
+
+        # Strategy 3: Batch Array Piggybacking ([attacker_id, victim_id])
+        u3, h3, b3, s3 = substitute_omni_zone_ids(
+            url=full_url,
+            headers=attacker_hdrs,
+            body=base_attacker_body,
+            source_principal=attacker_rec["name"],
+            target_principal=owner_rec["name"],
+            mode="array_piggyback",
+        )
+        if s3:
+            await _dispatch_variant("batch_array_piggyback", u3, h3, b3, s3)
+
+        # Strategy 4: Explicit Foreign-Key Field Injection in JSON body
+        if base_attacker_body and owner_entities:
+            try:
+                parsed_json = json.loads(base_attacker_body)
+                if isinstance(parsed_json, dict):
+                    fk_candidates = list(foreign_key_fields or _RELATIONAL_FK_KEYS)
+                    leaf_ents = [
+                        e for e in owner_entities if not e.get("is_container")
+                    ] or owner_entities
+                    target_vid = str(leaf_ents[0]["id"])
+                    mutated_json = dict(parsed_json)
+                    fk_subs: list[dict[str, Any]] = []
+                    for fk in fk_candidates:
+                        if fk in mutated_json or (foreign_key_fields and fk in foreign_key_fields):
+                            old_v = mutated_json.get(fk)
+                            mutated_json[fk] = target_vid
+                            fk_subs.append(
+                                {"zone": "body_fk", "field": fk, "from": old_v, "to": target_vid}
+                            )
+                    if fk_subs:
+                        await _dispatch_variant(
+                            "explicit_foreign_key_injection",
+                            full_url,
+                            attacker_hdrs,
+                            json.dumps(mutated_json),
+                            fk_subs,
+                        )
+            except (json.JSONDecodeError, TypeError, ValueError):
+                pass
+
+        return {
+            "success": True,
+            "source_request_id": request_id,
+            "owner_principal": owner_rec["name"],
+            "attacker_principal": attacker_rec["name"],
+            "probes_executed": probes_executed,
+            "vulnerable_findings": findings,
+            "is_vulnerable": bool(findings),
+            "http_exchange_ids": [p["request_id"] for p in probes_executed if p.get("request_id")],
+        }
+
+    try:
+        res = await _caido_call(client, _run_relational)
+    except Exception as exc:  # noqa: BLE001
+        return json.dumps({"success": False, "error": f"test_relational_idor failed: {exc}"})
+
+    if res is None:
+        return json.dumps({"success": False, "error": f"Request {request_id} not found in Caido"})
+    return json.dumps(res, ensure_ascii=False, default=str)

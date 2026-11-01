@@ -28,6 +28,11 @@ from metis.tools.agents_graph.tools import (
     view_agent_graph,
     wait_for_agents,
 )
+from metis.tools.ato.tools import (
+    audit_cors_surface,
+    audit_oauth_sso_flow,
+    audit_password_reset_flow,
+)
 from metis.tools.callbacks.tools import check_callback_hits, configure_callback_endpoint
 from metis.tools.coverage.tools import list_coverage, record_coverage, update_coverage
 from metis.tools.finish.tool import finish_scan
@@ -75,6 +80,8 @@ from metis.tools.principals.tools import (
     register_principal,
     register_tri_profile_sessions,
     replay_across_principals,
+    harvest_erg_from_traffic,
+    test_relational_idor,
 )
 from metis.tools.proxy.bypass_403 import test_403_bypass
 from metis.tools.proxy.origin_discovery import (
@@ -102,7 +109,18 @@ from metis.tools.proxy.tools import (
     view_request,
     view_sitemap_entry,
 )
-from metis.tools.race.tools import send_race_burst
+from metis.tools.proxy.rce_sspp import (
+    audit_renderer_and_upload_sinks,
+    audit_sspp_surface,
+)
+from metis.tools.race.tools import (
+    audit_business_logic_invariants,
+    send_race_burst,
+)
+from metis.tools.xss.tools import (
+    audit_stored_and_blind_xss,
+    trace_dom_xss_sinks,
+)
 from metis.tools.reporting.tool import (
     create_dependency_report,
     create_vulnerability_report,
@@ -746,6 +764,16 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     generate_waf_evasion_variants,
     discover_origin_ip,
     harvest_browser_telemetry_cookies,
+    harvest_erg_from_traffic,
+    test_relational_idor,
+    audit_oauth_sso_flow,
+    audit_password_reset_flow,
+    audit_cors_surface,
+    trace_dom_xss_sinks,
+    audit_stored_and_blind_xss,
+    audit_sspp_surface,
+    audit_renderer_and_upload_sinks,
+    audit_business_logic_invariants,
     list_sitemap,
     view_sitemap_entry,
     scope_rules,
@@ -828,6 +856,15 @@ _COORDINATOR_EXCLUDED_TOOLS: frozenset[str] = frozenset(
         "adapt_400_request",
         "replay_across_principals",
         "audit_access_matrix",
+        "test_relational_idor",
+        "audit_oauth_sso_flow",
+        "audit_password_reset_flow",
+        "audit_cors_surface",
+        "trace_dom_xss_sinks",
+        "audit_stored_and_blind_xss",
+        "audit_sspp_surface",
+        "audit_renderer_and_upload_sinks",
+        "audit_business_logic_invariants",
         "send_race_burst",
     }
 )
