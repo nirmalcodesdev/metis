@@ -588,7 +588,7 @@ async def repeat_request(
             mods=mods,
             full_url=full_url,
             modified=modified,
-            diff=diff,
+            diff=diff or {},
             baseline_parsed=baseline_parsed,
         )
         if recovered is not None:
@@ -1328,6 +1328,217 @@ def _categorize_params(params: list[str]) -> dict[str, list[str]]:
     }
 
 
+_WORKFLOW_CLUSTER_DEFS: tuple[tuple[str, tuple[str, ...], str], ...] = (
+    (
+        "tenant_org_rbac_workflow",
+        (
+            "org",
+            "organization",
+            "tenant",
+            "team",
+            "workspace",
+            "member",
+            "invite",
+            "role",
+            "permission",
+            "group",
+            "acl",
+            "admin",
+        ),
+        (
+            "Run seed_principal_workflow_traffic -> harvest_erg_from_traffic -> "
+            "audit_access_matrix -> test_relational_idor (hybrid container swap & nested FK injection)."
+        ),
+    ),
+    (
+        "identity_auth_oauth_workflow",
+        (
+            "auth",
+            "oauth",
+            "oidc",
+            "sso",
+            "saml",
+            "login",
+            "token",
+            "password",
+            "reset",
+            "mfa",
+            "totp",
+            "session",
+            "apikey",
+            "register",
+        ),
+        (
+            "Run audit_oauth_sso_flow (state fixation, redirect_uri, scope escalation, "
+            "JWT email_verified claim collisions) and audit_password_reset_flow."
+        ),
+    ),
+    (
+        "billing_financial_workflow",
+        (
+            "billing",
+            "subscription",
+            "invoice",
+            "payment",
+            "checkout",
+            "coupon",
+            "promo",
+            "credit",
+            "wallet",
+            "transfer",
+            "plan",
+            "order",
+            "refund",
+            "balance",
+        ),
+        (
+            "Run audit_business_logic_invariants and send_race_burst on coupon/redemption/transfer "
+            "mutations, plus cross-principal BOLA checks on billing/invoice endpoints."
+        ),
+    ),
+    (
+        "async_ssrf_webhook_export_workflow",
+        (
+            "webhook",
+            "import",
+            "export",
+            "pdf",
+            "report",
+            "render",
+            "fetch",
+            "proxy",
+            "upload",
+            "preview",
+            "integration",
+            "avatar",
+            "document",
+        ),
+        (
+            "Run configure_callback_endpoint -> audit_ssrf_boundary and "
+            "audit_renderer_and_upload_sinks for second-order SSRF, PDF/renderer RCE, and Blind XSS."
+        ),
+    ),
+)
+
+_MUTATION_HINT_WORDS: tuple[str, ...] = (
+    "create",
+    "update",
+    "delete",
+    "add",
+    "remove",
+    "set",
+    "edit",
+    "invite",
+    "grant",
+    "revoke",
+    "transfer",
+    "mutation",
+    "post",
+    "put",
+    "patch",
+)
+
+
+def group_endpoints_into_workflow_clusters(
+    endpoints: list[str],
+    graphql_ops: list[str] | None = None,
+    dom_sinks: list[dict[str, Any]] | None = None,
+    pm_handlers: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Group discovered endpoints into prioritized business workflow clusters to prevent token burn."""
+    gql_list = list(graphql_ops or [])
+    assigned_eps: set[str] = set()
+    clusters: list[dict[str, Any]] = []
+
+    for cluster_name, keywords, mission in _WORKFLOW_CLUSTER_DEFS:
+        matched_eps = [
+            ep for ep in endpoints if any(kw in ep.lower() for kw in keywords)
+        ]
+        matched_gql = [
+            op for op in gql_list if any(kw in op.lower() for kw in keywords)
+        ]
+        if not matched_eps and not matched_gql:
+            continue
+        assigned_eps.update(matched_eps)
+        mutation_count = sum(
+            1
+            for item in (*matched_eps, *matched_gql)
+            if any(mw in item.lower() for mw in _MUTATION_HINT_WORDS)
+        )
+        id_param_count = sum(
+            1
+            for ep in matched_eps
+            if "{" in ep or ":" in ep.split("//")[-1] or "_id" in ep.lower() or "id" in ep.lower()
+        )
+        priority_score = (
+            len(matched_eps)
+            + (mutation_count * 3)
+            + (id_param_count * 2)
+            + (len(matched_gql) * 2)
+        )
+        clusters.append(
+            {
+                "workflow_cluster": cluster_name,
+                "priority_score": priority_score,
+                "endpoint_count": len(matched_eps),
+                "mutation_candidate_count": mutation_count,
+                "sample_endpoints": matched_eps[:20],
+                "graphql_operations": matched_gql[:15],
+                "recommended_solver_mission": mission,
+            }
+        )
+
+    remaining_crud = [
+        ep
+        for ep in endpoints
+        if ep not in assigned_eps
+        and any(tok in ep.lower() for tok in ("/api/", "/v1/", "/v2/", "/v3/", "/graphql", "{", ":"))
+    ]
+    if remaining_crud:
+        mutation_count = sum(
+            1 for ep in remaining_crud if any(mw in ep.lower() for mw in _MUTATION_HINT_WORDS)
+        )
+        id_param_count = sum(1 for ep in remaining_crud if "{" in ep or "id" in ep.lower())
+        clusters.append(
+            {
+                "workflow_cluster": "core_resource_crud_workflow",
+                "priority_score": len(remaining_crud) + (mutation_count * 3) + (id_param_count * 2),
+                "endpoint_count": len(remaining_crud),
+                "mutation_candidate_count": mutation_count,
+                "sample_endpoints": remaining_crud[:20],
+                "graphql_operations": gql_list[:15],
+                "recommended_solver_mission": (
+                    "Run seed_principal_workflow_traffic -> audit_access_matrix (write-path "
+                    "POST/PUT/PATCH/DELETE + read BOLA) and test_mass_assignment."
+                ),
+            }
+        )
+
+    sinks = list(dom_sinks or [])
+    handlers = list(pm_handlers or [])
+    if sinks or handlers:
+        clusters.append(
+            {
+                "workflow_cluster": "client_dom_cspt_postmessage_workflow",
+                "priority_score": (len(sinks) * 3) + (len(handlers) * 4),
+                "endpoint_count": len(sinks) + len(handlers),
+                "mutation_candidate_count": len(handlers),
+                "sample_endpoints": [
+                    str(x.get("sink") or x.get("issue") or "dom_sink")
+                    for x in (*sinks[:5], *handlers[:5])
+                ],
+                "graphql_operations": [],
+                "recommended_solver_mission": (
+                    "Run trace_dom_xss_sinks (schema-matched postMessage + CSPT fetch/XHR "
+                    "sink hooking) and audit_stored_and_blind_xss."
+                ),
+            }
+        )
+
+    clusters.sort(key=lambda c: int(c.get("priority_score") or 0), reverse=True)
+    return clusters
+
+
 _STANDARD_ROOT_PROBES: tuple[tuple[str, str], ...] = (
     ("me", "query { me { id email name role } }"),
     ("viewer", "query { viewer { id email role permissions } }"),
@@ -1385,7 +1596,9 @@ async def extract_endpoints_from_js(
                     default=str,
                 )
             resp = caido_api.parse_raw_response(result.response.raw, max_chars=10_485_760)
-            content = resp.get("body") or result.response.raw.decode("utf-8", errors="replace")
+            content = (resp or {}).get("body") or result.response.raw.decode(
+                "utf-8", errors="replace"
+            )
 
         if not content or not content.strip():
             return json.dumps(
@@ -1409,12 +1622,19 @@ async def extract_endpoints_from_js(
         postmessage_handlers = _scan_postmessage_handlers(content)
         categorized_endpoints = _categorize_endpoints(endpoints)
         categorized_params = _categorize_params(params)
+        workflow_clusters = group_endpoints_into_workflow_clusters(
+            endpoints=endpoints,
+            graphql_ops=graphql_ops,
+            dom_sinks=dom_xss_sinks,
+            pm_handlers=postmessage_handlers,
+        )
 
         return json.dumps(
             {
                 "success": True,
                 "total_endpoints": len(endpoints),
                 "endpoints": endpoints,
+                "workflow_clusters": workflow_clusters,
                 "high_impact_endpoints": categorized_endpoints["high_impact_candidates"][:50],
                 "data_mutation_candidates": categorized_endpoints["data_mutation_candidates"][:50],
                 "export_and_file_candidates": (
@@ -1604,27 +1824,35 @@ async def discover_api_surface(
                         all_pm_handlers.append(pm)
 
         sorted_endpoints = sorted(all_endpoints)
+        sorted_gql = sorted(all_graphql_ops)
         categorized_endpoints = _categorize_endpoints(sorted_endpoints)
         categorized_params = _categorize_params(sorted(all_params))
+        workflow_clusters = group_endpoints_into_workflow_clusters(
+            endpoints=sorted_endpoints,
+            graphql_ops=sorted_gql,
+            dom_sinks=all_dom_sinks,
+            pm_handlers=all_pm_handlers,
+        )
 
         return {
             "success": True,
             "total_js_files_scanned": scanned_count,
             "total_endpoints_discovered": len(sorted_endpoints),
+            "workflow_clusters": workflow_clusters,
             "high_impact_endpoints": categorized_endpoints["high_impact_candidates"][:50],
             "data_mutation_candidates": categorized_endpoints["data_mutation_candidates"][:50],
             "export_and_file_candidates": (
                 categorized_endpoints["export_and_file_candidates"][:25]
             ),
-            "graphql_operations": sorted(all_graphql_ops)[:50],
+            "graphql_operations": sorted_gql[:50],
             "sensitive_parameters": categorized_params["sensitive_parameters"][:50],
             "potential_secrets": all_secrets,
             "dom_xss_sinks": all_dom_sinks,
             "postmessage_handlers": all_pm_handlers,
             "next_steps": (
-                "Pass high_impact_endpoints and data_mutation_candidates to 'audit_access_matrix' "
-                "for BOLA/IDOR auditing across user roles. If graphql_operations are present, "
-                "run 'audit_graphql_surface' against the target GraphQL endpoint."
+                "Dispatch focused solver subagents by 'workflow_clusters' priority order "
+                "(instead of per-subdomain). Pass high_impact_endpoints and data_mutation_candidates "
+                "to 'seed_principal_workflow_traffic' and 'audit_access_matrix' for BOLA/IDOR auditing."
             ),
         }
 

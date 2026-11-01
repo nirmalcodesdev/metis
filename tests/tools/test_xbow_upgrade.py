@@ -12,7 +12,12 @@ from metis.tools.ato.tools import (
     generate_cors_origin_probes,
     inspect_jwt_and_oidc_claims,
 )
-from metis.tools.finish.tool import _is_target_covered_or_ruled_out, _matches_target_class
+from metis.tools.callbacks import tools as cb_tools
+from metis.tools.finish.tool import (
+    _is_target_covered_or_ruled_out,
+    _matches_target_class,
+    _sweep_late_oob_callbacks,
+)
 from metis.tools.hypotheses.tools import (
     clear_hypotheses,
     create_hypothesis,
@@ -24,11 +29,22 @@ from metis.tools.principals.erg import (
     clear_erg,
     extract_entities_from_payload,
     get_cross_principal_fk_candidates,
+    get_entities_for_principal,
     is_container_entity_type,
     normalize_entity_type,
     substitute_omni_zone_ids,
 )
-from metis.tools.principals.tools import analyze_differential_responses
+from metis.tools.principals.tools import (
+    _apply_principal_session_update,
+    _extract_tokens_and_cookies_from_response,
+    _principals_storage,
+    _seed_workflow_traffic_internal,
+    analyze_differential_responses,
+    classify_waf_or_session_expiry,
+    clear_principals,
+    get_principal_record,
+)
+from metis.tools.proxy import caido_api
 from metis.tools.proxy.caido_api import (
     extract_json_leaf_paths,
     set_nested_json_value,
@@ -36,6 +52,7 @@ from metis.tools.proxy.caido_api import (
 from metis.tools.proxy.rce_sspp import (
     build_sspp_probes,
 )
+from metis.tools.proxy.tools import group_endpoints_into_workflow_clusters
 from metis.tools.xss.tools import (
     analyze_html_reflection_context,
     extract_js_sinks_and_schemas,
@@ -375,4 +392,199 @@ async def test_phase4_and_5_hypothesis_gates_and_finish_matching() -> None:
     )
     assert valid_res["success"] is True
     assert _is_target_covered_or_ruled_out("idor") is True
+
+
+def test_phase7_waf_challenge_and_session_expiry_watchdog() -> None:
+    """Verify WAF 403 blocks are never classified as 'enforced' and expired JWTs are flagged."""
+    # 1. Cloudflare 403 challenge on attacker probe -> 'waf_challenged', NOT 'enforced'
+    cf_res = analyze_differential_responses(
+        owner_status=200,
+        owner_body='{"id": "doc_99", "secret": "owner_secret_data"}',
+        attacker_status=403,
+        attacker_body="<html><title>Just a moment...</title>__cf_chl_opt</html>",
+        attacker_headers={"cf-mitigated": "challenge", "server": "cloudflare"},
+        owner_canaries=["owner_secret_data"],
+        method="GET",
+    )
+    assert cf_res["verdict"] == "waf_challenged"
+    assert cf_res["waf_provider"] == "Cloudflare"
+    assert cf_res["is_vulnerable"] is False
+
+    # 2. Akamai 403 block page -> 'waf_challenged'
+    ak_diag = classify_waf_or_session_expiry(
+        403,
+        {"Server": "AkamaiGHost"},
+        "Access Denied. Reference #18.2d34.170000",
+    )
+    assert ak_diag["is_waf_challenge"] is True
+    assert ak_diag["waf_provider"] == "Akamai"
+
+    # 3. Expired owner JWT -> 'stale_owner_session'
+    stale_owner = analyze_differential_responses(
+        owner_status=401,
+        owner_body='{"error": "jwt expired"}',
+        attacker_status=403,
+        attacker_body='{"error": "Forbidden"}',
+        method="GET",
+    )
+    assert stale_owner["verdict"] == "stale_owner_session"
+
+    # 4. Expired attacker JWT -> 'stale_attacker_session' (not 'enforced')
+    stale_att = analyze_differential_responses(
+        owner_status=200,
+        owner_body='{"id": "doc_99"}',
+        attacker_status=401,
+        attacker_body='{"error": "token_expired", "message": "Access token expired"}',
+        method="GET",
+    )
+    assert stale_att["verdict"] == "stale_attacker_session"
+
+    # 5. Session refresh extraction & persistence
+    clear_principals()
+    _principals_storage["user_b"] = {
+        "name": "user_b",
+        "auth_headers": {"Authorization": "Bearer old_expired_token"},
+        "cookies": {"sid": "old_cookie"},
+        "sessions_by_origin": {},
+    }
+    nh, nc = _extract_tokens_and_cookies_from_response(
+        {"Set-Cookie": "sid=fresh_cookie_val; Path=/; HttpOnly"},
+        '{"data": {"access_token": "eyJhbGciOiJIUzI1NiJ9.fresh_jwt_token_value"}}',
+    )
+    assert nh["Authorization"].startswith("Bearer eyJhbGci")
+    assert nc["sid"] == "fresh_cookie_val"
+    updated_rec = _apply_principal_session_update(
+        "user_b", nh, nc, "https://api.example.com/v1/login"
+    )
+    assert updated_rec is not None
+    stored = get_principal_record("user_b")
+    assert stored is not None
+    assert stored["auth_headers"]["Authorization"] == nh["Authorization"]
+    assert stored["cookies"]["sid"] == "fresh_cookie_val"
+
+
+@pytest.mark.asyncio
+async def test_phase6_autonomous_workflow_seeder(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify autonomous workflow seeder populates read/write request IDs and ERG entities."""
+    clear_principals()
+    clear_erg()
+    owner_rec = {
+        "name": "user_b",
+        "auth_headers": {"Authorization": "Bearer owner_tok"},
+        "cookies": {},
+        "owned_canaries": [],
+    }
+    _principals_storage["user_b"] = owner_rec
+
+    seq = {"n": 100}
+
+    async def _fake_list_requests(_client: Any, first: int = 40) -> Any:
+        _ = first
+        return None
+
+    async def _fake_replay_send_raw(_client: Any, raw: bytes, connection: Any) -> dict[str, Any]:
+        _ = connection
+        seq["n"] += 1
+        req_str = raw.decode("utf-8", errors="replace")
+        rid = f"seed-req-{seq['n']}"
+        if req_str.startswith("POST "):
+            resp_body = '{"id": "proj_778899", "name": "seeded-project"}'
+            raw_resp = (
+                f"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\n"
+                f"Content-Length: {len(resp_body)}\r\n\r\n{resp_body}"
+            ).encode()
+        else:
+            resp_body = '{"id": "proj_778899", "email": "user_b@example.com"}'
+            raw_resp = (
+                f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                f"Content-Length: {len(resp_body)}\r\n\r\n{resp_body}"
+            ).encode()
+        return {"request_id": rid, "response_raw": raw_resp}
+
+    monkeypatch.setattr(caido_api, "list_requests_with_client", _fake_list_requests)
+    monkeypatch.setattr(caido_api, "replay_send_raw", _fake_replay_send_raw)
+
+    res = await _seed_workflow_traffic_internal(
+        object(),
+        owner_rec=owner_rec,
+        attacker_rec=None,
+        base_url="https://app.example.com",
+        endpoint_paths=["/api/v1/projects/{id}", "/api/v1/users/me"],
+        seed_mutations=True,
+        max_endpoints=5,
+    )
+    assert res["success"] is True
+    assert len(res["seeded_read_request_ids"]) >= 2
+    assert len(res["seeded_write_request_ids"]) >= 1
+    owner_ents = get_entities_for_principal("user_b")
+    assert any(e["id"] == "proj_778899" for e in owner_ents)
+
+
+def test_phase8_business_workflow_clustering() -> None:
+    """Verify sprawling JS endpoints are grouped and ranked into business workflow clusters."""
+    endpoints = [
+        "https://app.example.com/api/v1/organizations/{org_id}/members/invite",
+        "https://app.example.com/api/v1/organizations/{org_id}/roles/grant",
+        "https://app.example.com/api/v1/auth/oauth/callback",
+        "https://app.example.com/api/v1/billing/invoices/{id}/pay",
+        "https://app.example.com/api/v1/webhooks/test-delivery",
+        "https://app.example.com/api/v1/reports/export-pdf",
+    ]
+    clusters = group_endpoints_into_workflow_clusters(
+        endpoints=endpoints,
+        graphql_ops=["mutation InviteOrganizationMember", "mutation ApplyBillingCoupon"],
+        dom_sinks=[{"sink": "innerHTML", "snippet": "el.innerHTML = data"}],
+        pm_handlers=[{"issue": "missing_origin_validation", "snippet": "window.addEventListener"}],
+    )
+    cluster_names = [c["workflow_cluster"] for c in clusters]
+    assert "tenant_org_rbac_workflow" in cluster_names
+    assert "billing_financial_workflow" in cluster_names
+    assert "identity_auth_oauth_workflow" in cluster_names
+    assert "async_ssrf_webhook_export_workflow" in cluster_names
+    assert "client_dom_cspt_postmessage_workflow" in cluster_names
+    # Highest mutation density cluster should be ranked first
+    assert clusters[0]["priority_score"] >= clusters[-1]["priority_score"]
+
+
+def test_phase9_pre_finish_late_oast_callback_sweep() -> None:
+    """Verify unreported delayed OAST callback hits block finish_scan until reported."""
+    cb_tools.clear_callbacks_state()
+    cb_tools._routes["/oob-pdf"] = {
+        "path": "/oob-pdf",
+        "correlation_token": "tok_async_pdf_9911",
+        "transport": "local",
+    }
+    cb_tools._hits.append(
+        {
+            "id": "hit_1",
+            "path": "/oob-pdf",
+            "query": "token=tok_async_pdf_9911",
+            "remote_address": "10.20.30.40",
+            "timestamp": "2026-11-01T15:00:00Z",
+        }
+    )
+
+    class _DummyReportState:
+        def __init__(self, reports: dict[str, dict[str, Any]]) -> None:
+            self.vulnerability_reports = reports
+
+    # 1. No vulnerability report cites 'tok_async_pdf_9911' or '/oob-pdf' -> flagged as unreported!
+    sweep_unreported = _sweep_late_oob_callbacks(_DummyReportState({}))
+    assert sweep_unreported["has_unreported_oob_hits"] is True
+    assert len(sweep_unreported["unreported_hits"]) == 1
+
+    # 2. Once filed in a vulnerability report citing the token/path, sweep passes cleanly!
+    sweep_reported = _sweep_late_oob_callbacks(
+        _DummyReportState(
+            {
+                "vuln-1": {
+                    "title": "Second-Order SSRF in Async PDF Generator",
+                    "poc": "Triggered callback to /oob-pdf?token=tok_async_pdf_9911",
+                }
+            }
+        )
+    )
+    assert sweep_reported["has_unreported_oob_hits"] is False
+    cb_tools.clear_callbacks_state()
+
 

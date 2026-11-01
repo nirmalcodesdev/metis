@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 
 _routes: dict[str, dict[str, Any]] = {}
 _hits: list[dict[str, Any]] = []
+_acknowledged_hit_keys: set[str] = set()
 _callbacks_lock = threading.RLock()
 _callbacks_path: Path | None = None
 _server: asyncio.AbstractServer | None = None
@@ -74,6 +75,7 @@ def clear_callbacks_state() -> None:
     with _callbacks_lock:
         _routes.clear()
         _hits.clear()
+        _acknowledged_hit_keys.clear()
         if _interactsh_client is not None:
             try:
                 _interactsh_client.close()
@@ -455,3 +457,93 @@ def check_callback_hits(
             "hits": items,
         }
     )
+
+
+def _hit_identifiers(hit: dict[str, Any], routes: dict[str, dict[str, Any]]) -> list[str]:
+    """Extract correlation tokens, paths, and IDs identifying a callback hit."""
+    ids: list[str] = []
+    for k in ("correlation_token", "full_id", "id"):
+        val = str(hit.get(k) or "").strip().lower()
+        if val and val not in ids:
+            ids.append(val)
+    q_str = str(hit.get("query") or "").strip()
+    if q_str:
+        parsed_q = parse_qs(q_str)
+        for t_val in parsed_q.get("token", []):
+            tok = str(t_val).strip().lower()
+            if tok and tok not in ids:
+                ids.append(tok)
+    path_str = str(hit.get("path") or "").strip()
+    if path_str and path_str != "/":
+        norm_p = path_str.lower()
+        if norm_p not in ids:
+            ids.append(norm_p)
+        route_cfg = routes.get(path_str) or routes.get(norm_p)
+        if isinstance(route_cfg, dict):
+            r_tok = str(route_cfg.get("correlation_token") or "").strip().lower()
+            if r_tok and r_tok not in ids:
+                ids.append(r_tok)
+    for route_cfg in routes.values():
+        r_tok = str(route_cfg.get("correlation_token") or "").strip().lower()
+        if (
+            r_tok
+            and r_tok not in ids
+            and (
+                r_tok in str(hit.get("full_id") or "").lower()
+                or r_tok in str(hit.get("query") or "").lower()
+                or r_tok in str(hit.get("path") or "").lower()
+                or r_tok in str(hit.get("body") or "").lower()
+            )
+        ):
+            ids.append(r_tok)
+    return ids
+
+
+def acknowledge_callback_hits(tokens_or_paths: list[str] | None = None) -> None:
+    """Mark specific callback correlation tokens or paths as reviewed/acknowledged."""
+    with _callbacks_lock:
+        if tokens_or_paths is None:
+            for h in _hits:
+                for ident in _hit_identifiers(h, _routes):
+                    _acknowledged_hit_keys.add(ident)
+        else:
+            for item in tokens_or_paths:
+                val = str(item or "").strip().lower()
+                if val:
+                    _acknowledged_hit_keys.add(val)
+
+
+def sweep_all_pending_callbacks(
+    reported_texts: list[str] | None = None,
+    poll_remote: bool = True,
+) -> dict[str, Any]:
+    """Perform a final global OAST callback sweep across all registered routes and hits.
+
+    Detects delayed/asynchronous Out-of-Band (HTTP/DNS) callbacks (e.g. from background
+    Celery/Sidekiq/PDF/webhook workers) that arrived after subagents exited and have not
+    been cited in any vulnerability report.
+    """
+    all_hits = get_recorded_hits(poll_remote=poll_remote)
+    with _callbacks_lock:
+        routes_snapshot = {k: dict(v) for k, v in _routes.items()}
+        acked_snapshot = set(_acknowledged_hit_keys)
+
+    combined_reports = "\n".join(str(t) for t in (reported_texts or [])).lower()
+    unreported_hits: list[dict[str, Any]] = []
+
+    for hit in all_hits:
+        idents = _hit_identifiers(hit, routes_snapshot)
+        is_accounted = False
+        for ident in idents:
+            if ident in acked_snapshot or (ident and len(ident) >= 4 and ident in combined_reports):
+                is_accounted = True
+                break
+        if not is_accounted:
+            unreported_hits.append(hit)
+
+    return {
+        "total_registered_routes": len(routes_snapshot),
+        "total_hits": len(all_hits),
+        "unreported_hits": unreported_hits,
+        "has_unreported_oob_hits": len(unreported_hits) > 0,
+    }

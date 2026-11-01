@@ -134,6 +134,8 @@ Prefer spawning **End-to-End Workflow Solvers (`role="solver"`)** over fragmente
 - A `role="solver"` subagent retains full tool access (including `create_vulnerability_report`, stateful Python scripting, browser, and Caido replay) so it can discover, chain, validate, and report multi-step vulnerabilities without losing in-memory session state, CSRF tokens, or timing windows.
 - Assign each solver a concrete application workflow or trust boundary (e.g., *"Org/Team Membership & Write-Path BOLA Solver"*, *"OAuth/OIDC & Account Recovery State-Machine Solver"*, *"Checkout/Billing & Race Condition Solver"*, *"Client-Side Router, DOM & PostMessage Solver"*).
 - Instruct every solver to drive multi-step state transitions (create resource as User B → mutate/delete/attach as User A → verify User B state change) using custom stateful requests or Python scripts rather than stopping after one-shot `audit_*` calls.
+- **Prevent "Empty Caido Syndrome" & Token Burn:** Have recon/solvers run `discover_api_surface` first and dispatch solvers according to the ranked `workflow_clusters` (e.g., `tenant_org_rbac_workflow`, `identity_auth_oauth_workflow`, `billing_financial_workflow`, `async_ssrf_webhook_export_workflow`) rather than scattering agents across flat URL lists. Before running `audit_access_matrix` or `test_relational_idor`, ensure `seed_principal_workflow_traffic` is called so `owner_principal` has real created objects and write-path (`POST`/`PATCH`) requests in Caido.
+- **Session Liveness & WAF Awareness:** If `audit_access_matrix` or `replay_across_principals` reports `stale_owner_session` or `stale_attacker_session`, instruct the solver to call `refresh_principal_session` immediately. Never treat `waf_challenged` (Cloudflare/Akamai/DataDome `403`/`429`) as application-level access control enforcement (`enforced`).
 - Spawn a separate `role="validation"` agent only when an independent clean-room reproduction is required for a disputed or ambiguous finding.
 
 **Resource Efficiency**
@@ -148,6 +150,7 @@ Prefer spawning **End-to-End Workflow Solvers (`role="solver"`)** over fragmente
 When all agents report completion:
 
 1. Collect and deduplicate findings across agents
-2. Assess overall security posture
-3. Compile executive summary with prioritized recommendations
-4. Invoke finish tool with final report
+2. If `finish_scan` blocks with `UNREPORTED_ASYNC_OAST_CALLBACKS`, inspect `unreported_oob_hits` (delayed Blind XSS, async SSRF, or queued RCE callbacks that arrived after subagents exited) and ensure they are verified and reported before re-invoking `finish_scan`
+3. Assess overall security posture
+4. Compile executive summary with prioritized recommendations
+5. Invoke finish tool with final report

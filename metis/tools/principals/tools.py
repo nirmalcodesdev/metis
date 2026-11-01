@@ -10,11 +10,13 @@ filtering out public-endpoint and empty-collection false positives.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
 import logging
 import re
+import secrets
 import struct
 import tempfile
 import threading
@@ -598,7 +600,111 @@ def _classify_2xx_probe(  # noqa: PLR0911
     return None
 
 
-def analyze_differential_responses(
+def classify_waf_or_session_expiry(
+    status_code: int,
+    headers: dict[str, Any] | None = None,
+    body: str | None = None,
+) -> dict[str, Any]:
+    """Fingerprint WAF/anti-bot challenges and expired session tokens vs app-level authz."""
+    hdr_map = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+    lower_body = (body or "").lower()
+
+    # 1. WAF / Anti-Bot Challenge Fingerprinting
+    waf_provider: str | None = None
+    waf_reason: str | None = None
+    cf_mitigated = hdr_map.get("cf-mitigated", "").lower()
+    server_hdr = hdr_map.get("server", "").lower()
+
+    if "challenge" in cf_mitigated or (
+        status_code in (403, 429, 503)
+        and (
+            "just a moment..." in lower_body
+            or "__cf_chl_" in lower_body
+            or "cf-chl-bypass" in lower_body
+            or "attention required! | cloudflare" in lower_body
+            or "error code: 1020" in lower_body
+            or "error code: 1015" in lower_body
+        )
+    ):
+        waf_provider = "Cloudflare"
+        waf_reason = "Cloudflare challenge/mitigation page"
+    elif status_code in (403, 429, 503) and (
+        "akamaighost" in server_hdr
+        or ("access denied" in lower_body and "reference #" in lower_body)
+        or "edgesuite.net" in lower_body
+    ):
+        waf_provider = "Akamai"
+        waf_reason = "Akamai Ghost edge block page"
+    elif status_code in (403, 429, 503) and (
+        "x-datadome" in hdr_map
+        or "x-datadome-cid" in hdr_map
+        or "captcha-delivery.com" in lower_body
+    ):
+        waf_provider = "DataDome"
+        waf_reason = "DataDome anti-bot challenge"
+    elif status_code in (403, 429, 503) and (
+        "_pxappid" in lower_body or "px-captcha" in lower_body
+    ):
+        waf_provider = "PerimeterX"
+        waf_reason = "PerimeterX/HUMAN bot challenge"
+    elif status_code in (403, 429, 503) and (
+        "waf" in hdr_map.get("x-amzn-errortype", "").lower()
+        or "x-amzn-waf-action" in hdr_map
+        or ("the request could not be satisfied" in lower_body and "cloudfront" in lower_body)
+    ):
+        waf_provider = "AWS WAF"
+        waf_reason = "AWS WAF / CloudFront edge block"
+    elif status_code == 429:
+        waf_provider = "RateLimiter"
+        waf_reason = "HTTP 429 Too Many Requests rate limiting"
+
+    if waf_provider is not None:
+        return {
+            "is_waf_challenge": True,
+            "waf_provider": waf_provider,
+            "is_session_expired": False,
+            "reason": waf_reason,
+        }
+
+    # 2. Session / JWT Expiration Fingerprinting
+    www_auth = hdr_map.get("www-authenticate", "").lower()
+    expired_sigs = (
+        "jwt expired",
+        "token_expired",
+        "token has expired",
+        "session_expired",
+        "session has expired",
+        "access token expired",
+        "id token has expired",
+        "signature has expired",
+        "invalid_token",
+    )
+    if status_code in (401, 403):
+        if "invalid_token" in www_auth or "expired" in www_auth:
+            return {
+                "is_waf_challenge": False,
+                "waf_provider": None,
+                "is_session_expired": True,
+                "reason": f"WWW-Authenticate header indicates expired/invalid token ({www_auth})",
+            }
+        for sig in expired_sigs:
+            if sig in lower_body:
+                return {
+                    "is_waf_challenge": False,
+                    "waf_provider": None,
+                    "is_session_expired": True,
+                    "reason": f"Response body contains session expiration marker '{sig}'",
+                }
+
+    return {
+        "is_waf_challenge": False,
+        "waf_provider": None,
+        "is_session_expired": False,
+        "reason": None,
+    }
+
+
+def analyze_differential_responses(  # noqa: PLR0911
     *,
     owner_status: int,
     owner_body: str,
@@ -611,6 +717,8 @@ def analyze_differential_responses(
     target_has_owner_id: bool = False,
     post_mutation_owner_status: int | None = None,
     post_mutation_owner_body: str | None = None,
+    owner_headers: dict[str, Any] | None = None,
+    attacker_headers: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Deterministically classify a cross-principal authorization probe.
 
@@ -618,10 +726,80 @@ def analyze_differential_responses(
     1. Enforced authorization (401/403/404 or missing owner data).
     2. Silent filtering false positives (200 OK with empty array/null).
     3. Public resource false positives (unauthenticated request receives same data).
+    4. WAF/Anti-Bot challenges (Cloudflare/Akamai/DataDome/AWS WAF 403/429/503) and
+       mid-scan session/JWT expiration (`stale_owner_session` / `stale_attacker_session`).
     """
     canaries = [c.strip() for c in (owner_canaries or []) if c and c.strip()]
     leaked_canaries = [c for c in canaries if c in (attacker_body or "")]
     unauth_canaries = [c for c in canaries if unauth_body is not None and c in (unauth_body or "")]
+
+    owner_diag = classify_waf_or_session_expiry(owner_status, owner_headers, owner_body)
+    attacker_diag = classify_waf_or_session_expiry(attacker_status, attacker_headers, attacker_body)
+
+    if owner_diag["is_waf_challenge"]:
+        return {
+            "verdict": "waf_challenged",
+            "is_vulnerable": False,
+            "waf_provider": owner_diag["waf_provider"],
+            "reason": (
+                f"Owner baseline probe was intercepted by {owner_diag['waf_provider']} "
+                f"({owner_diag['reason']}) with HTTP {owner_status}."
+            ),
+            "bypass_advisory": (
+                "WAF/rate-limit challenge detected. Use harvest_browser_telemetry_cookies or "
+                "generate_waf_evasion_variants before re-testing."
+            ),
+            "leaked_canaries": [],
+        }
+
+    if attacker_diag["is_waf_challenge"]:
+        return {
+            "verdict": "waf_challenged",
+            "is_vulnerable": False,
+            "waf_provider": attacker_diag["waf_provider"],
+            "reason": (
+                f"Attacker probe was intercepted by {attacker_diag['waf_provider']} "
+                f"({attacker_diag['reason']}) with HTTP {attacker_status}. This is an edge WAF "
+                "challenge, NOT application-level RBAC/BOLA enforcement."
+            ),
+            "bypass_advisory": (
+                "Do NOT mark this endpoint as enforced! Edge WAF intercepted the probe. "
+                "Harvest clearance cookies or adjust request headers/pacing."
+            ),
+            "leaked_canaries": [],
+        }
+
+    norm_method = (method or "GET").strip().upper()
+    if owner_diag["is_session_expired"] or (owner_status == 401 and norm_method != "DELETE"):
+        return {
+            "verdict": "stale_owner_session",
+            "is_vulnerable": False,
+            "reason": (
+                f"Owner baseline probe failed with HTTP {owner_status} "
+                f"({owner_diag.get('reason') or 'owner session/JWT expired or unauthorized'}). "
+                "Cannot evaluate cross-principal access control with an expired owner session."
+            ),
+            "remediation_hint": (
+                "Call refresh_principal_session for the owner principal to renew expired "
+                "JWT/cookies before re-running BOLA/IDOR checks."
+            ),
+            "leaked_canaries": [],
+        }
+
+    if attacker_diag["is_session_expired"]:
+        return {
+            "verdict": "stale_attacker_session",
+            "is_vulnerable": False,
+            "reason": (
+                f"Attacker probe failed due to expired session/JWT ({attacker_diag['reason']}) "
+                f"with HTTP {attacker_status}. An expired token does not prove authorization is enforced."
+            ),
+            "remediation_hint": (
+                "Call refresh_principal_session for the attacker principal to renew its session "
+                "before testing cross-account access."
+            ),
+            "leaked_canaries": [],
+        }
 
     if attacker_status in {401, 403, 404}:
         res = {
@@ -1291,6 +1469,7 @@ async def replay_across_principals(
                     "request_id": replay_res.get("request_id"),
                     "session_id": replay_res.get("session_id"),
                     "status_code": int(parsed_resp.get("status_code") or 0),
+                    "headers": dict(parsed_resp.get("headers") or {}),
                     "body": str(parsed_resp.get("body") or ""),
                     "length": int(parsed_resp.get("length") or 0),
                     "error": replay_res.get("error"),
@@ -1301,6 +1480,7 @@ async def replay_across_principals(
                     "request_id": None,
                     "session_id": None,
                     "status_code": 0,
+                    "headers": {},
                     "body": "",
                     "length": 0,
                     "error": str(exc),
@@ -1314,6 +1494,14 @@ async def replay_across_principals(
             post_owner_probe = owner_probe
         else:
             owner_probe = await _send_for(owner_rec)
+            owner_diag = classify_waf_or_session_expiry(
+                owner_probe["status_code"], owner_probe.get("headers"), owner_probe["body"]
+            )
+            if owner_diag["is_session_expired"] or owner_probe["status_code"] == 401:
+                refreshed = await _try_auto_refresh_principal(caido_client, owner_rec, full_url)
+                if refreshed is not None:
+                    owner_rec.update(refreshed)
+                    owner_probe = await _send_for(owner_rec)
             attacker_probe = await _send_for(attacker_rec)
             unauth_probe = await _send_for(None) if include_unauth else None
             post_owner_probe = None
@@ -1371,6 +1559,8 @@ async def replay_across_principals(
         post_mutation_owner_body=(
             post_owner_data["body"] if post_owner_data else None
         ),
+        owner_headers=probes["owner"].get("headers"),
+        attacker_headers=probes["attacker"].get("headers"),
     )
     exchange_ids = [
         rid
@@ -1495,6 +1685,7 @@ async def _audit_single_request(
             return {
                 "request_id": replay_res.get("request_id"),
                 "status_code": int(parsed_resp.get("status_code") or 0),
+                "headers": dict(parsed_resp.get("headers") or {}),
                 "body": str(parsed_resp.get("body") or ""),
                 "length": int(parsed_resp.get("length") or 0),
                 "error": replay_res.get("error"),
@@ -1506,6 +1697,7 @@ async def _audit_single_request(
             return {
                 "request_id": None,
                 "status_code": 0,
+                "headers": {},
                 "body": "",
                 "length": 0,
                 "error": str(exc),
@@ -1520,6 +1712,14 @@ async def _audit_single_request(
         post_owner_probe: dict[str, Any] | None = owner_probe
     else:
         owner_probe = await _send_for(owner_rec)
+        owner_diag = classify_waf_or_session_expiry(
+            owner_probe["status_code"], owner_probe.get("headers"), owner_probe["body"]
+        )
+        if owner_diag["is_session_expired"] or owner_probe["status_code"] == 401:
+            refreshed = await _try_auto_refresh_principal(caido_client, owner_rec, full_url)
+            if refreshed is not None:
+                owner_rec.update(refreshed)
+                owner_probe = await _send_for(owner_rec)
         # Auto-harvest entities and private canaries from the owner baseline response
         if owner_probe["status_code"] in range(200, 300) and owner_probe["body"]:
             harvested_entities, harvested_canaries = extract_entities_from_payload(
@@ -1588,6 +1788,8 @@ async def _audit_single_request(
         post_mutation_owner_body=(
             post_owner_probe["body"] if post_owner_probe else None
         ),
+        owner_headers=owner_probe.get("headers"),
+        attacker_headers=attacker_probe.get("headers"),
     )
     exchange_ids = [
         rid
@@ -1629,6 +1831,8 @@ async def _audit_single_request(
                 owner_canaries=canaries,
                 method=req_method,
                 target_has_owner_id=True,
+                owner_headers=owner_probe.get("headers"),
+                attacker_headers=hybrid_probe.get("headers"),
             )
             if hybrid_analysis.get("is_vulnerable", False):
                 analysis = hybrid_analysis
@@ -1675,7 +1879,8 @@ async def audit_access_matrix(
     properly enforced endpoints, and public resources.
 
     Args:
-        request_ids: List of Caido request IDs to audit (up to 50 per call).
+        request_ids: List of Caido request IDs to audit (up to 50 per call). If empty,
+            automatically seeds workflow traffic for ``owner_principal`` from discovered routes.
         owner_principal: Registered name of the resource owner (e.g. ``user_b``).
         attacker_principal: Registered name of the cross-account tester (e.g. ``user_a``).
         include_unauth: Whether to send unauthenticated replays to rule out public endpoints.
@@ -1713,6 +1918,27 @@ async def audit_access_matrix(
             canaries.append(cand)
 
     capped_ids = [str(rid).strip() for rid in (request_ids or []) if str(rid).strip()][:50]
+    if not capped_ids:
+        try:
+            seed_res = await _caido_call(
+                client,
+                lambda c: _seed_workflow_traffic_internal(
+                    c,
+                    owner_rec=owner_rec,
+                    attacker_rec=attacker_rec,
+                    base_url="",
+                    endpoint_paths=None,
+                    seed_mutations=True,
+                    max_endpoints=15,
+                ),
+            )
+            capped_ids = list(seed_res.get("all_seeded_request_ids") or [])[:50]
+            for c_item in seed_res.get("canaries_registered") or []:
+                if c_item not in canaries:
+                    canaries.append(c_item)
+        except Exception as seed_exc:  # noqa: BLE001
+            logger.debug("Auto-seeding in audit_access_matrix failed: %s", seed_exc)
+
     if not capped_ids:
         return json.dumps({"success": False, "error": "No request_ids provided to audit"})
 
@@ -1767,6 +1993,14 @@ async def audit_access_matrix(
             "attacker_denied",
         }
     ]
+    waf_challenged_endpoints = [
+        r for r in matrix_results if r["verdict"] == "waf_challenged"
+    ]
+    stale_session_endpoints = [
+        r
+        for r in matrix_results
+        if r["verdict"] in {"stale_owner_session", "stale_attacker_session"}
+    ]
     public_endpoints = [
         r
         for r in matrix_results
@@ -1780,12 +2014,22 @@ async def audit_access_matrix(
         and r not in enforced_endpoints
         and r not in public_endpoints
         and r not in failed_endpoints
+        and r not in waf_challenged_endpoints
+        and r not in stale_session_endpoints
     ]
 
     summary_parts = [
         f"Audited {len(matrix_results)} endpoint(s): {len(vulnerable_endpoints)} vulnerable "
         f"(BOLA/IDOR), {len(enforced_endpoints)} enforced, {len(public_endpoints)} public."
     ]
+    if waf_challenged_endpoints:
+        summary_parts.append(
+            f" {len(waf_challenged_endpoints)} intercepted by edge WAF (not app-enforced)."
+        )
+    if stale_session_endpoints:
+        summary_parts.append(
+            f" {len(stale_session_endpoints)} had expired/stale principal sessions."
+        )
     if failed_endpoints:
         summary_parts.append(f" {len(failed_endpoints)} failed with transport/network errors.")
     summary = "".join(summary_parts)
@@ -1798,6 +2042,8 @@ async def audit_access_matrix(
             "total_audited": len(matrix_results),
             "vulnerable_endpoints": vulnerable_endpoints,
             "enforced_endpoints": enforced_endpoints,
+            "waf_challenged_endpoints": waf_challenged_endpoints,
+            "stale_session_endpoints": stale_session_endpoints,
             "public_endpoints": public_endpoints,
             "failed_endpoints": failed_endpoints,
             "inconclusive_endpoints": inconclusive_endpoints,
@@ -2139,4 +2385,514 @@ async def test_relational_idor(
 
     if res is None:
         return json.dumps({"success": False, "error": f"Request {request_id} not found in Caido"})
+    return json.dumps(res, ensure_ascii=False, default=str)
+
+
+def _extract_tokens_and_cookies_from_response(
+    headers: dict[str, Any] | None,
+    body: str | None,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Extract fresh Authorization/Bearer tokens and Set-Cookie values from a login/refresh response."""
+    new_headers: dict[str, str] = {}
+    new_cookies: dict[str, str] = {}
+    for hk, hv in (headers or {}).items():
+        if str(hk).lower() == "set-cookie" and hv:
+            for part in str(hv).split("\n"):
+                cookie_pair = part.split(";", 1)[0].strip()
+                if "=" in cookie_pair:
+                    ck, cv = cookie_pair.split("=", 1)
+                    if ck.strip() and cv.strip():
+                        new_cookies[ck.strip()] = cv.strip()
+
+    if body and body.strip():
+        try:
+            parsed = json.loads(body)
+            if isinstance(parsed, dict):
+                candidates = [parsed]
+                if isinstance(parsed.get("data"), dict):
+                    candidates.append(parsed["data"])
+                if isinstance(parsed.get("session"), dict):
+                    candidates.append(parsed["session"])
+                for d in candidates:
+                    for key in ("access_token", "accessToken", "token", "id_token", "jwt"):
+                        val = d.get(key)
+                        if isinstance(val, str) and len(val.strip()) >= 12:
+                            tok = val.strip()
+                            new_headers["Authorization"] = (
+                                tok if tok.lower().startswith("bearer ") else f"Bearer {tok}"
+                            )
+                            break
+                    csrf_val = d.get("csrf_token") or d.get("csrfToken")
+                    if isinstance(csrf_val, str) and csrf_val.strip():
+                        new_headers["X-CSRF-Token"] = csrf_val.strip()
+        except (json.JSONDecodeError, TypeError, ValueError):
+            pass
+    return new_headers, new_cookies
+
+
+def _apply_principal_session_update(
+    principal_name: str,
+    new_headers: dict[str, str],
+    new_cookies: dict[str, str],
+    origin_url: str = "",
+) -> dict[str, Any] | None:
+    """Persist refreshed headers/cookies into the principal vault."""
+    norm_name = (principal_name or "").strip().lower()
+    origin_host = normalize_origin_host(origin_url)
+    now = datetime.now(UTC).isoformat()
+    with _principals_lock:
+        rec = _principals_storage.get(norm_name)
+        if rec is None:
+            return None
+        merged_hdrs = dict(rec.get("auth_headers") or {})
+        merged_hdrs.update(new_headers)
+        merged_cookies = dict(rec.get("cookies") or {})
+        merged_cookies.update(new_cookies)
+        rec["auth_headers"] = merged_hdrs
+        rec["cookies"] = merged_cookies
+        rec["updated_at"] = now
+        if origin_host:
+            origins = dict(rec.get("sessions_by_origin") or {})
+            prev_orig = dict(origins.get(origin_host) or {})
+            oh = dict(prev_orig.get("auth_headers") or {})
+            oh.update(new_headers)
+            oc = dict(prev_orig.get("cookies") or {})
+            oc.update(new_cookies)
+            origins[origin_host] = {
+                "origin": origin_host,
+                "auth_headers": oh,
+                "cookies": oc,
+                "updated_at": now,
+            }
+            rec["sessions_by_origin"] = origins
+        _principals_storage[norm_name] = rec
+        _persist_locked()
+        return dict(rec)
+
+
+async def _try_auto_refresh_principal(
+    caido_client: Any,
+    principal_rec: dict[str, Any],
+    target_url: str = "",
+    login_url: str = "",
+    refresh_request_id: str = "",
+) -> dict[str, Any] | None:
+    """Attempt to refresh an expired principal session via login replay or Caido traffic."""
+    p_name = str(principal_rec.get("name") or "")
+    req_id = refresh_request_id.strip() or str(principal_rec.get("refresh_request_id") or "").strip()
+
+    # 1. Replay explicit refresh_request_id if available
+    if req_id:
+        orig = await caido_api.get_request_with_client(caido_client, req_id, part="request")
+        if orig is not None and getattr(orig.request, "raw", None) is not None:
+            raw_str = orig.request.raw.decode("utf-8", errors="replace")
+            comp = caido_api.parse_raw_request(raw_str)
+            r_url = caido_api.full_url_from_components(orig.request, comp, {})
+            conn, raw_bytes = caido_api.build_raw_request(
+                method=comp["method"],
+                url=r_url,
+                headers=comp["headers"],
+                body=comp["body"],
+            )
+            rep = await caido_api.replay_send_raw(caido_client, raw=raw_bytes, connection=conn)
+            parsed = caido_api.parse_raw_response(rep.get("response_raw")) or {}
+            if 200 <= int(parsed.get("status_code") or 0) < 300:
+                nh, nc = _extract_tokens_and_cookies_from_response(
+                    parsed.get("headers"), str(parsed.get("body") or "")
+                )
+                if nh or nc:
+                    return _apply_principal_session_update(p_name, nh, nc, target_url or r_url)
+
+    # 2. Synthesize credentials login if login_url (or inferred origin login) + username/password exist
+    username = str(principal_rec.get("username") or "").strip()
+    password = str(principal_rec.get("password") or "").strip()
+    totp_secret = str(principal_rec.get("totp_secret") or "").strip()
+    resolved_login_url = login_url.strip()
+    if not resolved_login_url and username and password and target_url:
+        sp = urlsplit(target_url)
+        if sp.scheme and sp.netloc:
+            resolved_login_url = f"{sp.scheme}://{sp.netloc}/api/v1/auth/login"
+
+    if resolved_login_url and username and password:
+        login_payload: dict[str, Any] = {
+            "username": username,
+            "email": username,
+            "password": password,
+        }
+        if totp_secret:
+            with contextlib.suppress(Exception):
+                login_payload["totp"] = str(compute_totp(totp_secret)["code"])
+                login_payload["otp"] = login_payload["totp"]
+        conn, raw_bytes = caido_api.build_raw_request(
+            method="POST",
+            url=resolved_login_url,
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            body=json.dumps(login_payload),
+        )
+        rep = await caido_api.replay_send_raw(caido_client, raw=raw_bytes, connection=conn)
+        parsed = caido_api.parse_raw_response(rep.get("response_raw")) or {}
+        if 200 <= int(parsed.get("status_code") or 0) < 300:
+            nh, nc = _extract_tokens_and_cookies_from_response(
+                parsed.get("headers"), str(parsed.get("body") or "")
+            )
+            if nh or nc:
+                return _apply_principal_session_update(
+                    p_name, nh, nc, target_url or resolved_login_url
+                )
+
+    return None
+
+
+@function_tool(timeout=90, strict_mode=False)
+async def refresh_principal_session(
+    ctx: RunContextWrapper,
+    principal_name: str,
+    login_url: str = "",
+    refresh_request_id: str = "",
+) -> str:
+    """Refresh an expired or stale principal session (JWT/cookies) mid-scan.
+
+    When ``audit_access_matrix`` or ``replay_across_principals`` reports
+    ``stale_owner_session`` or ``stale_attacker_session`` (e.g. a 15-minute JWT expired
+    mid-scan), call this tool to automatically re-authenticate using a captured refresh/login
+    ``refresh_request_id`` or stored ``username``/``password``/``totp_secret`` against ``login_url``,
+    updating the principal's ``Authorization`` header and ``Cookie`` jar in place.
+
+    Args:
+        ctx: SDK run context.
+        principal_name: Registered principal name (e.g. ``user_b`` or ``user_a``).
+        login_url: Optional login or token refresh endpoint URL (e.g. ``https://app.target.com/api/auth/login``).
+        refresh_request_id: Optional Caido request ID of a captured login or token-refresh request.
+    """
+    rec = get_principal_record(principal_name)
+    if rec is None:
+        return json.dumps(
+            {"success": False, "error": f"Principal '{principal_name}' is not registered."}
+        )
+    client = await _ctx_client(ctx)
+    if client is None:
+        return json.dumps({"success": False, "error": "Caido client not available in run context"})
+
+    try:
+        updated = await _caido_call(
+            client,
+            lambda c: _try_auto_refresh_principal(
+                c,
+                rec,
+                target_url=login_url,
+                login_url=login_url,
+                refresh_request_id=refresh_request_id,
+            ),
+        )
+    except Exception as exc:  # noqa: BLE001
+        return json.dumps({"success": False, "error": f"refresh_principal_session failed: {exc}"})
+
+    if updated is None:
+        return json.dumps(
+            {
+                "success": False,
+                "principal": rec["name"],
+                "error": (
+                    "Could not automatically refresh session. Provide a valid refresh_request_id, "
+                    "login_url with stored username/password, or register fresh headers via register_principal."
+                ),
+            }
+        )
+    return json.dumps(
+        {
+            "success": True,
+            "principal": updated["name"],
+            "updated_at": updated.get("updated_at"),
+            "has_authorization_header": any(
+                k.lower() == "authorization" for k in (updated.get("auth_headers") or {})
+            ),
+            "cookie_count": len(updated.get("cookies") or {}),
+        },
+        ensure_ascii=False,
+        default=str,
+    )
+
+
+_DEFAULT_SEED_COLLECTION_PATHS: tuple[str, ...] = (
+    "/api/v1/me",
+    "/api/v1/users/me",
+    "/api/v1/profile",
+    "/api/v1/projects",
+    "/api/v1/organizations",
+    "/api/v1/workspaces",
+    "/api/v1/documents",
+    "/api/v1/items",
+    "/api/v1/webhooks",
+)
+
+_ID_SEGMENT_PLACEHOLDER_RE = re.compile(
+    r"/(?:\{[a-zA-Z0-9_]+\}|:[a-zA-Z0-9_]+|<[a-zA-Z0-9_:]+>|[0-9]{1,12}|[0-9a-fA-F-]{36})(?=/|$)"
+)
+
+
+def _normalize_seed_collection_paths(
+    base_url: str,
+    endpoint_paths: list[str] | None,
+    discovered_urls: list[str],
+    max_endpoints: int,
+) -> list[str]:
+    """Build deduplicated full collection/profile URLs for workflow seeding."""
+    raw_candidates: list[str] = [
+        str(p).strip() for p in (endpoint_paths or []) if p and str(p).strip()
+    ]
+    raw_candidates.extend(discovered_urls)
+
+    inferred_base = (base_url or "").strip().rstrip("/")
+    if not inferred_base:
+        for u in raw_candidates:
+            sp = urlsplit(u)
+            if sp.scheme and sp.netloc:
+                inferred_base = f"{sp.scheme}://{sp.netloc}"
+                break
+
+    if not raw_candidates and inferred_base:
+        raw_candidates.extend(_DEFAULT_SEED_COLLECTION_PATHS)
+
+    normalized_urls: list[str] = []
+    for item in raw_candidates:
+        clean = item.strip()
+        if not clean:
+            continue
+        if clean.startswith(("http://", "https://")):
+            sp = urlsplit(clean)
+            origin = f"{sp.scheme}://{sp.netloc}"
+            path = sp.path or "/"
+        elif inferred_base:
+            origin = inferred_base
+            path = clean if clean.startswith("/") else f"/{clean}"
+        else:
+            continue
+
+        # Exclude static assets
+        if path.lower().endswith((".js", ".css", ".png", ".svg", ".woff", ".woff2", ".ico", ".map")):
+            continue
+
+        # Normalize parameterized paths (e.g. /api/v1/projects/{id} -> /api/v1/projects)
+        coll_path = _ID_SEGMENT_PLACEHOLDER_RE.sub("", path).rstrip("/") or "/"
+        full_coll_url = f"{origin}{coll_path}"
+        if full_coll_url not in normalized_urls:
+            normalized_urls.append(full_coll_url)
+        if len(normalized_urls) >= max_endpoints:
+            break
+    return normalized_urls
+
+
+async def _seed_workflow_traffic_internal(
+    caido_client: Any,
+    *,
+    owner_rec: dict[str, Any],
+    attacker_rec: dict[str, Any] | None,
+    base_url: str,
+    endpoint_paths: list[str] | None,
+    seed_mutations: bool,
+    max_endpoints: int,
+) -> dict[str, Any]:
+    """Actively seed authenticated read/write workflow traffic for owner_principal into Caido."""
+    discovered_urls: list[str] = []
+    try:
+        listing = await caido_api.list_requests_with_client(caido_client, first=40)
+        edges = getattr(getattr(listing, "requests", None), "edges", None) or []
+        for edge in edges:
+            node = getattr(edge, "node", None)
+            if node is None:
+                continue
+            host = getattr(node, "host", "") or ""
+            path = getattr(node, "path", "") or "/"
+            is_tls = getattr(node, "is_tls", True)
+            port = getattr(node, "port", 443 if is_tls else 80)
+            if host:
+                scheme = "https" if is_tls else "http"
+                port_s = (
+                    f":{port}"
+                    if (is_tls and port != 443) or (not is_tls and port != 80)
+                    else ""
+                )
+                discovered_urls.append(f"{scheme}://{host}{port_s}{path}")
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Caido history listing during workflow seeding failed: %s", exc)
+
+    target_urls = _normalize_seed_collection_paths(
+        base_url=base_url,
+        endpoint_paths=endpoint_paths,
+        discovered_urls=discovered_urls,
+        max_endpoints=max(1, min(50, max_endpoints)),
+    )
+
+    seeded_read_ids: list[str] = []
+    seeded_write_ids: list[str] = []
+    entities_harvested: list[dict[str, Any]] = []
+    canaries_registered: list[str] = []
+
+    async def _send_seed_req(
+        rec: dict[str, Any],
+        method: str,
+        url: str,
+        body: str | None = None,
+    ) -> dict[str, Any]:
+        base_hdrs = {
+            "Accept": "application/json, text/plain, */*",
+            "User-Agent": "Mozilla/5.0 (Security-Audit-Workflow-Seeder)",
+        }
+        if body is not None:
+            base_hdrs["Content-Type"] = "application/json"
+        hdrs = _overlay_principal_headers(base_hdrs, rec, target_url=url)
+        conn, raw_bytes = caido_api.build_raw_request(
+            method=method,
+            url=url,
+            headers=hdrs,
+            body=body or "",
+        )
+        rep = await caido_api.replay_send_raw(caido_client, raw=raw_bytes, connection=conn)
+        parsed = caido_api.parse_raw_response(rep.get("response_raw")) or {}
+        return {
+            "request_id": rep.get("request_id"),
+            "status_code": int(parsed.get("status_code") or 0),
+            "body": str(parsed.get("body") or ""),
+        }
+
+    def _harvest_from_seed_response(p_name: str, url: str, resp_body: str) -> list[str]:
+        found_ids: list[str] = []
+        if not resp_body:
+            return found_ids
+        ents, cans = extract_entities_from_payload(url, resp_body)
+        for ent in ents:
+            add_entity(p_name, ent["entity_type"], ent["entity_id"])
+            entities_harvested.append(
+                {
+                    "principal": p_name,
+                    "entity_type": ent["entity_type"],
+                    "entity_id": ent["entity_id"],
+                }
+            )
+            found_ids.append(str(ent["entity_id"]))
+            if ent["entity_id"] not in canaries_registered and p_name == owner_rec["name"]:
+                _add_principal_canary(p_name, ent["entity_id"])
+                canaries_registered.append(ent["entity_id"])
+        for can in cans:
+            _add_principal_canary(p_name, can)
+            if can not in canaries_registered and p_name == owner_rec["name"]:
+                canaries_registered.append(can)
+        return found_ids
+
+    for url in target_urls:
+        # 1. Seed GET collection/profile request as owner
+        get_res = await _send_seed_req(owner_rec, "GET", url)
+        if get_res.get("request_id") and 200 <= get_res["status_code"] < 300:
+            seeded_read_ids.append(str(get_res["request_id"]))
+            _harvest_from_seed_response(owner_rec["name"], url, get_res["body"])
+
+        if attacker_rec is not None:
+            att_get = await _send_seed_req(attacker_rec, "GET", url)
+            if 200 <= att_get["status_code"] < 300:
+                _harvest_from_seed_response(attacker_rec["name"], url, att_get["body"])
+
+        # 2. Seed safe POST resource creation on collection endpoints
+        lower_path = urlsplit(url).path.lower()
+        is_profile_only = lower_path.endswith(("/me", "/profile", "/health", "/status", "/login", "/logout"))
+        if seed_mutations and not is_profile_only:
+            seed_tag = f"metis-seed-{secrets.token_hex(3)}"
+            seed_payload = json.dumps(
+                {
+                    "name": seed_tag,
+                    "title": seed_tag,
+                    "description": f"Private resource of {owner_rec['name']} ({seed_tag})",
+                    "content": f"Confidential note {seed_tag}",
+                }
+            )
+            post_res = await _send_seed_req(owner_rec, "POST", url, body=seed_payload)
+            if post_res.get("request_id") and 200 <= post_res["status_code"] < 300:
+                seeded_write_ids.append(str(post_res["request_id"]))
+                _add_principal_canary(owner_rec["name"], seed_tag)
+                if seed_tag not in canaries_registered:
+                    canaries_registered.append(seed_tag)
+                created_ids = _harvest_from_seed_response(
+                    owner_rec["name"], url, post_res["body"]
+                )
+                # Issue follow-up GET and PATCH on the newly created item ID so Caido has
+                # concrete leaf-resource read & write request_ids!
+                for cid in created_ids[:1]:
+                    item_url = f"{url.rstrip('/')}/{cid}"
+                    item_get = await _send_seed_req(owner_rec, "GET", item_url)
+                    if item_get.get("request_id") and 200 <= item_get["status_code"] < 300:
+                        seeded_read_ids.append(str(item_get["request_id"]))
+                    patch_body = json.dumps({"name": f"{seed_tag}-updated", "title": f"{seed_tag}-updated"})
+                    item_patch = await _send_seed_req(owner_rec, "PATCH", item_url, body=patch_body)
+                    if item_patch.get("request_id") and 200 <= item_patch["status_code"] < 300:
+                        seeded_write_ids.append(str(item_patch["request_id"]))
+
+    all_ids = [*seeded_read_ids, *[x for x in seeded_write_ids if x not in seeded_read_ids]]
+    return {
+        "success": True,
+        "owner_principal": owner_rec["name"],
+        "attacker_principal": attacker_rec["name"] if attacker_rec else None,
+        "endpoints_probed": len(target_urls),
+        "seeded_read_request_ids": seeded_read_ids,
+        "seeded_write_request_ids": seeded_write_ids,
+        "all_seeded_request_ids": all_ids,
+        "erg_entities_harvested": entities_harvested,
+        "canaries_registered": canaries_registered,
+    }
+
+
+@function_tool(timeout=180, strict_mode=False)
+async def seed_principal_workflow_traffic(
+    ctx: RunContextWrapper,
+    owner_principal: str,
+    attacker_principal: str = "",
+    base_url: str = "",
+    endpoint_paths: list[str] | None = None,
+    seed_mutations: bool = True,
+    max_endpoints: int = 20,
+) -> str:
+    """Actively seed authenticated read/write workflow traffic and victim ERG objects into Caido.
+
+    Solves 'Empty Caido Syndrome' on complex SPAs where ``owner_principal`` (User B) has not yet
+    created objects or triggered state-changing ``POST``/``PATCH`` endpoints in proxy history.
+    Synthesizes authenticated collection ``GET`` and safe ``POST``/``PATCH`` creation requests as
+    ``owner_principal`` across discovered API routes, populates the Entity Relationship Graph (ERG)
+    with real victim IDs and private canaries, and returns ready-to-audit Caido ``request_ids`` for
+    ``audit_access_matrix`` and ``test_relational_idor``.
+
+    Args:
+        ctx: SDK run context.
+        owner_principal: Registered name of the resource owner (e.g. ``user_b``).
+        attacker_principal: Optional registered name of the attacker (e.g. ``user_a``) to also
+            seed baseline container/leaf IDs for ERG swapping.
+        base_url: Optional base URL (e.g. ``https://app.target.com``).
+        endpoint_paths: Optional list of discovered API paths or URLs (e.g. from ``discover_api_surface``).
+        seed_mutations: Whether to send safe ``POST``/``PATCH`` resource creation probes to
+            generate real victim objects and write-path request IDs (default ``True``).
+        max_endpoints: Maximum number of collection endpoints to seed (default 20).
+    """
+    owner_rec = get_principal_record(owner_principal)
+    if owner_rec is None:
+        return json.dumps(
+            {"success": False, "error": f"Owner principal '{owner_principal}' is not registered."}
+        )
+    attacker_rec = get_principal_record(attacker_principal) if attacker_principal.strip() else None
+    client = await _ctx_client(ctx)
+    if client is None:
+        return json.dumps({"success": False, "error": "Caido client not available in run context"})
+
+    try:
+        res = await _caido_call(
+            client,
+            lambda c: _seed_workflow_traffic_internal(
+                c,
+                owner_rec=owner_rec,
+                attacker_rec=attacker_rec,
+                base_url=base_url,
+                endpoint_paths=endpoint_paths,
+                seed_mutations=seed_mutations,
+                max_endpoints=max_endpoints,
+            ),
+        )
+    except Exception as exc:  # noqa: BLE001
+        return json.dumps({"success": False, "error": f"seed_principal_workflow_traffic failed: {exc}"})
+
     return json.dumps(res, ensure_ascii=False, default=str)

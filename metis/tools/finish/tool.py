@@ -306,7 +306,25 @@ def _check_mandatory_high_impact_targets(
     return None
 
 
-def _do_finish(
+def _sweep_late_oob_callbacks(report_state: Any) -> dict[str, Any]:
+    """Poll OAST listeners one final time and identify any unreported callback hits."""
+    try:
+        from metis.tools.callbacks.tools import sweep_all_pending_callbacks
+
+        reports_list = list(getattr(report_state, "vulnerability_reports", {}).values())
+        reported_texts = [json.dumps(r, default=str) for r in reports_list]
+        return sweep_all_pending_callbacks(reported_texts=reported_texts, poll_remote=True)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Late OOB callback sweep skipped: %s", exc)
+        return {
+            "total_registered_routes": 0,
+            "total_hits": 0,
+            "unreported_hits": [],
+            "has_unreported_oob_hits": False,
+        }
+
+
+def _do_finish(  # noqa: PLR0911
     *,
     parent_id: str | None,
     executive_summary: str,
@@ -364,6 +382,24 @@ def _do_finish(
                 "error": gate_error,
             }
 
+        oob_sweep = _sweep_late_oob_callbacks(report_state)
+        if oob_sweep.get("has_unreported_oob_hits") and not force and not is_budget_stopped:
+            unreported = oob_sweep.get("unreported_hits") or []
+            return {
+                "success": False,
+                "scan_completed": False,
+                "error": (
+                    "UNREPORTED_ASYNC_OAST_CALLBACKS: Cannot finalize scan yet. A final "
+                    "Out-of-Band (OAST) callback sweep detected "
+                    f"{len(unreported)} delayed HTTP/DNS callback interaction(s) (e.g. from "
+                    "background queues, webhooks, PDF renderers, or Blind XSS) that have not "
+                    "been reported via create_vulnerability_report. Review 'unreported_oob_hits', "
+                    "file the confirmed blind vulnerability (citing its correlation_token or "
+                    "callback path), or pass force=True if verified benign."
+                ),
+                "unreported_oob_hits": unreported,
+            }
+
         report_state.update_scan_final_fields(
             executive_summary=executive_summary.strip(),
             methodology=methodology.strip(),
@@ -372,6 +408,11 @@ def _do_finish(
         )
         vuln_count = len(report_state.vulnerability_reports)
         coverage_summary = _coverage_summary(agent_graph)
+        coverage_summary["oob_callback_summary"] = {
+            "total_registered_routes": oob_sweep.get("total_registered_routes", 0),
+            "total_hits": oob_sweep.get("total_hits", 0),
+            "unreported_hits_count": len(oob_sweep.get("unreported_hits") or []),
+        }
     except (ImportError, AttributeError) as e:
         logger.exception("finish_scan persistence failed")
         return {"success": False, "error": f"Failed to complete scan: {e!s}"}

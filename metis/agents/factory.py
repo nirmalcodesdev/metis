@@ -75,18 +75,24 @@ from metis.tools.principals.tools import (
     audit_access_matrix,
     evaluate_differential_access,
     generate_totp_code,
+    harvest_erg_from_traffic,
     launch_interactive_browser_gateway,
     list_principals,
+    refresh_principal_session,
     register_principal,
     register_tri_profile_sessions,
     replay_across_principals,
-    harvest_erg_from_traffic,
+    seed_principal_workflow_traffic,
     test_relational_idor,
 )
 from metis.tools.proxy.bypass_403 import test_403_bypass
 from metis.tools.proxy.origin_discovery import (
     discover_origin_ip,
     harvest_browser_telemetry_cookies,
+)
+from metis.tools.proxy.rce_sspp import (
+    audit_renderer_and_upload_sinks,
+    audit_sspp_surface,
 )
 from metis.tools.proxy.schema_oracle import adapt_400_request
 from metis.tools.proxy.semantic_mutations import (
@@ -109,17 +115,9 @@ from metis.tools.proxy.tools import (
     view_request,
     view_sitemap_entry,
 )
-from metis.tools.proxy.rce_sspp import (
-    audit_renderer_and_upload_sinks,
-    audit_sspp_surface,
-)
 from metis.tools.race.tools import (
     audit_business_logic_invariants,
     send_race_burst,
-)
-from metis.tools.xss.tools import (
-    audit_stored_and_blind_xss,
-    trace_dom_xss_sinks,
 )
 from metis.tools.reporting.tool import (
     create_dependency_report,
@@ -150,6 +148,10 @@ from metis.tools.validators.tools import (
 )
 from metis.tools.wait_for_user.tool import wait_for_user
 from metis.tools.web_search.tool import web_get_contents, web_search
+from metis.tools.xss.tools import (
+    audit_stored_and_blind_xss,
+    trace_dom_xss_sinks,
+)
 
 
 if TYPE_CHECKING:
@@ -765,6 +767,8 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     discover_origin_ip,
     harvest_browser_telemetry_cookies,
     harvest_erg_from_traffic,
+    seed_principal_workflow_traffic,
+    refresh_principal_session,
     test_relational_idor,
     audit_oauth_sso_flow,
     audit_password_reset_flow,
