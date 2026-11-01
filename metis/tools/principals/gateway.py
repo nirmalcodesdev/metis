@@ -536,6 +536,17 @@ if ! pgrep -f "chromium.*user_b" > /dev/null 2>&1; then
         "$TARGET_LOGIN" > /tmp/chromium_user_b.log 2>&1 &
 fi
 
+# 8. Wait for websockify / noVNC to be actively listening
+for i in $(seq 1 30); do
+    if (command -v nc >/dev/null 2>&1 && nc -z 127.0.0.1 "$NOVNC_PORT") || \
+       (command -v curl >/dev/null 2>&1 && \
+        curl -s -f -o /dev/null "http://127.0.0.1:$NOVNC_PORT/vnc.html"); then
+        echo "✅ noVNC websockify bridge is listening on port $NOVNC_PORT"
+        break
+    fi
+    sleep 0.5
+done
+
 echo "✅ Interactive Tri-Profile Browser Gateway running on port $NOVNC_PORT"
 """
 
@@ -676,4 +687,21 @@ async def launch_interactive_vnc_gateway(
     except (RuntimeError, OSError) as exc:
         logger.warning("Failed executing VNC startup script in sandbox: %s", exc)
 
-    return await resolve_novnc_url(sandbox_session)
+    vnc_url = await resolve_novnc_url(sandbox_session)
+
+    # Verify gateway availability from the host before returning to the caller.
+    try:
+        base_probe_url = vnc_url.split("?")[0]
+        async with httpx.AsyncClient(timeout=1.0) as client:
+            for _ in range(5):
+                try:
+                    resp = await client.get(base_probe_url)
+                    if resp.status_code == 200:
+                        logger.info("VNC gateway verified reachable at %s", vnc_url)
+                        break
+                except (httpx.HTTPError, OSError):
+                    await asyncio.sleep(0.5)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Host-side VNC readiness probe note: %s", exc)
+
+    return vnc_url
