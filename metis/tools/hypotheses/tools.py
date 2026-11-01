@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import tempfile
 import threading
 import uuid
@@ -230,6 +231,86 @@ def create_hypothesis(
     return json.dumps({"success": True, "hypothesis_id": hyp_id, "hypothesis": record})
 
 
+def _validate_ruled_out_evidence(
+    evidence: str | None,
+    http_exchange_ids: list[str] | None,
+) -> str | None:
+    ev_text = (evidence or "").strip()
+    ev_lower = ev_text.lower()
+    clean_exchanges = [str(x).strip() for x in (http_exchange_ids or []) if str(x).strip()]
+    has_code_ref = bool(
+        re.search(
+            r"(?:[a-zA-Z0-9_./-]+\.(?:py|js|ts|tsx|jsx|go|java|rb|php|cs|rs):\d+"
+            r"|line\s+\d+|`[a-zA-Z0-9_.]+\()`",
+            ev_text,
+        )
+    )
+    roadblock_only_patterns = (
+        "400 bad request",
+        "422 unprocessable",
+        "missing csrf",
+        "invalid csrf",
+        "rate limit",
+        "429 too many",
+        "connection timed out",
+    )
+    if (
+        any(rb in ev_lower for rb in roadblock_only_patterns)
+        and not has_code_ref
+        and not any(
+            ctrl in ev_lower
+            for ctrl in ("parameterized", "prepared statement", "allowlist", "ownership check")
+        )
+    ):
+        return (
+            "ROADBLOCK_NOT_RULED_OUT: A parser, CSRF, or rate-limit rejection (400/422/429) "
+            "is an input-formatting obstacle, not proof that the vulnerability is absent. "
+            "Use status='open_proof_gap' (or repair the request via adapt_400_request / "
+            "principal session refresh) instead of ruling out the hypothesis."
+        )
+
+    lazy_canned_patterns = (
+        "audit_",
+        "canned tool returned false",
+        "is_vulnerable: false",
+        "fuzz_parameter returned no anomalies",
+        "tool found nothing",
+        "scan showed clean",
+    )
+    has_control_explanation = any(
+        proof in ev_lower
+        for proof in (
+            "control",
+            "sanitiz",
+            "authoriz",
+            "validat",
+            "allowlist",
+            "denied",
+            "enforced",
+            "parameterized",
+            "prepared statement",
+            "escaped",
+            "403",
+            "401",
+        )
+    )
+    if any(p in ev_lower for p in lazy_canned_patterns) and (
+        not has_control_explanation or (not clean_exchanges and not has_code_ref)
+    ):
+        return (
+            "LAZY_RULE_OUT_REJECTED: A hypothesis cannot be ruled out solely because a canned audit/fuzzer tool "
+            "returned clean. You must cite http_exchange_ids or a source file:line reference AND name the "
+            "specific defensive control, validation boundary, or authorization check enforced by the target."
+        )
+    if not clean_exchanges and not has_code_ref and not has_control_explanation:
+        return (
+            "COUNTER_EVIDENCE_REQUIRED: To mark a hypothesis 'ruled_out', provide either "
+            "http_exchange_ids, a concrete source code citation (file:line), or name the "
+            "exact defensive control/validation check observed. If blocked, use 'open_proof_gap'."
+        )
+    return None
+
+
 @function_tool
 def update_hypothesis(
     hypothesis_id: str,
@@ -266,29 +347,9 @@ def update_hypothesis(
         )
 
     if norm_status == "ruled_out":
-        ev_lower = (evidence or "").lower()
-        lazy_canned_patterns = (
-            "audit_",
-            "canned tool returned false",
-            "is_vulnerable: false",
-            "fuzz_parameter returned no anomalies",
-            "tool found nothing",
-            "scan showed clean",
-        )
-        if any(p in ev_lower for p in lazy_canned_patterns) and not any(
-            proof in ev_lower
-            for proof in ("control", "sanitiz", "authoriz", "validat", "allowlist", "denied", "enforced", "403", "401")
-        ):
-            return json.dumps(
-                {
-                    "success": False,
-                    "error": (
-                        "LAZY_RULE_OUT_REJECTED: A hypothesis cannot be ruled out solely because a canned audit/fuzzer tool "
-                        "returned clean. You must name the specific defensive control, validation boundary, or authorization check "
-                        "enforced by the target application that neutralizes the attack vector."
-                    ),
-                }
-            )
+        rule_out_err = _validate_ruled_out_evidence(evidence, http_exchange_ids)
+        if rule_out_err is not None:
+            return json.dumps({"success": False, "error": rule_out_err})
 
     with _hypotheses_lock:
         if hid not in _hypotheses_storage:

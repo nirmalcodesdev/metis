@@ -14,6 +14,7 @@ on mature web applications:
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import re
@@ -53,6 +54,114 @@ _TOKEN_LEAK_RE = re.compile(
     r"password[_-]?reset[_-]?url|\"token\"\s*:\s*\"[a-zA-Z0-9._-]{12,}\")",
     re.IGNORECASE,
 )
+
+_JWT_RE = re.compile(r"eyJ[a-zA-Z0-9_-]{5,}\.eyJ[a-zA-Z0-9_-]{5,}\.[a-zA-Z0-9_-]*")
+_EXTERNAL_URL_RE = re.compile(r"(?:src|href)\s*=\s*['\"](https?://[^/'\"\s>]+)", re.IGNORECASE)
+
+
+def _b64url_decode_json(segment: str) -> dict[str, Any] | None:
+    try:
+        padded = segment + "=" * ((4 - len(segment) % 4) % 4)
+        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+        parsed = json.loads(raw.decode("utf-8", errors="replace"))
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _b64url_encode_json(obj: dict[str, Any]) -> str:
+    raw = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def inspect_jwt_and_oidc_claims(
+    text_or_headers: str | dict[str, str] | None,
+) -> list[dict[str, Any]]:
+    """Extract and audit JWT / OIDC tokens for claim-binding and header injection flaws."""
+    if not text_or_headers:
+        return []
+    haystack = (
+        "\n".join(f"{k}: {v}" for k, v in text_or_headers.items())
+        if isinstance(text_or_headers, dict)
+        else str(text_or_headers)
+    )
+    results: list[dict[str, Any]] = []
+    seen_tokens: set[str] = set()
+
+    for match in _JWT_RE.finditer(haystack):
+        tok = match.group(0)
+        if tok in seen_tokens:
+            continue
+        seen_tokens.add(tok)
+        parts = tok.split(".")
+        if len(parts) < 2:
+            continue
+        hdr = _b64url_decode_json(parts[0])
+        payload = _b64url_decode_json(parts[1])
+        if not hdr or not payload:
+            continue
+
+        risks: list[str] = []
+        alg = str(hdr.get("alg") or "")
+        if alg.lower() == "none" or (len(parts) == 3 and not parts[2]):
+            risks.append("jwt_unsigned_alg_none")
+        risks.extend(
+            f"jwt_external_key_header_{hdr_key}"
+            for hdr_key in ("jku", "x5u", "jwk")
+            if hdr_key in hdr
+        )
+        if "kid" in hdr:
+            risks.append("jwt_kid_header_present")
+
+        if "email" in payload and payload.get("email_verified") is False:
+            risks.append("oidc_unverified_email_claim_collision")
+        elif "email" in payload and "email_verified" not in payload:
+            risks.append("oidc_missing_email_verified_claim")
+
+        mutable_priv_keys = [
+            k
+            for k in ("role", "roles", "is_admin", "admin", "permissions", "scope", "org_id", "tenant_id")
+            if k in payload
+        ]
+        if mutable_priv_keys:
+            risks.append(f"jwt_privilege_claims:{','.join(mutable_priv_keys)}")
+
+        none_hdr = dict(hdr)
+        none_hdr["alg"] = "none"
+        tampered_payload = dict(payload)
+        if "email_verified" in tampered_payload:
+            tampered_payload["email_verified"] = True
+        if "role" in tampered_payload:
+            tampered_payload["role"] = "admin"
+        alg_none_candidate = f"{_b64url_encode_json(none_hdr)}.{_b64url_encode_json(tampered_payload)}."
+
+        results.append(
+            {
+                "header": hdr,
+                "claims_subset": {
+                    k: payload[k]
+                    for k in (
+                        "sub",
+                        "iss",
+                        "aud",
+                        "email",
+                        "email_verified",
+                        "preferred_username",
+                        "role",
+                        "roles",
+                        "scope",
+                        "org_id",
+                        "tenant_id",
+                        "exp",
+                    )
+                    if k in payload
+                },
+                "risk_indicators": risks,
+                "alg_none_probe_token": alg_none_candidate,
+            }
+        )
+
+    return results
 
 
 def _detect_redirect_param(query_params: dict[str, list[str]]) -> tuple[str, str]:
@@ -161,7 +270,7 @@ def build_oauth_mutations(
         }
     )
 
-    # State omission check
+    # State omission & state fixation checks
     if "state" in qs:
         q_nostate = {k: list(v) for k, v in qs.items() if k != "state"}
         mutations.append(
@@ -172,6 +281,28 @@ def build_oauth_mutations(
                 "description": "OAuth state parameter stripped to test login/linking CSRF",
             }
         )
+        q_fixstate = {k: list(v) for k, v in qs.items()}
+        q_fixstate["state"] = ["fixed_state_probe_991"]
+        mutations.append(
+            {
+                "strategy": "state_tamper_fixation",
+                "url": _make_url(q_fixstate),
+                "injected_value": "fixed_state_probe_991",
+                "description": "OAuth state replaced with arbitrary value to test unvalidated state fixation",
+            }
+        )
+
+    # Scope privilege escalation check
+    q_scope = {k: list(v) for k, v in qs.items()}
+    q_scope["scope"] = ["openid profile email admin write:all offline_access"]
+    mutations.append(
+        {
+            "strategy": "scope_privilege_escalation",
+            "url": _make_url(q_scope),
+            "injected_value": "openid profile email admin write:all offline_access",
+            "description": "Tests unvalidated OAuth scope elevation to admin/offline_access",
+        }
+    )
 
     # response_type=token downgrade
     q_token = {k: list(v) for k, v in qs.items()}
@@ -313,7 +444,7 @@ async def audit_oauth_sso_flow(
                         f"OAuth redirect_uri path traversal accepted ({strat}): "
                         f"Location='{location}'"
                     )
-            elif strat == "state_omission_csrf":
+            elif strat in {"state_omission_csrf", "state_tamper_fixation"}:
                 if (
                     st in (301, 302, 303, 307, 308)
                     and ("code=" in location or "access_token=" in location)
@@ -322,7 +453,19 @@ async def audit_oauth_sso_flow(
                     is_vuln = True
                     severity = "medium"
                     indicator = (
-                        f"OAuth flow issued authorization code without 'state' parameter: "
+                        f"OAuth flow issued authorization code with {strat}: "
+                        f"Location='{location}'"
+                    )
+            elif strat == "scope_privilege_escalation":
+                if (
+                    st in (301, 302, 303, 307, 308)
+                    and ("code=" in location or "access_token=" in location)
+                    and "error=" not in location.lower()
+                ):
+                    is_vuln = True
+                    severity = "high"
+                    indicator = (
+                        "OAuth endpoint issued code/token with elevated admin/offline_access scope: "
                         f"Location='{location}'"
                     )
             elif strat == "response_type_implicit_downgrade":
@@ -366,11 +509,30 @@ async def audit_oauth_sso_flow(
                     http_exchange_id=str(rid) if rid else None,
                 )
 
+        jwt_analysis = inspect_jwt_and_oidc_claims(base_headers)
+        for j_item in inspect_jwt_and_oidc_claims(target_url):
+            if j_item not in jwt_analysis:
+                jwt_analysis.append(j_item)
+        findings.extend(
+            {
+                "severity": "high",
+                "strategy": "oidc_unverified_email_claim_collision",
+                "request_id": request_id,
+                "indicator": (
+                    "JWT/OIDC token contains email claim with email_verified=false; "
+                    "test pre-auth account linking takeover."
+                ),
+            }
+            for j_item in jwt_analysis
+            if "oidc_unverified_email_claim_collision" in (j_item.get("risk_indicators") or [])
+        )
+
         return {
             "success": True,
             "endpoint_url": target_url,
             "probes_executed": len(probes),
             "probes": probes,
+            "jwt_claim_analysis": jwt_analysis,
             "findings": findings,
             "is_vulnerable": bool(findings),
             "http_exchange_ids": [p["request_id"] for p in probes if p.get("request_id")],
@@ -513,6 +675,24 @@ async def audit_password_reset_flow(
                     "body": json.dumps(j_bcc),
                 }
             )
+        elif base_body:
+            # Form-urlencoded multi-recipient & array parameter pollution
+            probe_specs.append(
+                {
+                    "strategy": "email_form_hpp_duplicate",
+                    "headers": {},
+                    "raw_headers": None,
+                    "body": f"{base_body}&{email_key}={attacker_email}",
+                }
+            )
+            probe_specs.append(
+                {
+                    "strategy": "email_form_bracket_array",
+                    "headers": {},
+                    "raw_headers": None,
+                    "body": f"{email_key}[]={detected_email}&{email_key}[]={attacker_email}",
+                }
+            )
 
         probes: list[dict[str, Any]] = []
         findings: list[dict[str, Any]] = []
@@ -533,10 +713,24 @@ async def audit_password_reset_flow(
             parsed_resp = caido_api.parse_raw_response(replay_res.get("response_raw")) or {}
             st = int(parsed_resp.get("status_code") or 0)
             b_text = str(parsed_resp.get("body") or "")
+            resp_hdrs = {
+                str(k).lower(): str(v) for k, v in (parsed_resp.get("headers") or {}).items()
+            }
             rid = replay_res.get("request_id")
 
             reflected_oast = oast_host.lower() in b_text.lower()
             token_leaked = bool(_TOKEN_LEAK_RE.search(b_text))
+            ref_policy = resp_hdrs.get("referrer-policy", "").lower()
+            ext_origins = [
+                u
+                for u in _EXTERNAL_URL_RE.findall(b_text)
+                if orig_host.lower() not in u.lower()
+            ]
+            referer_leak_risk = (
+                bool(ext_origins)
+                and ref_policy not in {"no-referrer", "same-origin", "strict-origin"}
+                and ("token=" in full_url.lower() or "code=" in full_url.lower() or "reset" in full_url.lower())
+            )
             probes.append(
                 {
                     "strategy": spec["strategy"],
@@ -544,6 +738,7 @@ async def audit_password_reset_flow(
                     "status_code": st,
                     "oast_host_reflected_in_body": reflected_oast,
                     "reset_token_in_response": token_leaked,
+                    "third_party_referer_leak_risk": referer_leak_risk,
                 }
             )
             if token_leaked:

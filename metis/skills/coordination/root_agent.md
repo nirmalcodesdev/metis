@@ -128,12 +128,13 @@ Before creating agents:
 2. Check existing agents to avoid overlap
 3. Create agents with clear, specific objectives
 
-**Hierarchical Delegation**
+**End-to-End Workflow Solvers (`role="solver"`)**
 
-Complex findings warrant specialized subagents:
-- Discovery agent finds potential vulnerability
-- Validation agent confirms exploitability
-- Reporting agent documents with reproduction steps AND supplies the fix inline (the report tool carries the patch via `code_locations`/`fix_pr_body`) — do not add a separate fix agent that re-derives the same patch
+Prefer spawning **End-to-End Workflow Solvers (`role="solver"`)** over fragmented `discovery` → `validation` → `reporting` handoffs:
+- A `role="solver"` subagent retains full tool access (including `create_vulnerability_report`, stateful Python scripting, browser, and Caido replay) so it can discover, chain, validate, and report multi-step vulnerabilities without losing in-memory session state, CSRF tokens, or timing windows.
+- Assign each solver a concrete application workflow or trust boundary (e.g., *"Org/Team Membership & Write-Path BOLA Solver"*, *"OAuth/OIDC & Account Recovery State-Machine Solver"*, *"Checkout/Billing & Race Condition Solver"*, *"Client-Side Router, DOM & PostMessage Solver"*).
+- Instruct every solver to drive multi-step state transitions (create resource as User B → mutate/delete/attach as User A → verify User B state change) using custom stateful requests or Python scripts rather than stopping after one-shot `audit_*` calls.
+- Spawn a separate `role="validation"` agent only when an independent clean-room reproduction is required for a disputed or ambiguous finding.
 
 **Resource Efficiency**
 

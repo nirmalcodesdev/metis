@@ -1,19 +1,34 @@
 import base64
 import json
+from typing import Any
+
+import pytest
+from agents.tool_context import ToolContext
 
 from metis.agents.factory import _BASE_TOOLS
 from metis.tools.ato.tools import (
+    _b64url_encode_json,
     build_oauth_mutations,
     generate_cors_origin_probes,
+    inspect_jwt_and_oidc_claims,
+)
+from metis.tools.finish.tool import _is_target_covered_or_ruled_out, _matches_target_class
+from metis.tools.hypotheses.tools import (
+    clear_hypotheses,
+    create_hypothesis,
+    update_hypothesis,
 )
 from metis.tools.principals.erg import (
     add_entity,
     build_encoded_id_variants,
+    clear_erg,
     extract_entities_from_payload,
+    get_cross_principal_fk_candidates,
     is_container_entity_type,
     normalize_entity_type,
     substitute_omni_zone_ids,
 )
+from metis.tools.principals.tools import analyze_differential_responses
 from metis.tools.proxy.caido_api import (
     extract_json_leaf_paths,
     set_nested_json_value,
@@ -23,6 +38,7 @@ from metis.tools.proxy.rce_sspp import (
 )
 from metis.tools.xss.tools import (
     analyze_html_reflection_context,
+    extract_js_sinks_and_schemas,
 )
 
 
@@ -163,3 +179,200 @@ def test_build_sspp_probes() -> None:
     assert len(probes) >= 4
     assert any("__proto__" in p["vector"] for p in probes)
     assert any("constructor.prototype" in p["vector"] for p in probes)
+
+
+def test_phase1_state_mutating_write_bola_and_nested_fk() -> None:
+    # 1. DELETE endpoint returning 204 No Content without canary reflection + post-mutation 404
+    del_res = analyze_differential_responses(
+        owner_status=200,
+        owner_body='{"id":"doc_999","secret":"owner_canary"}',
+        attacker_status=204,
+        attacker_body="",
+        unauth_status=401,
+        unauth_body='{"error":"unauthorized"}',
+        owner_canaries=["owner_canary"],
+        method="DELETE",
+        target_has_owner_id=True,
+        post_mutation_owner_status=404,
+        post_mutation_owner_body='{"error":"not_found"}',
+    )
+    assert del_res["is_vulnerable"] is True
+    assert del_res["verdict"] == "vulnerable_state_mutation_idor"
+
+    # 2. PUT endpoint returning {"updated": true} on owner-scoped ID while unauth is 403
+    put_res = analyze_differential_responses(
+        owner_status=200,
+        owner_body='{"updated":true}',
+        attacker_status=200,
+        attacker_body='{"updated":true}',
+        unauth_status=403,
+        unauth_body='{"error":"forbidden"}',
+        owner_canaries=["owner_private_email@victim.com"],
+        method="PUT",
+        target_has_owner_id=True,
+    )
+    assert put_res["is_vulnerable"] is True
+    assert put_res["verdict"] == "vulnerable_state_mutation_idor"
+
+    # 3. POST returning {"status": "ok"} without owner ID -> suspect_write_bola_verify_state
+    post_res = analyze_differential_responses(
+        owner_status=200,
+        owner_body='{"status":"ok"}',
+        attacker_status=200,
+        attacker_body='{"status":"ok"}',
+        unauth_status=401,
+        unauth_body="",
+        owner_canaries=["owner_private_email@victim.com"],
+        method="POST",
+        target_has_owner_id=False,
+    )
+    assert post_res["is_vulnerable"] is False
+    assert post_res["verdict"] == "suspect_write_bola_verify_state"
+
+    # 4. Nested foreign-key candidate injection across canonical ERG types
+    clear_erg()
+    add_entity("victim_b", "invoice", "inv_victim_777")
+    add_entity("victim_b", "document", "doc_victim_888")
+    nested_payload = json.dumps(
+        {
+            "title": "Attacker Export",
+            "billing": {"invoice_id": "inv_attacker_111"},
+            "attachments": [{"document_id": "doc_attacker_222"}],
+        }
+    )
+    mutated_body, fk_subs = get_cross_principal_fk_candidates(
+        "victim_b",
+        nested_payload,
+        foreign_key_fields=["extra_template_id"],
+    )
+    assert mutated_body is not None
+    parsed_mut = json.loads(mutated_body)
+    assert parsed_mut["billing"]["invoice_id"] == "inv_victim_777"
+    assert parsed_mut["attachments"][0]["document_id"] == "doc_victim_888"
+    assert parsed_mut["extra_template_id"] in ("inv_victim_777", "doc_victim_888")
+    assert len(fk_subs) == 3
+
+
+def test_phase2_js_sink_and_postmessage_schema_extractor() -> None:
+    sample_js = """
+    window.addEventListener('message', function(event) {
+        if (event.data.action === 'renderPreview' || event.data.type === 'loadWidget') {
+            const target = event.data.redirectUrl;
+            document.getElementById('pane').innerHTML = event.data.htmlContent;
+        }
+    });
+    const docId = urlParams.get('docId');
+    fetch(`/api/v2/documents/${docId}/content`);
+    """
+    extracted = extract_js_sinks_and_schemas([sample_js])
+    assert "action" in extracted["postmessage_keys"]
+    assert "redirectUrl" in extracted["postmessage_keys"]
+    assert "htmlContent" in extracted["postmessage_keys"]
+    assert "renderPreview" in extracted["postmessage_types"]
+    assert "loadWidget" in extracted["postmessage_types"]
+    assert "docId" in extracted["query_params"]
+    assert any("/api/v2/documents/${docId}/content" in t for t in extracted["cspt_templates"])
+    assert any("innerHTML" in s for s in extracted["dom_sinks"])
+
+
+def test_phase3_jwt_oidc_claim_inspection_and_oauth_mutations() -> None:
+    hdr = _b64url_encode_json({"alg": "RS256", "kid": "key-1", "jku": "https://idp.victim.com/jwks.json"})
+    payload = _b64url_encode_json(
+        {
+            "sub": "user_123",
+            "email": "victim@company.com",
+            "email_verified": False,
+            "role": "member",
+        }
+    )
+    fake_jwt = f"{hdr}.{payload}.sig123"
+    analysis = inspect_jwt_and_oidc_claims({"Authorization": f"Bearer {fake_jwt}"})
+    assert len(analysis) == 1
+    risks = analysis[0]["risk_indicators"]
+    assert "oidc_unverified_email_claim_collision" in risks
+    assert "jwt_external_key_header_jku" in risks
+    assert "jwt_kid_header_present" in risks
+    assert any(r.startswith("jwt_privilege_claims:") for r in risks)
+    assert analysis[0]["alg_none_probe_token"].endswith(".")
+
+    auth_url = (
+        "https://auth.victim.com/oauth/authorize?"
+        "client_id=123&redirect_uri=https://app.victim.com/callback&state=xyz"
+    )
+    mutations = build_oauth_mutations(auth_url)
+    strategies = {m["strategy"] for m in mutations}
+    assert "state_tamper_fixation" in strategies
+    assert "scope_privilege_escalation" in strategies
+
+
+@pytest.mark.asyncio
+async def test_phase4_and_5_hypothesis_gates_and_finish_matching() -> None:
+    clear_hypotheses()
+
+    def _tctx(tool_name: str, args: dict[str, Any]) -> ToolContext[Any]:
+        raw = json.dumps(args)
+        return ToolContext(
+            context={},
+            tool_name=tool_name,
+            tool_call_id="call-hyp",
+            tool_arguments=raw,
+        )
+
+    c_args = {
+        "title": "Cross-tenant invoice modification via PUT",
+        "surface": "PUT /api/v1/invoices/{id}",
+        "cwe": "CWE-639",
+        "falsification_test": "Replay PUT across user_a and user_b",
+        "priority_score": 90,
+    }
+    created = json.loads(
+        await create_hypothesis.on_invoke_tool(
+            _tctx("create_hypothesis", c_args), json.dumps(c_args)
+        )
+    )
+    hyp_id = created["hypothesis_id"]
+    assert _matches_target_class(created["hypothesis"], "idor") is True
+
+    # 1. Roadblock (400 Bad Request / missing CSRF) cannot rule out a hypothesis
+    rb_args = {
+        "hypothesis_id": hyp_id,
+        "status": "ruled_out",
+        "evidence": "Server returned 400 Bad Request due to missing CSRF header",
+    }
+    rb_res = json.loads(
+        await update_hypothesis.on_invoke_tool(
+            _tctx("update_hypothesis", rb_args), json.dumps(rb_args)
+        )
+    )
+    assert rb_res["success"] is False
+    assert "ROADBLOCK_NOT_RULED_OUT" in rb_res["error"]
+
+    # 2. Lazy canned tool rule-out without exchange ID or file:line is rejected
+    lazy_args = {
+        "hypothesis_id": hyp_id,
+        "status": "ruled_out",
+        "evidence": "audit_access_matrix returned 403 access control enforced",
+    }
+    lazy_res = json.loads(
+        await update_hypothesis.on_invoke_tool(
+            _tctx("update_hypothesis", lazy_args), json.dumps(lazy_args)
+        )
+    )
+    assert lazy_res["success"] is False
+    assert "LAZY_RULE_OUT_REJECTED" in lazy_res["error"]
+
+    # 3. Valid rule-out with exchange ID + control explanation succeeds and satisfies finish check
+    valid_args = {
+        "hypothesis_id": hyp_id,
+        "status": "ruled_out",
+        "evidence": "Ownership check in middleware rejected cross-tenant PUT with HTTP 403",
+        "http_exchange_ids": ["req-403-proof"],
+    }
+    valid_res = json.loads(
+        await update_hypothesis.on_invoke_tool(
+            _tctx("update_hypothesis", valid_args), json.dumps(valid_args)
+        )
+    )
+    assert valid_res["success"] is True
+    assert _is_target_covered_or_ruled_out("idor") is True
+

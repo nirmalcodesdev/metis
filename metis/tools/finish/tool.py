@@ -186,13 +186,28 @@ def _matches_target_class(item: dict[str, Any], target_class: str) -> bool:
     if cwe_nums & spec["cwe_numbers"]:
         return True
 
-    finding_class = str(item.get("finding_class") or "").strip().lower()
+    finding_class = str(
+        item.get("finding_class") or item.get("vulnerability_class") or ""
+    ).strip().lower()
     if finding_class and any(kw in finding_class for kw in spec["keywords"]):
         return True
 
     text_corpus = " ".join(
         str(item.get(field) or "").lower()
-        for field in ("title", "description", "technical_analysis", "target", "poc_description")
+        for field in (
+            "title",
+            "description",
+            "technical_analysis",
+            "target",
+            "poc_description",
+            "surface",
+            "vulnerability_class",
+            "hypothesis",
+            "falsification_test",
+            "preconditions",
+            "evidence",
+            "risk_area",
+        )
     )
     for kw in spec["keywords"]:
         if len(kw) <= 4:

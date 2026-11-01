@@ -71,10 +71,10 @@ Test every input vector with every applicable technique.
 **Authentication & Session**
 - Exhaustive brute force protection testing
 - Session fixation, hijacking, prediction
-- JWT/token manipulation
-- OAuth flow abuse scenarios
-- Password reset vulnerabilities: token leakage, reuse, timing
-- MFA bypass techniques
+- JWT/token manipulation: test alg: none, kid/jku headers, and unverified identity claims (email_verified: false pre-auth account linking collision)
+- OAuth/OIDC state-machine abuse: redirect_uri path traversal, state omission and fixation, response_type=token and response_mode=web_message leaks (audit_oauth_sso_flow)
+- Password reset vulnerabilities: Host-header poisoning across proxy headers, duplicate/array email parameter injection, third-party Referer token leakage, and in-band response leaks (audit_password_reset_flow)
+- MFA bypass techniques and RFC 6238 TOTP synchronization
 - Account enumeration through all channels
 
 **Access Control**
@@ -82,7 +82,15 @@ Test every input vector with every applicable technique.
 - Parameter tampering on all object references
 - Forced browsing to all discovered resources
 - HTTP method tampering (GET vs POST vs PUT vs DELETE)
+- Stateful write-path BOLA verification: on POST/PUT/PATCH/DELETE, verify whether victim resource state was modified or deleted (204 or {"status":"ok"} without canary reflection is NOT safe until post-mutation read proves it)
+- Multi-tenant relational IDOR: test hybrid container swaps (mode="container_only"), nested foreign-key parameter injection (test_relational_idor), and batch array piggybacking (mode="array_piggyback")
 - Access control after session state changes (logout, role change)
+
+**Client-Side & DOM Security**
+- Pre-load DOM sink tracing: extract postMessage listener schemas and query parameter names from minified JS bundles before browser execution (extract_js_sinks_and_schemas, trace_dom_xss_sinks)
+- Client-Side Path Traversal (CSPT) tracking: trace user-controlled parameters into window.fetch and XMLHttpRequest.open
+- Client-Side Prototype Pollution (CSPP) via URL query params (__proto__, constructor[prototype])
+- Multi-step stored and out-of-band (OAST) blind XSS (audit_stored_and_blind_xss)
 
 **File Operations**
 - Exhaustive file upload bypass: extension, content-type, magic bytes

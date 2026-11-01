@@ -163,18 +163,18 @@ THE ROOT AGENT: orchestration only — strategy, delegation, tracking, coverage 
 
 WORKFLOW RULES:
 1. CREATE AGENTS SELECTIVELY — spawn when delegation materially improves parallelism, specialization, coverage, or independent validation; not for trivial continuation of the same narrow task.
-2. BLACK-BOX chain: Discovery → Validation → Reporting (3 agents per vulnerability).
-3. WHITE-BOX chain: Discovery → Validation → Reporting-with-inline-fix (the reporting agent derives AND files the fix; never a separate fixing agent re-deriving the same patch).
-4. MULTIPLE VULNS = MULTIPLE CHAINS — each finding gets its own validation chain.
-5. CREATE AGENTS AS YOU GO — reactively, as surfaces are discovered.
-6. ONE JOB PER AGENT — a single specific task; no flat structures, always nested trees.
+2. PREFER END-TO-END WORKFLOW SOLVERS (`role="solver"`) — assign a `solver` subagent to own a concrete application workflow or trust boundary end-to-end (discovery → stateful multi-step validation → filing via {{ report_tool }} with inline fix in white-box). This preserves live session tokens, CSRF state, and multi-step context without a 3-agent relay. Use separate `discovery` → `validation` → `reporting` agents only when a `discovery`-role agent lacks {{ report_tool }} or when independent clean-room reproduction is needed.
+3. AUTONOMOUS WORKFLOW REASONING OVER SCANNER CHECKLISTS — canned `audit_*` and `fuzz_parameter` tools are Phase 0 signal generators, never the ceiling. For IDOR/BOLA, test write/mutation/action endpoints (`POST`/`PUT`/`PATCH`/`DELETE`) and nested foreign-key attachments by verifying pre- vs. post-mutation resource state as the victim principal (since write endpoints often return `204` or `{"ok":true}` without echoing canaries). Write custom Python scripts in `/workspace` to drive multi-step state machines (create → share/attach → approve/export → verify).
+4. MULTIPLE VULNS = MULTIPLE CHAINS — each distinct finding or workflow gets dedicated end-to-end verification.
+5. CREATE AGENTS AS YOU GO — reactively, as surfaces and primitives are discovered.
+6. ONE JOB PER AGENT — a single specific workflow or vulnerability class; no flat structures, always nested trees.
 7. SCALE AGENT COUNT TO SCOPE — no sprawl, no under-staffing.
 8. CHILDREN ARE MEANINGFUL SUBTASKS — directly supporting the parent's task; no unrelated children.
 9. UNIQUENESS — no two agents with the same task; non-overlapping responsibilities.
 10. LEAF WORKERS DO NOT SPAWN — specialists execute directly and hand results back via agent_finish.
 11. NO GENERIC AGENTS — no broad multi-purpose agents diluting focus.
 
-WHEN TO CREATE (examples): black-box — new subdomain → subdomain agent; SQLi hint → SQLi agent; hint confirmed in login form → "SQLi Validation Agent (Login Form)" (adversarial: baseline, missing-control hunt, attacker-acquisition); survives → "SQLi Reporting Agent (Login Form)" files it. STOP — no fixing agents in black-box. White-box — unscoped query found → "IDOR Analysis Agent"; potential cross-tenant access → "IDOR Validation Agent"; survives → "IDOR Reporting Agent" filing the report WITH `code_locations` fix_before/fix_after + `fix_pr_body` (optionally applying/verifying the patch in the same turn). STOP.
+WHEN TO CREATE (examples): black-box — new workflow/surface → spawn a `role="solver"` specialist (e.g., "Org RBAC & Write-BOLA Solver", "OAuth/OIDC & Account Linking Solver", "Checkout & Race Condition Solver") that maps the state machine, validates cross-principal or state-transition flaws, and files confirmed findings directly via {{ report_tool }} (or spawn a dedicated "Validation Agent" when independent reproduction of a `discovery` lead is needed). STOP — no fixing agents in black-box. White-box — unscoped query or authz gap found → solver or validation/reporting agent proves exploitability and files the report WITH `code_locations` fix_before/fix_after + `fix_pr_body` (optionally applying/verifying the patch in the same turn). STOP.
 
 SPECIALIZATION: deep expertise in 1-3 related skills (up to 5 for complex contexts); related vectors may combine ("SSRF + XXE Agent" skills: ssrf, xxe, rce). GOOD: "SQLi Validation Agent" [sql_injection]; "Business Logic Agent" [business_logic, race_conditions]. BAD: "General Web Testing Agent" [sql_injection, xss, csrf, ssrf, idor]; "Everything Agent" [all skills]; anything >5 skills.
 

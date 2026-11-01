@@ -673,3 +673,130 @@ def extract_entities_from_payload(
 
     _walk(data, root_context)
     return discovered_entities, discovered_canaries
+
+
+_DEFAULT_FK_KEYS: frozenset[str] = frozenset(
+    {
+        "template_id",
+        "source_id",
+        "parent_id",
+        "folder_id",
+        "attachment_id",
+        "document_id",
+        "invoice_id",
+        "project_id",
+        "clone_from",
+        "clone_from_id",
+        "copy_from_id",
+        "target_id",
+        "resource_id",
+        "item_id",
+        "address_id",
+        "shipping_address_id",
+        "billing_address_id",
+        "payment_method_id",
+        "card_id",
+        "file_id",
+        "webhook_id",
+        "report_id",
+    }
+)
+
+
+def get_cross_principal_fk_candidates(
+    owner_principal: str,
+    body: str | None,
+    foreign_key_fields: list[str] | None = None,
+) -> tuple[str | None, list[dict[str, Any]]]:
+    """Inject owner principal entity IDs into matching top-level and nested JSON foreign-key fields.
+
+    Matches JSON keys by canonical entity type (e.g. ``invoice_id -> invoice``) against
+    ``owner_principal``'s recorded ERG entities, falling back to the primary leaf entity
+    for generic relational keys (e.g. ``source_id``, ``parent_id``, ``target_id``).
+    """
+    if not body:
+        return body, []
+    owner_entities = get_entities_for_principal(owner_principal)
+    if not owner_entities:
+        return body, []
+
+    try:
+        parsed_json = json.loads(body)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return body, []
+
+    leaf_entities = [e for e in owner_entities if not e.get("is_container")] or owner_entities
+    default_vid = str(leaf_entities[0]["id"])
+    by_canonical: dict[str, str] = {}
+    for ent in owner_entities:
+        et = str(ent.get("entity_type") or "").strip().lower()
+        eid = str(ent.get("id") or "").strip()
+        if et and eid:
+            by_canonical.setdefault(normalize_entity_type(et), eid)
+            by_canonical.setdefault(et, eid)
+
+    explicit_fields = {f.strip() for f in (foreign_key_fields or []) if f and f.strip()}
+    candidate_keys = _DEFAULT_FK_KEYS | explicit_fields
+    fk_subs: list[dict[str, Any]] = []
+
+    def _mutate_node(node: Any, path_prefix: str = "") -> Any:
+        if isinstance(node, dict):
+            out: dict[str, Any] = {}
+            for k, v in node.items():
+                field_path = f"{path_prefix}.{k}" if path_prefix else k
+                norm_k = normalize_entity_type(k)
+                matched_vid = by_canonical.get(norm_k) or by_canonical.get(k.lower())
+                is_fk_slot = (
+                    k in candidate_keys
+                    or field_path in explicit_fields
+                    or (_ID_KEY_RE.search(k) is not None and matched_vid is not None)
+                )
+                if isinstance(v, dict | list):
+                    out[k] = _mutate_node(v, field_path)
+                elif is_fk_slot:
+                    target_vid = matched_vid or default_vid
+                    if str(v) != target_vid:
+                        out[k] = (
+                            int(target_vid)
+                            if (isinstance(v, int) and not isinstance(v, bool) and target_vid.isdigit())
+                            else target_vid
+                        )
+                        fk_subs.append(
+                            {
+                                "zone": "body_fk",
+                                "field": field_path,
+                                "entity_type": norm_k,
+                                "from": v,
+                                "to": target_vid,
+                            }
+                        )
+                    else:
+                        out[k] = v
+                else:
+                    out[k] = v
+            return out
+        if isinstance(node, list):
+            return [_mutate_node(item, f"{path_prefix}[{idx}]") for idx, item in enumerate(node)]
+        return node
+
+    mutated = _mutate_node(parsed_json)
+    if isinstance(mutated, dict) and explicit_fields:
+        for extra_fk in explicit_fields:
+            if "." not in extra_fk and extra_fk not in mutated:
+                norm_fk = normalize_entity_type(extra_fk)
+                target_vid = by_canonical.get(norm_fk) or default_vid
+                mutated[extra_fk] = target_vid
+                fk_subs.append(
+                    {
+                        "zone": "body_fk",
+                        "field": extra_fk,
+                        "entity_type": norm_fk,
+                        "from": None,
+                        "to": target_vid,
+                    }
+                )
+
+    if not fk_subs:
+        return body, []
+    return json.dumps(mutated), fk_subs
+

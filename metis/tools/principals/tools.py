@@ -30,6 +30,7 @@ from metis.tools.principals.erg import (
     add_entity,
     clear_erg,
     extract_entities_from_payload,
+    get_cross_principal_fk_candidates,
     get_entities_for_principal,
     hydrate_erg_from_disk,
     register_canary_callback,
@@ -387,7 +388,100 @@ def _is_empty_collection_body(body: str) -> bool:
     return False
 
 
-def _classify_2xx_probe(
+_STATE_MUTATING_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_DYNAMIC_TOKEN_RE = re.compile(
+    r"(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+    r"|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))"
+)
+
+
+def _normalize_state_body(body: str | None) -> str:
+    if not body:
+        return ""
+    return _DYNAMIC_TOKEN_RE.sub("<DYN>", body.strip())
+
+
+def _is_mutation_ack_body(status_code: int, body: str) -> bool:
+    """Return True when a 2xx response looks like a state-change acknowledgement."""
+    if status_code in (201, 202, 204):
+        return True
+    stripped = (body or "").strip()
+    if not stripped and 200 <= status_code < 300:
+        return True
+    try:
+        parsed = json.loads(stripped)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return False
+    if not isinstance(parsed, dict):
+        return False
+    if parsed.get("error") or parsed.get("errors") or parsed.get("success") is False:
+        return False
+    ack_keys = {"status", "success", "ok", "updated", "deleted", "message", "result", "id"}
+    return bool(ack_keys.intersection(k.lower() for k in parsed))
+
+
+def _classify_write_mutation_probe(
+    *,
+    norm_method: str,
+    owner_status: int,
+    owner_body: str,
+    attacker_status: int,
+    attacker_body: str,
+    leaked_canaries: list[str],
+    target_has_owner_id: bool,
+    post_mutation_owner_status: int | None,
+    post_mutation_owner_body: str | None,
+) -> dict[str, Any] | None:
+    if post_mutation_owner_status is not None:
+        owner_deleted = (
+            200 <= owner_status < 300 and post_mutation_owner_status in {404, 410}
+        ) or (norm_method == "DELETE" and owner_status in {404, 410})
+        owner_mutated = (
+            200 <= owner_status < 300
+            and 200 <= post_mutation_owner_status < 300
+            and post_mutation_owner_body is not None
+            and _normalize_state_body(owner_body) != _normalize_state_body(post_mutation_owner_body)
+        )
+        if owner_deleted or owner_mutated:
+            return {
+                "verdict": "vulnerable_state_mutation_idor",
+                "is_vulnerable": True,
+                "reason": (
+                    f"Cross-principal state-mutating {norm_method} succeeded (HTTP {attacker_status}) "
+                    f"and altered owner resource state (owner status {owner_status} -> "
+                    f"{post_mutation_owner_status})."
+                ),
+                "leaked_canaries": leaked_canaries,
+            }
+
+    if _is_mutation_ack_body(attacker_status, attacker_body):
+        if target_has_owner_id and norm_method in {"PUT", "PATCH", "DELETE"} and (
+            200 <= owner_status < 300 or owner_status in {404, 410}
+        ):
+            return {
+                "verdict": "vulnerable_state_mutation_idor",
+                "is_vulnerable": True,
+                "reason": (
+                    f"Attacker executed {norm_method} against an owner-scoped resource ID and "
+                    f"received mutation acknowledgement HTTP {attacker_status} while unauthenticated "
+                    "access was rejected."
+                ),
+                "leaked_canaries": leaked_canaries,
+            }
+        return {
+            "verdict": "suspect_write_bola_verify_state",
+            "is_vulnerable": False,
+            "reason": (
+                f"Attacker received HTTP {attacker_status} mutation acknowledgement on {norm_method} "
+                "without owner canary reflection. Perform a follow-up GET as owner to verify "
+                "whether the victim's resource state was modified or created."
+            ),
+            "leaked_canaries": [],
+        }
+    return None
+
+
+def _classify_2xx_probe(  # noqa: PLR0911
     *,
     owner_status: int,
     owner_body: str,
@@ -398,8 +492,19 @@ def _classify_2xx_probe(
     canaries: list[str],
     leaked_canaries: list[str],
     unauth_canaries: list[str],
+    method: str = "GET",
+    target_has_owner_id: bool = False,
+    post_mutation_owner_status: int | None = None,
+    post_mutation_owner_body: str | None = None,
 ) -> dict[str, Any] | None:
-    if _is_empty_collection_body(attacker_body) and not _is_empty_collection_body(owner_body):
+    norm_method = (method or "GET").strip().upper()
+    is_write_method = norm_method in _STATE_MUTATING_METHODS
+
+    if (
+        not is_write_method
+        and _is_empty_collection_body(attacker_body)
+        and not _is_empty_collection_body(owner_body)
+    ):
         return {
             "verdict": "false_positive_silent_enforcement",
             "is_vulnerable": False,
@@ -443,6 +548,28 @@ def _classify_2xx_probe(
             "leaked_canaries": leaked_canaries,
         }
 
+    # State-mutating / Write BOLA verification (POST / PUT / PATCH / DELETE):
+    # Write endpoints often return 204 No Content or {"status": "ok"} without echoing owner canaries.
+    unauth_rejected = (
+        unauth_status is None
+        or unauth_status >= 400
+        or unauth_status in {301, 302, 303, 307, 308}
+    )
+    if is_write_method and unauth_rejected:
+        write_verdict = _classify_write_mutation_probe(
+            norm_method=norm_method,
+            owner_status=owner_status,
+            owner_body=owner_body,
+            attacker_status=attacker_status,
+            attacker_body=attacker_body,
+            leaked_canaries=leaked_canaries,
+            target_has_owner_id=target_has_owner_id,
+            post_mutation_owner_status=post_mutation_owner_status,
+            post_mutation_owner_body=post_mutation_owner_body,
+        )
+        if write_verdict is not None:
+            return write_verdict
+
     if canaries:
         return {
             "verdict": "enforced_no_canary_leak",
@@ -480,10 +607,14 @@ def analyze_differential_responses(
     unauth_status: int | None = None,
     unauth_body: str | None = None,
     owner_canaries: list[str] | None = None,
+    method: str = "GET",
+    target_has_owner_id: bool = False,
+    post_mutation_owner_status: int | None = None,
+    post_mutation_owner_body: str | None = None,
 ) -> dict[str, Any]:
     """Deterministically classify a cross-principal authorization probe.
 
-    Distinguishes genuine BOLA/IDOR data exposure from:
+    Distinguishes genuine BOLA/IDOR data exposure and state-mutating write BOLA from:
     1. Enforced authorization (401/403/404 or missing owner data).
     2. Silent filtering false positives (200 OK with empty array/null).
     3. Public resource false positives (unauthenticated request receives same data).
@@ -518,6 +649,10 @@ def analyze_differential_responses(
             canaries=canaries,
             leaked_canaries=leaked_canaries,
             unauth_canaries=unauth_canaries,
+            method=method,
+            target_has_owner_id=target_has_owner_id,
+            post_mutation_owner_status=post_mutation_owner_status,
+            post_mutation_owner_body=post_mutation_owner_body,
         )
         if verdict is not None:
             return verdict
@@ -1171,13 +1306,32 @@ async def replay_across_principals(
                     "error": str(exc),
                 }
 
-        owner_probe = await _send_for(owner_rec)
-        attacker_probe = await _send_for(attacker_rec)
-        unauth_probe = await _send_for(None) if include_unauth else None
+        req_method = str(components.get("method") or "GET").upper()
+        if req_method == "DELETE":
+            unauth_probe = await _send_for(None) if include_unauth else None
+            attacker_probe = await _send_for(attacker_rec)
+            owner_probe = await _send_for(owner_rec)
+            post_owner_probe = owner_probe
+        else:
+            owner_probe = await _send_for(owner_rec)
+            attacker_probe = await _send_for(attacker_rec)
+            unauth_probe = await _send_for(None) if include_unauth else None
+            post_owner_probe = None
+            if (
+                req_method in _STATE_MUTATING_METHODS
+                and 200 <= attacker_probe["status_code"] < 300
+                and (unauth_probe is None or not (200 <= unauth_probe["status_code"] < 300))
+            ):
+                post_owner_probe = await _send_for(owner_rec)
+
         return {
+            "method": req_method,
+            "url": full_url,
+            "body": components.get("body"),
             "owner": owner_probe,
             "attacker": attacker_probe,
             "unauth": unauth_probe,
+            "post_owner": post_owner_probe,
         }
 
     try:
@@ -1194,6 +1348,13 @@ async def replay_across_principals(
             canaries.append(str(item).strip())
 
     unauth_data = probes["unauth"]
+    post_owner_data = probes.get("post_owner")
+    has_owner_ref = _request_references_owner(
+        str(probes.get("url") or ""),
+        probes.get("body"),
+        canaries,
+        owner_rec["name"],
+    )
     analysis = analyze_differential_responses(
         owner_status=probes["owner"]["status_code"],
         owner_body=probes["owner"]["body"],
@@ -1202,6 +1363,14 @@ async def replay_across_principals(
         unauth_status=unauth_data["status_code"] if unauth_data else None,
         unauth_body=unauth_data["body"] if unauth_data else None,
         owner_canaries=canaries,
+        method=str(probes.get("method") or "GET"),
+        target_has_owner_id=has_owner_ref,
+        post_mutation_owner_status=(
+            post_owner_data["status_code"] if post_owner_data else None
+        ),
+        post_mutation_owner_body=(
+            post_owner_data["body"] if post_owner_data else None
+        ),
     )
     exchange_ids = [
         rid
@@ -1209,6 +1378,9 @@ async def replay_across_principals(
             probes["owner"].get("request_id"),
             probes["attacker"].get("request_id"),
             unauth_data.get("request_id") if unauth_data else None,
+            post_owner_data.get("request_id")
+            if post_owner_data and post_owner_data is not probes["owner"]
+            else None,
         )
         if rid
     ]
@@ -1249,6 +1421,27 @@ async def replay_across_principals(
     )
 
 
+def _request_references_owner(
+    url: str,
+    body: str | None,
+    canaries: list[str],
+    owner_name: str,
+) -> bool:
+    """Return True if the request URL or body contains an owner entity ID or resource path ID."""
+    owner_ids = [str(e.get("id") or "") for e in get_entities_for_principal(owner_name)]
+    tokens = [t for t in [*canaries, *owner_ids] if t and len(t) >= 2]
+    haystack = f"{url}\n{body or ''}"
+    if any(tok in haystack for tok in tokens):
+        return True
+    segments = [s for s in urlsplit(url).path.split("/") if s]
+    return any(
+        idx > 0
+        and segments[idx - 1].lower() not in ("api", "v1", "v2", "v3", "v4", "rest", "graphql")
+        and (s.isdigit() or "-" in s or "_" in s)
+        for idx, s in enumerate(segments)
+    )
+
+
 async def _audit_single_request(
     caido_client: Any,
     req_id: str,
@@ -1265,6 +1458,7 @@ async def _audit_single_request(
     raw_str = orig.request.raw.decode("utf-8", errors="replace")
     components = caido_api.parse_raw_request(raw_str)
     full_url = caido_api.full_url_from_components(orig.request, components, {})
+    req_method = str(components.get("method") or "GET").upper()
 
     async def _send_for(
         rec: dict[str, Any] | None,
@@ -1319,23 +1513,36 @@ async def _audit_single_request(
                 "url": target_url,
             }
 
-    owner_probe = await _send_for(owner_rec)
-    # Auto-harvest entities and private canaries from the owner baseline response
-    if owner_probe["status_code"] in range(200, 300) and owner_probe["body"]:
-        harvested_entities, harvested_canaries = extract_entities_from_payload(
-            full_url, owner_probe["body"]
-        )
-        for ent in harvested_entities:
-            add_entity(owner_rec["name"], ent["entity_type"], ent["entity_id"])
-            if ent["entity_id"] not in canaries:
-                canaries.append(ent["entity_id"])
-        for h_can in harvested_canaries:
-            _add_principal_canary(owner_rec["name"], h_can)
-            if h_can not in canaries:
-                canaries.append(h_can)
+    if req_method == "DELETE":
+        unauth_probe = await _send_for(None) if include_unauth else None
+        attacker_probe = await _send_for(attacker_rec)
+        owner_probe = await _send_for(owner_rec)
+        post_owner_probe: dict[str, Any] | None = owner_probe
+    else:
+        owner_probe = await _send_for(owner_rec)
+        # Auto-harvest entities and private canaries from the owner baseline response
+        if owner_probe["status_code"] in range(200, 300) and owner_probe["body"]:
+            harvested_entities, harvested_canaries = extract_entities_from_payload(
+                full_url, owner_probe["body"]
+            )
+            for ent in harvested_entities:
+                add_entity(owner_rec["name"], ent["entity_type"], ent["entity_id"])
+                if ent["entity_id"] not in canaries:
+                    canaries.append(ent["entity_id"])
+            for h_can in harvested_canaries:
+                _add_principal_canary(owner_rec["name"], h_can)
+                if h_can not in canaries:
+                    canaries.append(h_can)
 
-    attacker_probe = await _send_for(attacker_rec)
-    unauth_probe = await _send_for(None) if include_unauth else None
+        attacker_probe = await _send_for(attacker_rec)
+        unauth_probe = await _send_for(None) if include_unauth else None
+        post_owner_probe = None
+        if (
+            req_method in _STATE_MUTATING_METHODS
+            and 200 <= attacker_probe["status_code"] < 300
+            and (unauth_probe is None or not (200 <= unauth_probe["status_code"] < 300))
+        ):
+            post_owner_probe = await _send_for(owner_rec)
 
     # Handle transport/network failures gracefully
     if owner_probe["status_code"] == 0 or attacker_probe["status_code"] == 0:
@@ -1362,6 +1569,9 @@ async def _audit_single_request(
             ],
         }
 
+    has_owner_ref = _request_references_owner(
+        full_url, components.get("body"), canaries, owner_rec["name"]
+    )
     analysis = analyze_differential_responses(
         owner_status=owner_probe["status_code"],
         owner_body=owner_probe["body"],
@@ -1370,6 +1580,14 @@ async def _audit_single_request(
         unauth_status=unauth_probe["status_code"] if unauth_probe else None,
         unauth_body=unauth_probe["body"] if unauth_probe else None,
         owner_canaries=canaries,
+        method=req_method,
+        target_has_owner_id=has_owner_ref,
+        post_mutation_owner_status=(
+            post_owner_probe["status_code"] if post_owner_probe else None
+        ),
+        post_mutation_owner_body=(
+            post_owner_probe["body"] if post_owner_probe else None
+        ),
     )
     exchange_ids = [
         rid
@@ -1377,6 +1595,9 @@ async def _audit_single_request(
             owner_probe.get("request_id"),
             attacker_probe.get("request_id"),
             unauth_probe.get("request_id") if unauth_probe else None,
+            post_owner_probe.get("request_id")
+            if post_owner_probe and post_owner_probe is not owner_probe
+            else None,
         )
         if rid
     ]
@@ -1406,14 +1627,16 @@ async def _audit_single_request(
                 unauth_status=unauth_probe["status_code"] if unauth_probe else None,
                 unauth_body=unauth_probe["body"] if unauth_probe else None,
                 owner_canaries=canaries,
+                method=req_method,
+                target_has_owner_id=True,
             )
             if hybrid_analysis.get("is_vulnerable", False):
                 analysis = hybrid_analysis
                 analysis["verdict"] = "vulnerable_hybrid_scope_bola"
                 analysis["reason"] = (
                     "Hybrid-Scope Tenant Pivot BOLA confirmed: Swapping container/tenant ID to "
-                    f"attacker's scope ({preview_subs}) bypassed tenant middleware and leaked "
-                    f"owner leaf resource canaries {hybrid_analysis.get('leaked_canaries')}."
+                    f"attacker's scope ({preview_subs}) bypassed tenant middleware and leaked/mutated "
+                    f"owner leaf resource {hybrid_analysis.get('leaked_canaries')}."
                 )
                 attacker_probe = hybrid_probe
 
@@ -1882,35 +2105,21 @@ async def test_relational_idor(
         if s3:
             await _dispatch_variant("batch_array_piggyback", u3, h3, b3, s3)
 
-        # Strategy 4: Explicit Foreign-Key Field Injection in JSON body
+        # Strategy 4: Explicit & Nested Foreign-Key Field Injection in JSON body
         if base_attacker_body and owner_entities:
-            try:
-                parsed_json = json.loads(base_attacker_body)
-                if isinstance(parsed_json, dict):
-                    fk_candidates = list(foreign_key_fields or _RELATIONAL_FK_KEYS)
-                    leaf_ents = [
-                        e for e in owner_entities if not e.get("is_container")
-                    ] or owner_entities
-                    target_vid = str(leaf_ents[0]["id"])
-                    mutated_json = dict(parsed_json)
-                    fk_subs: list[dict[str, Any]] = []
-                    for fk in fk_candidates:
-                        if fk in mutated_json or (foreign_key_fields and fk in foreign_key_fields):
-                            old_v = mutated_json.get(fk)
-                            mutated_json[fk] = target_vid
-                            fk_subs.append(
-                                {"zone": "body_fk", "field": fk, "from": old_v, "to": target_vid}
-                            )
-                    if fk_subs:
-                        await _dispatch_variant(
-                            "explicit_foreign_key_injection",
-                            full_url,
-                            attacker_hdrs,
-                            json.dumps(mutated_json),
-                            fk_subs,
-                        )
-            except (json.JSONDecodeError, TypeError, ValueError):
-                pass
+            mutated_fk_body, fk_subs = get_cross_principal_fk_candidates(
+                owner_principal=owner_rec["name"],
+                body=base_attacker_body,
+                foreign_key_fields=foreign_key_fields,
+            )
+            if fk_subs and mutated_fk_body:
+                await _dispatch_variant(
+                    "explicit_foreign_key_injection",
+                    full_url,
+                    attacker_hdrs,
+                    mutated_fk_body,
+                    fk_subs,
+                )
 
         return {
             "success": True,
