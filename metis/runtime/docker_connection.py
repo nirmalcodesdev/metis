@@ -10,9 +10,19 @@ from docker.context.config import (  # type: ignore[import-untyped, unused-ignor
     get_current_context_name,
 )
 from docker.errors import DockerException  # type: ignore[import-untyped, unused-ignore]
+from requests.exceptions import RequestException
 
 
 DEFAULT_CONTEXT = "default"
+DEFAULT_DOCKER_TIMEOUT = 300
+
+
+def get_docker_timeout() -> int:
+    """Return configured Docker client timeout in seconds (default: 300s)."""
+    raw = os.environ.get("METIS_DOCKER_TIMEOUT", "").strip()
+    if raw.isdigit():
+        return max(10, int(raw))
+    return DEFAULT_DOCKER_TIMEOUT
 
 
 @dataclass(frozen=True)
@@ -40,7 +50,13 @@ class DockerConnectionError(RuntimeError):
     def detail(self) -> str:
         text = str(self.cause).strip()
         name = type(self.cause).__name__
-        return text if name in text else f"{name}: {text}" if text else name
+        msg = text if name in text else f"{name}: {text}" if text else name
+        if "timed out" in msg.lower() or "read timeout" in msg.lower():
+            msg += (
+                " (Docker daemon timed out. If Docker Desktop or WSL2 is unresponsive, "
+                "restart WSL via 'wsl --shutdown' or restart Docker Desktop.)"
+            )
+        return msg
 
 
 def resolve_docker_endpoint(environ: dict[str, str] | None = None) -> DockerEndpoint:
@@ -65,14 +81,23 @@ def resolve_docker_endpoint(environ: dict[str, str] | None = None) -> DockerEndp
     return DockerEndpoint(context.Host, source, context.TLSConfig)
 
 
-def connect_docker() -> Any:
+def connect_docker(timeout: int | None = None) -> Any:
     """Return a ``docker.DockerClient`` for the resolved endpoint or raise DockerConnectionError."""
     endpoint = resolve_docker_endpoint()
+    eff_timeout = timeout if timeout is not None else get_docker_timeout()
+    kwargs: dict[str, Any] = {"timeout": eff_timeout}
     try:
         if endpoint.source == "DOCKER_HOST" or endpoint.host is None:
-            return docker.from_env()  # also reads DOCKER_TLS_VERIFY and DOCKER_CERT_PATH
-        return docker.DockerClient(base_url=endpoint.host, tls=endpoint.tls or False)
-    except DockerException as exc:
+            try:
+                # reads DOCKER_TLS_VERIFY and DOCKER_CERT_PATH
+                return docker.from_env(**kwargs)
+            except TypeError:
+                return docker.from_env()
+        try:
+            return docker.DockerClient(base_url=endpoint.host, tls=endpoint.tls or False, **kwargs)
+        except TypeError:
+            return docker.DockerClient(base_url=endpoint.host, tls=endpoint.tls or False)
+    except (DockerException, RequestException) as exc:
         raise DockerConnectionError(endpoint, exc) from exc
 
 

@@ -307,7 +307,7 @@ class MetisDockerSandboxClient(DockerSandboxClient):
     async def create(self, **kwargs: Any) -> SandboxSession:
         try:
             session = await super().create(**kwargs)
-        except docker_errors.APIError as exc:
+        except (docker_errors.DockerException, RequestException) as exc:
             exc_str = str(exc).lower()
             if "port is already allocated" in exc_str or "bind for" in exc_str:
                 logger.warning(
@@ -323,6 +323,13 @@ class MetisDockerSandboxClient(DockerSandboxClient):
                         os.environ.pop("METIS_NOVNC_HOST_PORT", None)
                     else:
                         os.environ["METIS_NOVNC_HOST_PORT"] = orig_port
+            elif "timed out" in exc_str or "read timeout" in exc_str:
+                logger.exception("Docker daemon timed out during container creation")
+                raise RuntimeError(
+                    f"Docker daemon timed out during container creation: {exc}. "
+                    "Docker Desktop or WSL2 may be unresponsive. "
+                    "Try restarting WSL ('wsl --shutdown') or restarting Docker Desktop."
+                ) from exc
             else:
                 raise
 

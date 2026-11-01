@@ -108,7 +108,7 @@ def test_context_endpoint_keeps_its_tls_config(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr("metis.runtime.docker_connection.docker.DockerClient", client)
     assert docker_connection.connect_docker() == "client"
-    assert seen == {"base_url": "tcp://remote:2376", "tls": tls}
+    assert seen == {"base_url": "tcp://remote:2376", "tls": tls, "timeout": 300}
 
 
 @pytest.mark.parametrize(
