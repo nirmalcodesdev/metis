@@ -25,6 +25,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import socket
 import uuid
 from typing import Any, cast
 
@@ -50,6 +51,17 @@ from requests.exceptions import RequestException
 
 logger = logging.getLogger(__name__)
 
+
+
+def _is_host_port_free(port: int, host: str = "127.0.0.1") -> bool:
+    """Return True if the host port is currently available for binding."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind((host, port))
+            return True
+    except OSError:
+        return False
 
 _SANDBOX_NETWORK_ENV = "METIS_DOCKER_SANDBOX_NETWORK"
 
@@ -215,12 +227,17 @@ class MetisDockerSandboxClient(DockerSandboxClient):
                     security_opt=["apparmor:unconfined"],
                 )
         if exposed_ports:
+            novnc_target = os.environ.get("METIS_NOVNC_HOST_PORT", "6080").strip()
+            preferred_port = int(novnc_target) if novnc_target.isdigit() else 6080
+            bind_6080 = (
+                preferred_port
+                if (preferred_port > 0 and _is_host_port_free(preferred_port))
+                else None
+            )
             create_kwargs["ports"] = {
                 _docker_port_key(port): (
                     "127.0.0.1",
-                    int(os.environ.get("METIS_NOVNC_HOST_PORT", "6080"))
-                    if (port == 6080 and os.environ.get("METIS_NOVNC_HOST_PORT", "6080").isdigit())
-                    else None,
+                    bind_6080 if port == 6080 else None,
                 )
                 for port in exposed_ports
             }
@@ -288,7 +305,27 @@ class MetisDockerSandboxClient(DockerSandboxClient):
         return container
 
     async def create(self, **kwargs: Any) -> SandboxSession:
-        session = await super().create(**kwargs)
+        try:
+            session = await super().create(**kwargs)
+        except docker_errors.APIError as exc:
+            exc_str = str(exc).lower()
+            if "port is already allocated" in exc_str or "bind for" in exc_str:
+                logger.warning(
+                    "Container start failed with port collision (%s); retrying with ephemeral port",
+                    exc,
+                )
+                orig_port = os.environ.get("METIS_NOVNC_HOST_PORT")
+                os.environ["METIS_NOVNC_HOST_PORT"] = "0"
+                try:
+                    session = await super().create(**kwargs)
+                finally:
+                    if orig_port is None:
+                        os.environ.pop("METIS_NOVNC_HOST_PORT", None)
+                    else:
+                        os.environ["METIS_NOVNC_HOST_PORT"] = orig_port
+            else:
+                raise
+
         network = _sandbox_network()
         inner = session._inner
         if network and isinstance(inner, DockerSandboxSession):
