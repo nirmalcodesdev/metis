@@ -74,10 +74,15 @@ def test_explicit_exa_without_a_key_names_only_exa() -> None:
     assert "PERPLEXITY_API_KEY" not in resolved["error"]
 
 
-def test_no_keys_names_both_providers() -> None:
+def test_no_keys_defaults_to_duckduckgo() -> None:
     resolved = tool._resolve_provider(IntegrationSettings())
-    assert isinstance(resolved, dict)
-    assert "EXA_API_KEY or PERPLEXITY_API_KEY" in resolved["error"]
+    assert resolved == ("duckduckgo", "")
+
+
+def test_explicit_duckduckgo_needs_no_keys() -> None:
+    integrations = IntegrationSettings(METIS_WEB_SEARCH_PROVIDER="duckduckgo")
+    assert tool._resolve_provider(integrations) == ("duckduckgo", "")
+
 
 
 def test_exa_content_requests_summaries_and_renders_results(
@@ -414,3 +419,55 @@ def test_do_search_reports_the_provider_it_used(monkeypatch: pytest.MonkeyPatch)
         "provider": "exa",
         "content": "answer",
     }
+
+def test_clean_ddg_url() -> None:
+    raw = (
+        "//duckduckgo.com/l/?uddg="
+        "https%3A%2F%2Fnvd.nist.gov%2Fvuln%2Fdetail%2Fcve-2024-3094&rut=123"
+    )
+    assert tool._clean_ddg_url(raw) == "https://nvd.nist.gov/vuln/detail/cve-2024-3094"
+    assert tool._clean_ddg_url("https://example.com/api") == "https://example.com/api"
+
+
+def test_ddg_content_parses_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    html = """
+    <html>
+      <a rel="nofollow" href="https://nvd.nist.gov/cve" class='result-link'>NVD CVE</a>
+      <td class='result-snippet'>Critical vulnerability details.</td>
+    </html>
+    """
+
+    class _FakeHtmlResponse:
+        text = html
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+        def raise_for_status(self) -> None:
+            return None
+
+    monkeypatch.setattr(requests, "post", lambda *_a, **_kw: _FakeHtmlResponse())
+    content = tool._duckduckgo_content("cve test", num_results=1)
+    assert "### NVD CVE" in content
+    assert "https://nvd.nist.gov/cve" in content
+    assert "Critical vulnerability details." in content
+
+
+def test_do_search_uses_duckduckgo_when_no_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Settings:
+        integrations = IntegrationSettings()
+
+    monkeypatch.setattr(tool, "load_settings", _Settings)
+    monkeypatch.setattr(tool, "_duckduckgo_content", lambda query, _num_results: f"ddg: {query}")
+
+    result = tool._do_search("CVE-2024-3094")
+    assert result == {
+        "success": True,
+        "query": "CVE-2024-3094",
+        "provider": "duckduckgo",
+        "content": "ddg: CVE-2024-3094",
+    }
+

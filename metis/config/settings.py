@@ -166,7 +166,7 @@ class TelemetrySettings(BaseSettings):
     run_record_timings: bool = Field(default=False, alias="METIS_RUN_RECORD_TIMINGS")
 
 
-WebSearchProvider = Literal["auto", "perplexity", "exa"]
+WebSearchProvider = Literal["auto", "perplexity", "exa", "duckduckgo"]
 ExaSearchType = Literal["auto", "fast", "instant", "deep-lite", "deep", "deep-reasoning"]
 
 

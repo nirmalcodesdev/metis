@@ -59,6 +59,20 @@ _EXTRA_FILE_EXTRACT_TIMEOUT_S = 120
 _EXTRA_FILE_MODE = 0o644
 
 
+def _normalize_host_address(host: str) -> str:
+    """Normalize wildcard or loopback addresses reported by Docker into 127.0.0.1.
+
+    On Windows (Docker Desktop / WSL2), Docker port inspection frequently reports
+    HostIp="0.0.0.0" or "::". Winsock rejects destination connections to 0.0.0.0
+    with [WinError 10049] (ERR_ADDRESS_INVALID in browsers). Normalizing to 127.0.0.1
+    ensures host-side tools and browsers can reliably connect.
+    """
+    clean = host.strip()
+    if clean in ("0.0.0.0", "::", "[::]", "", "0"):
+        return "127.0.0.1"
+    return clean
+
+
 def _host_identity_env() -> dict[str, str]:
     # Read the platform through a local so it is not narrowed to whichever OS is
     # type-checking: comparing sys.platform directly makes one of these branches
@@ -277,7 +291,7 @@ async def _resolve_extra_file_archive(
     return build_extra_file_archive(files, local_sources) if files else None
 
 
-async def create_or_reuse(
+async def create_or_reuse(  # noqa: PLR0915
     scan_id: str,
     *,
     image: str,
@@ -370,7 +384,8 @@ async def create_or_reuse(
         report("Setting up the proxy")
         caido_endpoint = await session.resolve_exposed_port(_CONTAINER_CAIDO_PORT)
         scheme = "https" if caido_endpoint.tls else "http"
-        host_caido_url = f"{scheme}://{caido_endpoint.host}:{caido_endpoint.port}"
+        host = _normalize_host_address(caido_endpoint.host)
+        host_caido_url = f"{scheme}://{host}:{caido_endpoint.port}"
         logger.debug("Caido host endpoint resolved: %s", host_caido_url)
         return host_caido_url
 
@@ -489,4 +504,5 @@ async def resolve_novnc_url(session: Any) -> str:
     """Resolve the host-accessible URL for the interactive noVNC browser gateway."""
     endpoint = await session.resolve_exposed_port(_CONTAINER_NOVNC_PORT)
     scheme = "https" if endpoint.tls else "http"
-    return f"{scheme}://{endpoint.host}:{endpoint.port}/vnc.html"
+    host = _normalize_host_address(endpoint.host)
+    return f"{scheme}://{host}:{endpoint.port}/vnc.html?autoconnect=true&resize=scale"

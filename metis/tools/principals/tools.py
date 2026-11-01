@@ -33,6 +33,7 @@ from metis.tools.principals.erg import (
     substitute_omni_zone_ids,
 )
 from metis.tools.principals.gateway import (
+    extract_profile_cookies_and_storage,
     harvest_session_from_dict,
     register_tri_profiles,
 )
@@ -729,6 +730,22 @@ def register_tri_profile_sessions(
         user_b_canaries: Optional private object IDs or canaries owned by User B.
         origin: Optional common target origin URL to scope sessions to.
     """
+
+    if user_a_cookies is None and user_a_storage is None and user_a_auth_headers is None:
+        c_a, s_a, can_a = extract_profile_cookies_and_storage("/workspace/.metis/profiles/user_a")
+        if c_a or s_a:
+            user_a_cookies = c_a or None
+            user_a_storage = s_a or None
+            if can_a and not user_a_canaries:
+                user_a_canaries = can_a
+
+    if user_b_cookies is None and user_b_storage is None and user_b_auth_headers is None:
+        c_b, s_b, can_b = extract_profile_cookies_and_storage("/workspace/.metis/profiles/user_b")
+        if c_b or s_b:
+            user_b_cookies = c_b or None
+            user_b_storage = s_b or None
+            if can_b and not user_b_canaries:
+                user_b_canaries = can_b
 
     sess_a = harvest_session_from_dict(
         name="user_a",

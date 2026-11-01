@@ -13,9 +13,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
+import shutil
+import sqlite3
+import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -182,6 +187,70 @@ def parse_browser_storage_state(
 
     cookies = _parse_cookies_list(raw.get("cookies"))
     local_storage, canaries = _parse_origins_storage(raw.get("origins"))
+    return cookies, local_storage, canaries
+
+
+def extract_profile_cookies_and_storage(  # noqa: PLR0912
+    profile_dir: Path | str,
+) -> tuple[dict[str, str], dict[str, str], list[str]]:
+    """Extract cookies, localStorage, and identifier canaries from a Chromium profile directory.
+
+    Checks:
+    1. state.json exported by agent-browser or manual session save.
+    2. Chromium SQLite Cookies database (Default/Network/Cookies, Default/Cookies, etc.).
+    """
+    path = Path(profile_dir)
+    if not path.exists():
+        return {}, {}, []
+
+    # 1. Check for state.json
+    state_file = path / "state.json"
+    if state_file.exists():
+        try:
+            return parse_browser_storage_state(state_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            logger.debug("Failed reading state.json in %s", path)
+
+    cookies: dict[str, str] = {}
+    local_storage: dict[str, str] = {}
+    canaries: list[str] = []
+
+    # 2. Check for Chromium SQLite Cookies database
+    cookie_candidates = [
+        path / "Default" / "Network" / "Cookies",
+        path / "Default" / "Cookies",
+        path / "Network" / "Cookies",
+        path / "Cookies",
+    ]
+    cookie_db = next((c for c in cookie_candidates if c.exists()), None)
+    if cookie_db:
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(delete=False) as tmp_file:
+                tmp_path = Path(tmp_file.name)
+            shutil.copy2(cookie_db, tmp_path)
+            conn = sqlite3.connect(tmp_path)
+            cursor = conn.cursor()
+            cursor.execute("SELECT name, value FROM cookies")
+            for name, value in cursor.fetchall():
+                if name and value:
+                    str_name = str(name).strip()
+                    str_val = str(value).strip()
+                    if str_name and str_val:
+                        cookies[str_name] = str_val
+                        if str_val.startswith("ey") and "." in str_val:
+                            _, jwt_can = extract_jwt_claims_and_canaries(str_val)
+                            for c in jwt_can:
+                                if c not in canaries:
+                                    canaries.append(c)
+            conn.close()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Failed extracting cookies from SQLite %s: %s", cookie_db, exc)
+        finally:
+            if tmp_path and tmp_path.exists():
+                with contextlib.suppress(OSError):
+                    tmp_path.unlink()
+
     return cookies, local_storage, canaries
 
 
@@ -364,16 +433,45 @@ def generate_vnc_startup_script(
     """
     effective_login = login_url or target_url
     return f"""#!/bin/bash
-set -e
+set +e
 
 DISPLAY_NUM="{display}"
 NOVNC_PORT="{novnc_port}"
 TARGET_LOGIN="{effective_login}"
 
-# 1. Start Xvfb if not already running
+# 0. Ensure GUI & VNC packages (xvfb, x11vnc, fluxbox, novnc, websockify) are installed
+if ! command -v Xvfb >/dev/null 2>&1 || \
+   ! command -v x11vnc >/dev/null 2>&1 || \
+   ! command -v websockify >/dev/null 2>&1; then
+    echo "Installing missing GUI and VNC packages..."
+    VNC_PKGS="xvfb x11vnc fluxbox novnc websockify"
+    APT_UNP="env -u http_proxy -u https_proxy -u ALL_PROXY -u HTTP_PROXY -u HTTPS_PROXY"
+    APT_OPT="-o Acquire::http::Proxy=false -o Acquire::https::Proxy=false"
+    if command -v sudo >/dev/null 2>&1; then
+        $APT_UNP sudo apt-get update -qq $APT_OPT && \
+        $APT_UNP sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+             $APT_OPT --no-install-recommends $VNC_PKGS >/tmp/vnc_install.log 2>&1 || true
+    else
+        $APT_UNP apt-get update -qq $APT_OPT && \
+        $APT_UNP DEBIAN_FRONTEND=noninteractive apt-get install -y \
+             $APT_OPT --no-install-recommends $VNC_PKGS >/tmp/vnc_install.log 2>&1 || true
+    fi
+fi
+
+# Suppress fluxbox missing wallpaper warning
+mkdir -p "$HOME/.fluxbox" 2>/dev/null || true
+touch "$HOME/.fluxbox/lastwallpaper" 2>/dev/null || true
+
+# Ensure profile directories exist with permissive permissions
+mkdir -p /workspace/.metis/profiles/user_a \\
+         /workspace/.metis/profiles/user_b \\
+         /workspace/.metis/profiles/unauth
+chmod -R 777 /workspace/.metis 2>/dev/null || true
+
+# 1. Start Xvfb virtual framebuffer if not already running
 if ! pgrep -f "Xvfb $DISPLAY_NUM" > /dev/null 2>&1; then
     echo "Starting Xvfb on display $DISPLAY_NUM..."
-    Xvfb "$DISPLAY_NUM" -screen 0 1920x1080x24 &
+    nohup Xvfb "$DISPLAY_NUM" -screen 0 1920x1080x24 > /tmp/xvfb.log 2>&1 &
     sleep 1
 fi
 
@@ -381,13 +479,15 @@ export DISPLAY="$DISPLAY_NUM"
 
 # 2. Start window manager
 if command -v fluxbox > /dev/null 2>&1 && ! pgrep -x "fluxbox" > /dev/null 2>&1; then
-    fluxbox &
+    nohup fluxbox > /tmp/fluxbox.log 2>&1 &
 fi
 
 # 3. Start x11vnc server
 if ! pgrep -x "x11vnc" > /dev/null 2>&1; then
     echo "Starting x11vnc on port 5900..."
-    x11vnc -display "$DISPLAY_NUM" -forever -shared -rfbport 5900 -nopw -bg
+    nohup x11vnc -display "$DISPLAY_NUM" -forever -shared \\
+                 -rfbport 5900 -nopw > /tmp/x11vnc.log 2>&1 &
+    sleep 1
 fi
 
 # 4. Start websockify / noVNC web server
@@ -397,24 +497,44 @@ if ! pgrep -f "websockify.*$NOVNC_PORT" > /dev/null 2>&1; then
     if [ ! -d "$NOVNC_DIR" ]; then
         NOVNC_DIR="/opt/novnc"
     fi
-    websockify --web "$NOVNC_DIR" "$NOVNC_PORT" localhost:5900 &
+    if [ -f "$NOVNC_DIR/vnc.html" ] && [ ! -f "$NOVNC_DIR/index.html" ]; then
+        ln -sf "$NOVNC_DIR/vnc.html" "$NOVNC_DIR/index.html" 2>/dev/null || true
+    fi
+    nohup websockify --web "$NOVNC_DIR" 0.0.0.0:"$NOVNC_PORT" \\
+                     127.0.0.1:5900 > /tmp/websockify.log 2>&1 &
+    sleep 1
 fi
 
-# 5. Initialize isolated profile directories
-mkdir -p /workspace/.metis/profiles/user_a
-mkdir -p /workspace/.metis/profiles/user_b
+# 5. Locate Chromium binary
+CHROMIUM_BIN=$(command -v chromium || command -v chromium-browser || echo "chromium")
+
+CHROMIUM_FLAGS=(
+    --no-first-run
+    --no-default-browser-check
+    --no-sandbox
+    --disable-dev-shm-usage
+    --disable-gpu
+    --disable-blink-features=AutomationControlled
+    --window-size=960,1080
+)
 
 # 6. Launch Chromium for User A (Left Window)
-chromium --user-data-dir=/workspace/.metis/profiles/user_a \\
-         --window-position=0,0 --window-size=960,1080 \\
-         --no-first-run --no-default-browser-check \\
-         "$TARGET_LOGIN" &
+if ! pgrep -f "chromium.*user_a" > /dev/null 2>&1; then
+    nohup "$CHROMIUM_BIN" \\
+        --user-data-dir=/workspace/.metis/profiles/user_a \\
+        --window-position=0,0 \\
+        "${{CHROMIUM_FLAGS[@]}}" \\
+        "$TARGET_LOGIN" > /tmp/chromium_user_a.log 2>&1 &
+fi
 
 # 7. Launch Chromium for User B (Right Window)
-chromium --user-data-dir=/workspace/.metis/profiles/user_b \\
-         --window-position=960,0 --window-size=960,1080 \\
-         --no-first-run --no-default-browser-check \\
-         "$TARGET_LOGIN" &
+if ! pgrep -f "chromium.*user_b" > /dev/null 2>&1; then
+    nohup "$CHROMIUM_BIN" \\
+        --user-data-dir=/workspace/.metis/profiles/user_b \\
+        --window-position=960,0 \\
+        "${{CHROMIUM_FLAGS[@]}}" \\
+        "$TARGET_LOGIN" > /tmp/chromium_user_b.log 2>&1 &
+fi
 
 echo "✅ Interactive Tri-Profile Browser Gateway running on port $NOVNC_PORT"
 """
@@ -549,7 +669,7 @@ async def launch_interactive_vnc_gateway(
     )
 
     try:
-        res = await sandbox_session.exec("bash", "-c", exec_cmd, timeout=30)
+        res = await sandbox_session.exec("bash", "-c", exec_cmd, timeout=180)
         if not res.ok():
             err = res.stderr.decode("utf-8", errors="replace")
             logger.warning("VNC startup script returned non-zero (%s): %s", res.exit_code, err)

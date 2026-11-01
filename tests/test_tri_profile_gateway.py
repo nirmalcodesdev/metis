@@ -4,17 +4,24 @@ from __future__ import annotations
 
 import base64
 import json
-from typing import Any
+import sqlite3
+from typing import TYPE_CHECKING, Any
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from agents.tool_context import ToolContext
 
+from metis.runtime.session_manager import resolve_novnc_url
 from metis.tools.principals.gateway import (
     HarvestedSession,
     KeepAliveRegistry,
     SessionKeepAliveManager,
     extract_jwt_claims_and_canaries,
+    extract_profile_cookies_and_storage,
     generate_vnc_startup_script,
     harvest_session_from_dict,
     launch_interactive_vnc_gateway,
@@ -245,7 +252,7 @@ async def test_launch_interactive_vnc_gateway() -> None:
         login_url="https://login.target.local",
     )
 
-    assert url == "http://127.0.0.1:32800/vnc.html"
+    assert "http://127.0.0.1:32800/vnc.html" in url and "autoconnect=true" in url
     assert mock_session.exec.called
     assert mock_session.resolve_exposed_port.called
 
@@ -288,3 +295,35 @@ async def test_register_tri_profiles_activates_keepalive() -> None:
     assert mgr.target_origin == "https://app.example.com"
     assert mgr.is_running is True
     mgr.stop()
+
+@pytest.mark.asyncio
+async def test_resolve_novnc_url_normalizes_wildcard_host() -> None:
+    mock_session = AsyncMock()
+    mock_endpoint = AsyncMock()
+    mock_endpoint.host = "0.0.0.0"
+    mock_endpoint.port = 6080
+    mock_endpoint.tls = False
+    mock_session.resolve_exposed_port.return_value = mock_endpoint
+
+    url = await resolve_novnc_url(mock_session)
+    assert "http://127.0.0.1:6080/vnc.html" in url and "autoconnect=true" in url
+
+
+def test_extract_profile_cookies_from_sqlite(tmp_path: Path) -> None:
+    profile_dir = tmp_path / "user_a"
+    network_dir = profile_dir / "Default" / "Network"
+    network_dir.mkdir(parents=True)
+    db_file = network_dir / "Cookies"
+
+    conn = sqlite3.connect(db_file)
+    cursor = conn.cursor()
+    cursor.execute("CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT)")
+    cursor.execute("INSERT INTO cookies VALUES ('example.com', 'session_id', 'sess_abc_123')")
+    cursor.execute("INSERT INTO cookies VALUES ('example.com', 'tenant', 'org_789')")
+    conn.commit()
+    conn.close()
+
+    cookies, _storage, _canaries = extract_profile_cookies_and_storage(profile_dir)
+    assert cookies["session_id"] == "sess_abc_123"
+    assert cookies["tenant"] == "org_789"
+

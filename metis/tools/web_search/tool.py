@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from html.parser import HTMLParser
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qs, unquote, urlsplit, urlunsplit
 
 import requests
 from agents import RunContextWrapper, function_tool
@@ -44,6 +45,181 @@ and security assessment running on Kali Linux. When responding to search queries
 
 Structure your response to be comprehensive yet concise, emphasizing the most critical
 security implications and details."""
+
+
+def _clean_ddg_url(raw_url: str) -> str:
+    """Extract actual destination URL from DuckDuckGo redirect wrapper if present."""
+    url = raw_url.strip()
+    if "/l/?uddg=" in url or "duckduckgo.com/l/?" in url:
+        parsed = urlsplit(url)
+        params = parse_qs(parsed.query)
+        if params.get("uddg"):
+            return unquote(params["uddg"][0])
+    if url.startswith("//"):
+        return f"https:{url}"
+    return url
+
+
+class DDGLiteParser(HTMLParser):
+    """Parse DuckDuckGo Lite search result pages."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.results: list[dict[str, str]] = []
+        self._cur_link: dict[str, str] | None = None
+        self._in_snippet = False
+        self._buf: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attrs_d = dict(attrs)
+        if tag == "a" and attrs_d.get("class") == "result-link":
+            raw_url = attrs_d.get("href") or ""
+            self._cur_link = {"url": _clean_ddg_url(raw_url), "title": "", "summary": ""}
+            self._buf = []
+        elif tag == "td" and attrs_d.get("class") == "result-snippet":
+            self._in_snippet = True
+            self._buf = []
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "a" and self._cur_link is not None:
+            self._cur_link["title"] = "".join(self._buf).strip()
+            self._buf = []
+        elif tag == "td" and self._in_snippet:
+            self._in_snippet = False
+            snippet = "".join(self._buf).strip()
+            if self._cur_link:
+                self._cur_link["summary"] = snippet
+                if self._cur_link["url"] and (self._cur_link["title"] or snippet):
+                    self.results.append(self._cur_link)
+                self._cur_link = None
+            self._buf = []
+
+    def handle_data(self, data: str) -> None:
+        if self._cur_link is not None or self._in_snippet:
+            self._buf.append(data)
+
+
+def _duckduckgo_content(query: str, num_results: int = 5) -> str:
+    """Fetch search results from DuckDuckGo Lite without needing an API key."""
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        ),
+        "Accept": "text/html",
+        "Content-Type": "application/x-www-form-urlencoded",
+    }
+    url = "https://lite.duckduckgo.com/lite/"
+    with requests.post(url, headers=headers, data={"q": query}, timeout=25) as response:
+        response.raise_for_status()
+        html_body = response.text
+
+    parser = DDGLiteParser()
+    parser.feed(html_body)
+
+    blocks: list[str] = []
+    for item in parser.results[:num_results]:
+        url_val = item.get("url", "")
+        title_val = item.get("title") or url_val
+        summary_val = item.get("summary", "")
+        if url_val:
+            parts = [f"### {title_val}\n{url_val}"]
+            if summary_val:
+                parts.append(summary_val)
+            blocks.append("\n".join(parts))
+
+    if not blocks:
+        return f"No search results found for query: '{query}'"
+
+    return "\n\n".join(blocks)
+
+
+class SimpleHTMLTextExtractor(HTMLParser):
+    """Strip markup, styles, scripts and extract readable prose."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.title = ""
+        self._in_title = False
+        self._buf: list[str] = []
+        self._skip_depth = 0
+        self._skip_tags = {"script", "style", "nav", "header", "footer", "noscript", "svg"}
+
+    def handle_starttag(self, tag: str, _attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t in self._skip_tags:
+            self._skip_depth += 1
+        elif t == "title":
+            self._in_title = True
+        elif t in ("p", "br", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr"):
+            self._buf.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in self._skip_tags and self._skip_depth > 0:
+            self._skip_depth -= 1
+        elif t == "title":
+            self._in_title = False
+        elif t in ("p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "tr"):
+            self._buf.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title and not self.title:
+            self.title = data.strip()
+        if self._skip_depth == 0:
+            self._buf.append(data)
+
+    def get_text(self) -> str:
+        text = "".join(self._buf)
+        lines = [line.strip() for line in text.splitlines()]
+        clean_lines = [line for line in lines if line]
+        return "\n".join(clean_lines)
+
+
+def _direct_fetch_page_text(urls: list[str]) -> tuple[str, set[str]]:
+    """Directly fetch web page contents and parse readable text when Exa is unavailable."""
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        ),
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    }
+    blocks: list[str] = []
+    fetched: set[str] = set()
+
+    for url in urls:
+        clean_url = url.strip()
+        if not clean_url:
+            continue
+        try:
+            with requests.get(clean_url, headers=headers, timeout=20) as resp:
+                if resp.status_code >= 400:
+                    continue
+                content_type = resp.headers.get("Content-Type", "").lower()
+                title = clean_url
+                if "html" in content_type:
+                    parser = SimpleHTMLTextExtractor()
+                    parser.feed(resp.text)
+                    title = parser.title or clean_url
+                    text = parser.get_text()
+                else:
+                    text = resp.text.strip()
+
+                if len(text) > _EXA_PAGE_MAX_CHARS:
+                    trunc_msg = f"\n[truncated at {_EXA_PAGE_MAX_CHARS} characters]"
+                    text = f"{text[:_EXA_PAGE_MAX_CHARS]}{trunc_msg}"
+
+                blocks.append(f"### {title}\n{clean_url}\n\n{text}")
+                fetched.add(_normalize_url(clean_url))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Direct fetch failed for %s: %s", clean_url, exc)
+            continue
+
+    if not blocks:
+        raise ValueError("Failed to retrieve content from any of the requested URLs")
+
+    return "\n\n".join(blocks), fetched
 
 
 def _perplexity_content(api_key: str, query: str) -> str:
@@ -169,6 +345,9 @@ def _resolve_provider(  # noqa: PLR0911 - each provider/missing-key case needs i
     perplexity_key = integrations.perplexity_api_key
     exa_key = integrations.exa_api_key
 
+    if provider == "duckduckgo":
+        return ("duckduckgo", "")
+
     if provider == "perplexity":
         if not perplexity_key:
             return _not_configured_error("PERPLEXITY_API_KEY")
@@ -182,7 +361,7 @@ def _resolve_provider(  # noqa: PLR0911 - each provider/missing-key case needs i
         return ("exa", exa_key)
     if perplexity_key:
         return ("perplexity", perplexity_key)
-    return _not_configured_error("EXA_API_KEY or PERPLEXITY_API_KEY")
+    return ("duckduckgo", "")
 
 
 def _not_configured_error(missing: str) -> dict[str, Any]:
@@ -243,7 +422,9 @@ def _do_search(query: str) -> dict[str, Any]:
                 integrations.exa_search_type,
                 integrations.exa_num_results,
             )
-        return _perplexity_content(api_key, query)
+        if provider == "perplexity":
+            return _perplexity_content(api_key, query)
+        return _duckduckgo_content(query, integrations.exa_num_results)
 
     outcome = _guarded_call(
         "Web search",
@@ -275,8 +456,11 @@ def _do_get_contents(urls: list[str]) -> dict[str, Any]:
 
     integrations = load_settings().integrations
     api_key = integrations.exa_api_key
+
+
     if not api_key:
         return _not_configured_error("EXA_API_KEY")
+
     if integrations.web_search_provider == "perplexity":
         logger.warning("web_get_contents invoked while the provider is pinned to Perplexity")
         return {
@@ -288,11 +472,17 @@ def _do_get_contents(urls: list[str]) -> dict[str, Any]:
             ),
         }
 
-    logger.info("web_get_contents urls=%d", len(cleaned))
+    use_exa = bool(api_key and integrations.web_search_provider != "duckduckgo")
+    active_provider = "exa" if use_exa else "direct"
+    logger.info("web_get_contents urls=%d (using %s)", len(cleaned), active_provider)
     outcome = _guarded_call(
         "Page fetch",
         "Page fetch was rejected. Check the URLs are complete, public, and correctly formed",
-        lambda: _exa_page_text(api_key, cleaned),
+        (
+            (lambda: _exa_page_text(api_key, cleaned))
+            if (use_exa and api_key)
+            else (lambda: _direct_fetch_page_text(cleaned))
+        ),
     )
     if isinstance(outcome, dict):
         return outcome
@@ -301,7 +491,7 @@ def _do_get_contents(urls: list[str]) -> dict[str, Any]:
     result: dict[str, Any] = {
         "success": True,
         "urls": [url for url in cleaned if url not in missing],
-        "provider": "exa",
+        "provider": active_provider,
         "content": content,
     }
     if missing:
@@ -310,7 +500,8 @@ def _do_get_contents(urls: list[str]) -> dict[str, Any]:
         )
         result["failed_urls"] = missing
         result["warning"] = (
-            f"Exa returned no content for {len(missing)} of {len(cleaned)} requested URLs. "
+            f"{active_provider.capitalize()} returned no content for "
+            f"{len(missing)} of {len(cleaned)} requested URLs. "
             "Those pages are missing from the content below"
         )
     return result

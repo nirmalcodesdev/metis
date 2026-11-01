@@ -166,7 +166,7 @@ class MetisDockerSandboxClient(DockerSandboxClient):
     # backend before ``create()``. Each item is ``{source, target, read_only}``.
     metis_bind_mounts: list[dict[str, Any]] | None = None
 
-    async def _create_container(
+    async def _create_container(  # noqa: PLR0912
         self,
         image: str,
         *,
@@ -216,7 +216,13 @@ class MetisDockerSandboxClient(DockerSandboxClient):
                 )
         if exposed_ports:
             create_kwargs["ports"] = {
-                _docker_port_key(port): ("127.0.0.1", None) for port in exposed_ports
+                _docker_port_key(port): (
+                    "127.0.0.1",
+                    int(os.environ.get("METIS_NOVNC_HOST_PORT", "6080"))
+                    if (port == 6080 and os.environ.get("METIS_NOVNC_HOST_PORT", "6080").isdigit())
+                    else None,
+                )
+                for port in exposed_ports
             }
         # ----- END VERBATIM COPY -----
 
@@ -258,7 +264,22 @@ class MetisDockerSandboxClient(DockerSandboxClient):
             cap_add,
             list(exposed_ports),
         )
-        container = self.docker_client.containers.create(**create_kwargs)
+        try:
+            container = self.docker_client.containers.create(**create_kwargs)
+        except docker_errors.APIError as exc:
+            if "ports" in create_kwargs and any(
+                p[1] is not None for p in create_kwargs["ports"].values()
+            ):
+                logger.warning(
+                    "Preferred host port binding failed (%s); falling back to ephemeral ports",
+                    exc,
+                )
+                create_kwargs["ports"] = {
+                    k: (bind_ip, None) for k, (bind_ip, _) in create_kwargs["ports"].items()
+                }
+                container = self.docker_client.containers.create(**create_kwargs)
+            else:
+                raise
         logger.info(
             "Sandbox container created: id=%s image=%s",
             container.short_id if hasattr(container, "short_id") else "?",

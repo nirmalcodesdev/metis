@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 
 def _missing_web_search_vars(integrations: IntegrationSettings) -> list[str]:
     """Mirror the web_search provider rules: which key(s) the selected provider needs."""
+    if integrations.web_search_provider == "duckduckgo":
+        return []
     if integrations.web_search_provider == "exa":
         return [] if integrations.exa_api_key else ["EXA_API_KEY"]
     if integrations.web_search_provider == "perplexity":
