@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 
-_WINDOWS_AUTH_TIMEOUT = 10.0
+_WINDOWS_AUTH_TIMEOUT = 60.0
 _PROCESS_EXIT_TIMEOUT = 5.0
 _SENSITIVE_ENV_SUFFIXES = ("_API_KEY", "_ACCESS_KEY")
 _SENSITIVE_ENV_PARTS = frozenset(
@@ -40,6 +40,53 @@ def project_root() -> Path:
 
 def tui_source_dir() -> Path:
     return Path(__file__).resolve().parent
+
+
+def cached_sidecar_path() -> Path:
+    """Return the local build cache path for the compiled Go TUI binary."""
+    return project_root() / "build" / "sidecar" / tui_executable()
+
+
+def is_sidecar_build_current(source_dir: Path, binary_path: Path) -> bool:
+    """Return True if ``binary_path`` exists and is newer than all Go sources in ``source_dir``."""
+    if not binary_path.is_file():
+        return False
+    try:
+        bin_mtime = binary_path.stat().st_mtime
+        for p in source_dir.rglob("*"):
+            if (
+                p.suffix in {".go", ".mod", ".sum"}
+                and p.is_file()
+                and p.stat().st_mtime > bin_mtime
+            ):
+                return False
+    except OSError:
+        return False
+    return True
+
+
+def _resolve_or_compile_go_run(
+    command: list[str],
+    env: dict[str, str],
+    cwd: str | None,
+) -> list[str]:
+    """Compile ``go run ./cmd/metis-tui`` once into ``build/sidecar/`` so launches are instant."""
+    if command[:2] != ["go", "run"] or not cwd:
+        return command
+    src_dir = Path(cwd)
+    if not (src_dir / "go.mod").is_file():
+        return command
+    out_bin = cached_sidecar_path()
+    if not is_sidecar_build_current(src_dir, out_bin):
+        out_bin.parent.mkdir(parents=True, exist_ok=True)
+        build_env = {**env, "CGO_ENABLED": "0"}
+        subprocess.run(  # noqa: S603
+            [command[0], "build", "-trimpath", "-o", str(out_bin), *command[2:]],
+            cwd=cwd,
+            env=build_env,
+            check=True,
+        )
+    return [str(out_bin)]
 
 
 def child_environment() -> dict[str, str]:
@@ -156,6 +203,7 @@ async def _launch_windows_tui_process(
     env: dict[str, str],
     cwd: str | None,
 ) -> tuple[subprocess.Popen[bytes], socket.socket]:
+    resolved_command = await asyncio.to_thread(_resolve_or_compile_go_run, command, env, cwd)
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     windows_process: subprocess.Popen[bytes] | None = None
     connection: socket.socket | None = None
@@ -166,7 +214,7 @@ async def _launch_windows_tui_process(
         token = secrets.token_hex(32)
         host, port = listener.getsockname()[:2]
         env.update({"METIS_TUI_ADDR": f"{host}:{port}", "METIS_TUI_TOKEN": token})
-        windows_process = subprocess.Popen(command, env=env, cwd=cwd)  # noqa: S603
+        windows_process = subprocess.Popen(resolved_command, env=env, cwd=cwd)  # noqa: S603
         connection = await asyncio.to_thread(_accept_authenticated_connection, listener, token)
     except BaseException:
         await terminate_process(windows_process)
