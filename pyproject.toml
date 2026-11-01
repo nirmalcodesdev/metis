@@ -35,19 +35,19 @@ classifiers = [
 dependencies = [
   "openai-agents[litellm]>=0.19.0,<0.20",
   "openai>=2.45.0,<3",
-  "litellm>=1.101.0",
-  "google-auth>=2.0.0",
+  "litellm>=1.106.4",
+  "google-auth>=2.62.0",
   "boto3>=1.28.0",
-  "pydantic>=2.11.3",
-  "pydantic-settings>=2.13.0",
+  "pydantic>=2.14.1",
+  "pydantic-settings>=2.16.1",
   "rich",
-  "docker>=7.1.0",
+  "docker>=7.2.0",
   "requests>=2.32.0",
   "cvss>=3.2",
-  "caido-sdk-client>=0.2.0",
+  "caido-sdk-client>=0.3.2",
   "markdown-it-py>=3.0.0",
-  "reportlab>=4.0",
-  "pypdf>=5.0",
+  "reportlab>=5.1.0",
+  "pypdf>=6.21.2",
   # Cap <49: 49.x drops the universal2 macOS wheel (arm64-only), which breaks
   # the Intel macOS (macos-x86_64) release build's `uv sync --frozen`.
   "cryptography>=48.0.1,<49",
@@ -59,11 +59,11 @@ metis = "metis.interface.main:main"
 
 [dependency-groups]
 dev = [
-  "mypy>=1.16.0",
-  "ruff>=0.11.13",
-  "pyright>=1.1.401",
+  "mypy>=2.4.0",
+  "ruff>=0.17.2",
+  "pyright>=1.1.414",
   "bandit>=1.8.3",
-  "pre-commit>=4.2.0",
+  "pre-commit>=4.7.0",
   "pyinstaller>=6.17.0; python_version >= '3.12' and python_version < '3.15'",
   "pytest>=8.3",
   "pytest-asyncio>=0.24",
