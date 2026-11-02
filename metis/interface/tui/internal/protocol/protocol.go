@@ -43,6 +43,18 @@ type Connection struct {
 	Dead      bool   `json:"dead"`
 }
 
+const (
+	EventTypeChat     = "chat"
+	EventTypeTool     = "tool"
+	EventTypeThinking = "thinking"
+)
+
+type ThinkingData struct {
+	Content    string  `json:"content"`
+	DurationMS float64 `json:"duration_ms"`
+	Status     string  `json:"status"`
+}
+
 type Event struct {
 	ID        string         `json:"id"`
 	Type      string         `json:"type"`

@@ -98,6 +98,16 @@ class TuiLiveView(BaseLiveView):
                 for key, current in self._tool_event_by_agent_and_call_id.items()
                 if current is not removed
             }
+            self._open_thinking_event_by_agent = {
+                current_agent_id: current
+                for current_agent_id, current in self._open_thinking_event_by_agent.items()
+                if current is not removed
+            }
+            self._last_thinking_event_by_agent = {
+                current_agent_id: current
+                for current_agent_id, current in self._last_thinking_event_by_agent.items()
+                if current is not removed
+            }
         return event
 
     def _bump_event(  # type: ignore[override]

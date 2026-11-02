@@ -36,23 +36,34 @@ type renderedBlock struct {
 
 func (m *Model) renderEvent(event protocol.Event, width int, live bool) renderedBlock {
 	expanded := m.expandedEvents[event.ID]
+	status := render.StringValue(event.Data["status"])
+	isLiveThinking := event.Type == "thinking" && (status == "streaming" || status == "running")
+	isLive := live || isLiveThinking
+
 	if cached, ok := m.blockCache[event.ID]; ok &&
-		cached.version == event.Version && cached.width == width && cached.expanded == expanded && cached.live == live {
+		cached.version == event.Version && cached.width == width && cached.expanded == expanded && cached.live == isLive {
 		return cached
 	}
 	var block string
 	expandable := false
 	switch event.Type {
 	case "chat":
-		block = render.Chat(event.Data)
+		role, _ := event.Data["role"].(string)
+		if role == "thinking" {
+			block, expandable = render.RenderThinkingBlockWithWidth(event.Data, expanded, width)
+		} else {
+			block = render.Chat(event.Data)
+		}
 	case "tool":
 		name := render.StringValue(event.Data["tool_name"])
 		block, expandable = render.CollapseTool(render.Tool(event.Data), name, expanded)
+	case "thinking":
+		block, expandable = render.RenderThinkingBlockWithWidth(event.Data, expanded, width)
 	}
-	if !live {
+	if !isLive {
 		block = render.StopSpinners(block)
 	}
-	entry := renderedBlock{version: event.Version, width: width, expanded: expanded, live: live, expandable: expandable}
+	entry := renderedBlock{version: event.Version, width: width, expanded: expanded, live: isLive, expandable: expandable}
 	if block != "" {
 		entry.wrapped = wrapBlock(block, width)
 		entry.height = strings.Count(entry.wrapped, "\n") + 1
@@ -100,6 +111,7 @@ func (m *Model) chatContent() string {
 	// to width-2 and indent every line by one cell.
 	contentWidth := max(1, m.viewport.Width-2)
 	render.SetImageWidth(contentWidth - 2)
+	render.SetThinkingWidth(contentWidth)
 	// A parked agent is waiting on its latest tool call.
 	parkedOn := ""
 	if m.snapshot.Agents[m.selectedAgent].Status == "waiting" {

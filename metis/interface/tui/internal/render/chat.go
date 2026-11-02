@@ -24,6 +24,9 @@ func renderUserMessage(content string) string {
 // renderChat renders a chat event (assistant markdown or user message).
 func Chat(data map[string]any) string {
 	role, _ := data["role"].(string)
+	if role == "thinking" {
+		return RenderThinking(data)
+	}
 	content := StripControls(StringValue(data["content"]))
 	if role == "user" {
 		return renderUserMessage(content)

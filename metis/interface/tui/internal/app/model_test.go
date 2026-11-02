@@ -1475,3 +1475,45 @@ func TestResumeReenablesMouse(t *testing.T) {
 		t.Fatalf("resume did not re-enable mouse tracking: %#v", msg)
 	}
 }
+
+
+func TestThinkingEventRendersAndToggles(t *testing.T) {
+	model := New(nil)
+	model.width, model.height = 100, 30
+	model.showSplash = false
+	model.ready = true
+	model.snapshot = protocol.Snapshot{
+		Agents: []protocol.Agent{{ID: "recon", Name: "Recon", Status: "running"}},
+		Events: []protocol.Event{
+			{
+				ID: "think_1", AgentID: "recon", Type: "thinking", Version: 1,
+				Data: map[string]any{
+					"content":     "Line 1: Planning attack vector\nLine 2: Checking CSP\nLine 3: Scanning inputs\nLine 4: Crafting payload",
+					"duration_ms": 3200.0,
+					"status":      "completed",
+				},
+			},
+		},
+	}
+	model.resizeViewport()
+	content := model.chatContent()
+	if !strings.Contains(content, "Thought for 3.2s") {
+		t.Fatalf("expected header 'Thought for 3.2s' in content:\n%s", content)
+	}
+	if !strings.Contains(content, "click to expand") {
+		t.Fatalf("expected collapsed hint in content:\n%s", content)
+	}
+	if strings.Contains(content, "Line 4: Crafting payload") {
+		t.Fatal("collapsed thinking block should not show Line 4")
+	}
+
+	// Toggle expanded
+	model.expandedEvents["think_1"] = true
+	expanded := model.chatContent()
+	if !strings.Contains(expanded, "Line 4: Crafting payload") {
+		t.Fatalf("expected Line 4 in expanded content:\n%s", expanded)
+	}
+	if !strings.Contains(expanded, "click to collapse") {
+		t.Fatalf("expected collapse hint in expanded content:\n%s", expanded)
+	}
+}

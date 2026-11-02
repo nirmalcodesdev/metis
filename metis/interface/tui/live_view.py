@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -12,9 +13,131 @@ if TYPE_CHECKING:
 
 from agents.tool import ToolOutputImage
 
+
+try:
+    from agents.items import ResponseReasoningItem
+except ImportError:
+    ResponseReasoningItem = None  # type: ignore[misc,assignment]
+
 from metis.core.paths import runtime_state_dir
 from metis.interface.tui.history import load_session_history
 from metis.tools.mcp import resolve_mcp_call
+
+
+_REASONING_DONE_TYPES = frozenset(
+    {
+        "response.reasoning_summary_part.done",
+        "response.reasoning_text.done",
+        "response.reasoning.done",
+        "response.thinking.done",
+    }
+)
+
+_REASONING_DELTA_TYPES = frozenset(
+    {
+        "response.reasoning.delta",
+        "response.reasoning_text.delta",
+        "response.reasoning_summary_text.delta",
+        "response.reasoning_content.delta",
+        "response.thinking.delta",
+        "response.reasoning_summary_part.delta",
+    }
+)
+
+
+def _extract_delta_text(raw_delta: Any) -> str:
+    if isinstance(raw_delta, str):
+        return raw_delta
+    if hasattr(raw_delta, "text"):
+        return str(getattr(raw_delta, "text", "") or "")
+    if isinstance(raw_delta, dict):
+        val = (
+            raw_delta.get("text")
+            or raw_delta.get("content")
+            or raw_delta.get("reasoning_content")
+            or raw_delta.get("thinking")
+            or ""
+        )
+        return str(val) if val else ""
+    if hasattr(raw_delta, "reasoning_content"):
+        return str(getattr(raw_delta, "reasoning_content", "") or "")
+    if hasattr(raw_delta, "thinking"):
+        return str(getattr(raw_delta, "thinking", "") or "")
+    return str(raw_delta) if raw_delta is not None else ""
+
+
+def _extract_from_choice_delta(choice_delta: Any) -> str:
+    reasoning = (
+        getattr(choice_delta, "reasoning_content", None)
+        or getattr(choice_delta, "thinking", None)
+        or getattr(choice_delta, "reasoning", None)
+        or (choice_delta.get("reasoning_content") if isinstance(choice_delta, dict) else None)
+        or (choice_delta.get("thinking") if isinstance(choice_delta, dict) else None)
+        or (choice_delta.get("reasoning") if isinstance(choice_delta, dict) else None)
+    )
+    if reasoning:
+        if isinstance(reasoning, (list, dict)):
+            reasoning = _message_content_text(reasoning)
+        return str(reasoning)
+    return ""
+
+
+def _extract_raw_reasoning_chunk(data: Any, data_type: str) -> str:
+    is_reasoning_delta = (
+        data_type in _REASONING_DELTA_TYPES
+        or ("reasoning" in data_type and "delta" in data_type)
+        or ("thinking" in data_type and "delta" in data_type)
+    )
+    if is_reasoning_delta:
+        raw_delta = getattr(data, "delta", None)
+        if raw_delta is None and isinstance(data, dict):
+            raw_delta = data.get("delta")
+        if chunk := _extract_delta_text(raw_delta):
+            return chunk
+
+    delta_obj = getattr(data, "delta", None)
+    if delta_obj is None and isinstance(data, dict):
+        delta_obj = data.get("delta")
+    if delta_obj is not None and (chunk := _extract_from_choice_delta(delta_obj)):
+        return chunk
+
+    choices = getattr(data, "choices", None) or (
+        data.get("choices") if isinstance(data, dict) else None
+    )
+    if choices and len(choices) > 0:
+        first_choice = choices[0]
+        choice_delta = getattr(first_choice, "delta", None) or (
+            first_choice.get("delta") if isinstance(first_choice, dict) else None
+        )
+        if choice_delta and (chunk := _extract_from_choice_delta(choice_delta)):
+            return chunk
+    return ""
+
+
+def _extract_raw_assistant_chunk(data: Any, data_type: str) -> str:
+    if data_type in {"response.output_text.delta", "response.text.delta"}:
+        raw_text = getattr(data, "delta", "")
+        if isinstance(raw_text, dict):
+            return str(raw_text.get("text", "") or "")
+        if hasattr(raw_text, "text"):
+            return str(getattr(raw_text, "text", "") or "")
+        return str(raw_text) if raw_text else ""
+
+    choices = getattr(data, "choices", None) or (
+        data.get("choices") if isinstance(data, dict) else None
+    )
+    if choices and len(choices) > 0:
+        first_choice = choices[0]
+        choice_delta = getattr(first_choice, "delta", None) or (
+            first_choice.get("delta") if isinstance(first_choice, dict) else None
+        )
+        if choice_delta:
+            content_chunk = getattr(choice_delta, "content", None) or (
+                choice_delta.get("content") if isinstance(choice_delta, dict) else None
+            )
+            if content_chunk:
+                return str(content_chunk)
+    return ""
 
 
 class TuiLiveView:
@@ -23,6 +146,9 @@ class TuiLiveView:
         self.events: list[dict[str, Any]] = []
         self._next_event_id = 1
         self._open_assistant_event_by_agent: dict[str, dict[str, Any]] = {}
+        self._open_thinking_event_by_agent: dict[str, dict[str, Any]] = {}
+        self._last_thinking_event_by_agent: dict[str, dict[str, Any]] = {}
+        self._thinking_start_times: dict[str, float] = {}
         self._tool_event_by_agent_and_call_id: dict[tuple[str, str], dict[str, Any]] = {}
         self._user_instruction: str | None = None
         self._user_instruction_at: str | None = None
@@ -181,11 +307,14 @@ class TuiLiveView:
             current["parent_id"] = parent_id
         if status is not None:
             current["status"] = status
+            if status in {"completed", "stopped", "failed", "crashed", "waiting"}:
+                self._finalize_open_thinking(agent_id)
         if error_message is not None:
             current["error_message"] = error_message
         current["updated_at"] = now
 
     def record_agent_error(self, agent_id: str, error: str) -> None:
+        self._finalize_open_thinking(agent_id)
         self._append_event(
             agent_id,
             "chat",
@@ -197,6 +326,8 @@ class TuiLiveView:
         )
 
     def record_user_message(self, agent_id: str, content: str) -> None:
+        self._finalize_open_thinking(agent_id)
+        self._last_thinking_event_by_agent.pop(agent_id, None)
         self._append_event(
             agent_id,
             "chat",
@@ -212,12 +343,24 @@ class TuiLiveView:
         if event_type == "raw_response_event":
             self._ingest_raw_response_event(agent_id, getattr(event, "data", None))
             return
+        if event_type == "agent_updated_stream_event":
+            self._finalize_open_thinking(agent_id)
+            return
         if event_type != "run_item_stream_event":
             return
 
         item = getattr(event, "item", None)
         item_type = getattr(item, "type", "")
-        if item_type == "message_output_item":
+        if (
+            item_type in {"reasoning_item", "reasoning"}
+            or (ResponseReasoningItem is not None and isinstance(item, ResponseReasoningItem))
+            or (
+                ResponseReasoningItem is not None
+                and isinstance(getattr(item, "raw_item", None), ResponseReasoningItem)
+            )
+        ):
+            self._record_reasoning_message(agent_id, _extract_reasoning_text(item), final=True)
+        elif item_type == "message_output_item":
             self._record_assistant_message(agent_id, _sdk_message_text(item), final=True)
         elif item_type == "tool_call_item":
             self._record_tool_call(agent_id, item)
@@ -231,11 +374,23 @@ class TuiLiveView:
         return any(event.get("agent_id") == agent_id for event in self.events)
 
     def _ingest_raw_response_event(self, agent_id: str, data: Any) -> None:
+        if data is None:
+            return
+
         data_type = getattr(data, "type", "")
-        if data_type == "response.output_text.delta":
-            delta = getattr(data, "delta", "")
-            if delta:
-                self._record_assistant_message(agent_id, str(delta), final=False)
+        if not data_type and isinstance(data, dict):
+            data_type = data.get("type", "")
+
+        if data_type in _REASONING_DONE_TYPES:
+            self._finalize_open_thinking(agent_id)
+            return
+
+        if reasoning_chunk := _extract_raw_reasoning_chunk(data, data_type):
+            self._record_reasoning_message(agent_id, reasoning_chunk, final=False)
+            return
+
+        if text_chunk := _extract_raw_assistant_chunk(data, data_type):
+            self._record_assistant_message(agent_id, text_chunk, final=False)
 
     def _ingest_session_history_item(
         self,
@@ -247,7 +402,36 @@ class TuiLiveView:
     ) -> None:
         item_type = item.get("type")
         role = item.get("role")
+        if item_type in {"reasoning", "reasoning_item", "thinking"} or role == "thinking":
+            content = _extract_reasoning_text(item)
+            if not content:
+                return
+            self._append_event(
+                agent_id,
+                "thinking",
+                {
+                    "content": content,
+                    "duration_ms": item.get("duration_ms") or 0,
+                    "status": "completed",
+                },
+                timestamp=timestamp,
+            )
+            return
+
         if role in {"user", "assistant"} and (item_type in {None, "message"}):
+            if role == "assistant":
+                reasoning = item.get("reasoning_content") or item.get("reasoning")
+                if reasoning and isinstance(reasoning, str):
+                    self._append_event(
+                        agent_id,
+                        "thinking",
+                        {
+                            "content": reasoning,
+                            "duration_ms": item.get("duration_ms") or 0,
+                            "status": "completed",
+                        },
+                        timestamp=timestamp,
+                    )
             content = _session_message_text(item)
             if not content:
                 return
@@ -292,7 +476,58 @@ class TuiLiveView:
                 timestamp=timestamp,
             )
 
+    def _finalize_open_thinking(self, agent_id: str) -> None:
+        if agent_id in self._open_thinking_event_by_agent:
+            self._record_reasoning_message(agent_id, "", final=True)
+
+    def _record_reasoning_message(self, agent_id: str, content: str, *, final: bool) -> None:
+        if not content and not final:
+            return
+        now_mono = time.monotonic()
+        existing = self._open_thinking_event_by_agent.get(agent_id)
+        if existing is None:
+            if final and not content:
+                return
+            last_thinking = self._last_thinking_event_by_agent.get(agent_id)
+            if final and last_thinking is not None:
+                if content:
+                    last_thinking["data"]["content"] = content
+                    self._bump_event(last_thinking)
+                return
+
+            start = self._thinking_start_times.setdefault(agent_id, now_mono)
+            duration_ms = max(0, int((now_mono - start) * 1000))
+            event = self._append_event(
+                agent_id,
+                "thinking",
+                {
+                    "content": content,
+                    "duration_ms": duration_ms,
+                    "status": "completed" if final else "streaming",
+                },
+            )
+            self._last_thinking_event_by_agent[agent_id] = event
+            if not final:
+                self._open_thinking_event_by_agent[agent_id] = event
+            else:
+                self._thinking_start_times.pop(agent_id, None)
+            return
+
+        data = existing["data"]
+        start = self._thinking_start_times.get(agent_id, now_mono)
+        data["duration_ms"] = max(0, int((now_mono - start) * 1000))
+        if final:
+            if content:
+                data["content"] = content
+            data["status"] = "completed"
+            self._open_thinking_event_by_agent.pop(agent_id, None)
+            self._thinking_start_times.pop(agent_id, None)
+        elif content:
+            data["content"] = f"{data.get('content', '')}{content}"
+        self._bump_event(existing)
+
     def _record_assistant_message(self, agent_id: str, content: str, *, final: bool) -> None:
+        self._finalize_open_thinking(agent_id)
         if not content:
             return
         existing = self._open_assistant_event_by_agent.get(agent_id)
@@ -329,6 +564,7 @@ class TuiLiveView:
         *,
         timestamp: str | None = None,
     ) -> None:
+        self._finalize_open_thinking(agent_id)
         call_id = call["call_id"]
         event_key = (agent_id, call_id)
         existing = self._tool_event_by_agent_and_call_id.get(event_key)
@@ -431,6 +667,23 @@ def _sdk_tool_output_data(item: Any) -> dict[str, Any]:
         "tool_name": str(_raw_field(raw, "name") or _raw_field(raw, "type") or "tool"),
         "output": getattr(item, "output", _raw_field(raw, "output")),
     }
+
+
+def _extract_reasoning_text(item: Any) -> str:
+    if not item:
+        return ""
+    if isinstance(item, str):
+        return item
+    raw = getattr(item, "raw_item", item)
+    if isinstance(raw, str):
+        return raw
+    for attr in ("content", "summary", "reasoning_content", "thinking", "text"):
+        val = _raw_field(raw, attr)
+        if val:
+            text = _message_content_text(val) if isinstance(val, (list, dict)) else str(val)
+            if text.strip():
+                return text
+    return ""
 
 
 def _sdk_message_text(item: Any) -> str:

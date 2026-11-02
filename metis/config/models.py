@@ -995,7 +995,26 @@ def supports_strict_tool_schemas(model_name: str) -> bool:
     return not any(marker in name for marker in _ANTHROPIC_MODEL_MARKERS)
 
 
+_REASONING_MODEL_MARKERS = (
+    "glm-5.3",
+    "start-plan",
+    "deepseek-r1",
+    "deepseek-reasoner",
+    "reasoner",
+    "reasoning",
+    "o1",
+    "o3",
+    "qwq",
+    "thinking",
+    "claude-3-7",
+    "claude-3.7",
+)
+
+
 def model_supports_reasoning(model_name: str) -> bool:
+    name = model_name.strip().lower()
+    if any(marker in name for marker in _REASONING_MODEL_MARKERS):
+        return True
     entry = _catalog_entry(model_name)
     return bool(entry and entry.get("supports_reasoning"))
 
