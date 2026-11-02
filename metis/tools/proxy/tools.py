@@ -2369,7 +2369,68 @@ async def audit_ssrf_boundary(
             _replay_with_param
         )
 
-        # 4. Risk Assessment
+        # 4. Extract diagnostic rejection cues and baseline context
+        orig_param_val = ""
+        if components.get("query"):
+            q_dict = urllib.parse.parse_qs(components["query"], keep_blank_values=True)
+            if url_parameter_name in q_dict:
+                orig_param_val = q_dict[url_parameter_name][0]
+        if not orig_param_val and components.get("body"):
+            try:
+                j_obj = json.loads(components["body"])
+                if isinstance(j_obj, dict) and url_parameter_name in j_obj:
+                    orig_param_val = str(j_obj[url_parameter_name])
+            except (json.JSONDecodeError, ValueError, TypeError):
+                pass
+            if not orig_param_val:
+                b_dict = urllib.parse.parse_qs(components["body"], keep_blank_values=True)
+                if url_parameter_name in b_dict:
+                    orig_param_val = b_dict[url_parameter_name][0]
+
+        req_host = ""
+        for hk, hv in (components.get("headers") or {}).items():
+            if hk.lower() == "host":
+                req_host = str(hv).split(":")[0]
+                break
+
+        server_rejection_diagnostic: dict[str, Any] | None = None
+        if not filter_bypass_detected and bypass_results:
+            first_err = bypass_results[0]
+            err_st = first_err.get("status_code", 0)
+            if err_st in (400, 403, 422):
+                server_rejection_diagnostic = {
+                    "input_filter_active": True,
+                    "rejection_status_code": err_st,
+                    "rejection_response_snippet": first_err.get("response_preview", ""),
+                    "diagnostic_guidance": (
+                        f"Target rejected direct localhost probe with HTTP {err_st}. "
+                        "This indicates active domain allowlist or input validation. "
+                        "Evaluate parser differentials (userinfo delimiters '@', fragments '#', "
+                        "path normalization, or cross-endpoint redirect relaying) against the baseline expected domain."
+                    ),
+                }
+
+        exposed_actions: list[str] = []
+        for pr in bypass_results:
+            b_txt = pr.get("response_preview") or ""
+            for m in re.finditer(r'(?:href|action)=["\'](/[^"\'\s>]+)["\']', b_txt, re.IGNORECASE):
+                act = m.group(1)
+                if (
+                    not act.endswith((".css", ".js", ".png", ".jpg", ".svg", ".ico"))
+                    and act not in exposed_actions
+                ):
+                    exposed_actions.append(act)
+
+        # Autonomously register the discovered SSRF sink on the shared blackboard
+        add_primitive(
+            primitive_type="ssrf_sink",
+            value=url_parameter_name,
+            source_surface=full_url,
+            description=f"Endpoint accepts URL parameter '{url_parameter_name}' (location: {parameter_location})",
+            http_exchange_id=request_id,
+        )
+
+        # 5. Risk Assessment
         findings = _evaluate_ssrf_findings(
             url_parameter_name,
             direct_callback_received,
@@ -2381,11 +2442,15 @@ async def audit_ssrf_boundary(
         return {
             "success": True,
             "url_parameter": url_parameter_name,
+            "baseline_parameter_value": orig_param_val or None,
+            "baseline_host": req_host or None,
             "direct_callback_received": direct_callback_received,
             "redirect_followed": redirect_followed,
             "client_user_agent": client_fingerprint,
             "filter_bypass_detected": filter_bypass_detected,
             "ip_obfuscation_probes": bypass_results,
+            "server_rejection_diagnostic": server_rejection_diagnostic,
+            "exposed_internal_actions": exposed_actions if exposed_actions else None,
             "findings_indicators": findings,
             "summary": (
                 f"SSRF audit completed for '{url_parameter_name}': "
@@ -2667,8 +2732,13 @@ def _detect_redirect_anomalies(
         if k.lower() == "location":
             location = str(v)
             break
+    unquoted_loc = urllib.parse.unquote(location)
+    unquoted_payload = urllib.parse.unquote(payload_str)
     if status in (301, 302, 303, 307, 308) and (
-        "metis-oast-canary.example.com" in location or payload_str in location
+        "metis-oast-canary.example.com" in location
+        or "metis-oast-canary.example.com" in unquoted_loc
+        or payload_str in location
+        or unquoted_payload in unquoted_loc
     ):
         anomalies.append(
             {
@@ -3279,6 +3349,44 @@ async def fuzz_parameter(
                         ),
                         "oob_hits": oob_hits[:3],
                     }
+                )
+
+        for anomaly in anomalies:
+            vclass = anomaly.get("vulnerability_class")
+            anom_req_id = str(anomaly.get("request_id") or request_id)
+            ind = str(anomaly.get("indicator") or "")
+            payload_val = str(anomaly.get("payload") or "")
+            if vclass == "open_redirect":
+                add_primitive(
+                    primitive_type="open_redirect",
+                    value=payload_val,
+                    source_surface=f"Request {anom_req_id} parameter '{parameter_name}'",
+                    description=f"Open redirect on parameter '{parameter_name}': {ind}",
+                    http_exchange_id=anom_req_id,
+                )
+            elif vclass in ("ssrf", "oob_rce_or_ssrf"):
+                add_primitive(
+                    primitive_type="ssrf_sink",
+                    value=parameter_name,
+                    source_surface=f"Request {anom_req_id} parameter '{parameter_name}'",
+                    description=f"SSRF sink on parameter '{parameter_name}': {ind}",
+                    http_exchange_id=anom_req_id,
+                )
+            elif vclass in ("path_traversal_lfi_rfi", "lfi"):
+                add_primitive(
+                    primitive_type="lfi_readable_file",
+                    value=payload_val,
+                    source_surface=f"Request {anom_req_id} parameter '{parameter_name}'",
+                    description=f"LFI / Path Traversal on '{parameter_name}': {ind}",
+                    http_exchange_id=anom_req_id,
+                )
+            elif vclass == "cspt":
+                add_primitive(
+                    primitive_type="cspt_sink",
+                    value=parameter_name,
+                    source_surface=f"Request {anom_req_id} parameter '{parameter_name}'",
+                    description=f"CSPT sink on '{parameter_name}': {ind}",
+                    http_exchange_id=anom_req_id,
                 )
 
         waf_blocked, waf_vendor, waf_blocked_probes = _assess_waf_blocking(
