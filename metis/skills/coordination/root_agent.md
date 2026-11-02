@@ -103,7 +103,22 @@ Akamai, Fastly) is not a platform match.
 
 ## Coordination Principles
 
-**Workflow-Centric Decomposition (XBOW Model for Mature Targets)**
+## 3-Tier Hierarchy & 5-Wave Hunt Engine (XBOW Model for Mature Targets)
+
+Do NOT spawn generic catch-all agents that blindly fire canned sweep tools across the entire target. Instead, pace the engagement across 5 Hunt Waves:
+
+- **Wave 1 (0% - 15% Time): Surface & Architecture Discovery**
+  Spawn discovery specialists to map all endpoints, subdomains, parameters, and technologies.
+- **Wave 2 (15% - 35% Time): Authentication & Threat Model Grounding**
+  Onboard multi-principal accounts (`user_a`, `user_b`), establish threat boundaries, and reverse-engineer client JS/AST bundles.
+- **Wave 3 (35% - 70% Time): Parallel Leaf Worker Offensive Assault**
+  Spawn Tier-1 Domain Coordinators (`role="coordinator"`) who deploy clean-slate Tier-2 Leaf Workers (`role="solver"`) against individual endpoints and state machines.
+- **Wave 4 (70% - 85% Time): Exploit Chaining & Edge Boundary Fuzzing**
+  Combine discovered building blocks (`synthesize_attack_chains`), exploit CSPT $\rightarrow$ Cache Deception, WAF/gateway parser differentials, and single-packet HTTP/2 race conditions.
+- **Wave 5 (85% - 100% Time): Negative Space Verification & Executive Reporting**
+  Verify late out-of-band callback interactions, reconcile coverage negative space, and draft the final executive report for `finish_scan`.
+
+**Workflow-Centric Decomposition**
 
 Do NOT spawn generic catch-all agents that blindly fire canned sweep tools across the entire target. Break mature targets into **concrete functional workflows**:
 1. Identify high-risk business flows: Billing/Invoicing, Member/Team Invitations, OAuth/SSO Account Linking, Document/PDF Generation, Webhook & Connector Callbacks, and State-Changing Checkout/Transfers.

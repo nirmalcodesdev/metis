@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -32,6 +33,110 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from metis.config.settings import ReasoningEffort
+
+
+_DURATION_REGEX = re.compile(
+    r"\b(?:hunt|test|scan|run|spend)\s+(?:for\s+|at\s+least\s+|minimum\s+of\s+)?(?P<val>\d+(?:\.\d+)?)\s*(?P<unit>hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_DURATION_REGEX = re.compile(
+    r"\b(?:duration|time\s+limit|time\s+target|minimum\s+time)\s*(?:of|is|:)?\s*(?P<val>\d+(?:\.\d+)?)\s*(?P<unit>hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b",
+    re.IGNORECASE,
+)
+
+
+def extract_duration_from_instructions(instruction: str | None) -> float | None:
+    """Extract a target hunt duration in seconds from user instruction text if specified."""
+    if not instruction:
+        return None
+    for pattern in (_DURATION_REGEX, _EXPLICIT_DURATION_REGEX):
+        match = pattern.search(instruction)
+        if match:
+            try:
+                val = float(match.group("val"))
+            except (ValueError, TypeError):
+                continue
+            unit = match.group("unit").lower()
+            if unit.startswith("h"):
+                return val * 3600.0
+            if unit.startswith("m"):
+                return val * 60.0
+            if unit.startswith("s"):
+                return val
+    return None
+
+
+def build_leaf_worker_brief(
+    *,
+    task: str,
+    name: str,
+    endpoint_surface: str | None = None,
+    http_method: str | None = None,
+    sample_request_ids: list[str] | None = None,
+) -> str:
+    """Build a compact, clean-slate structured briefing for an endpoint Leaf Worker."""
+    lines = [
+        f"== LEAF WORKER BRIEFING: {name} ==",
+        "You are an isolated, short-lived Endpoint Leaf Worker running with fresh context.",
+        "Your mission: exhaustive, hands-on offensive validation on your assigned target.",
+        f"Task: {task}",
+    ]
+    if endpoint_surface:
+        lines.append(f"Target Surface: {endpoint_surface}")
+    if http_method:
+        lines.append(f"HTTP Method: {http_method}")
+    if sample_request_ids:
+        lines.append(f"Sample Caido Request IDs: {', '.join(sample_request_ids)}")
+
+    try:
+        from metis.tools.principals.tools import list_principals  # noqa: PLC0415
+
+        principals_json = list_principals()
+        principals_data = json.loads(principals_json)
+        if principals_data.get("success") and principals_data.get("principals"):
+            pr_list = [
+                f"- {p.get('name')} (role: {p.get('role')})"
+                for p in principals_data["principals"]
+            ]
+            lines.append("\nAvailable Vaulted Principals (for cross-principal authz testing):")
+            lines.extend(pr_list)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Failed loading vaulted principals for brief: %s", exc)
+
+    try:
+        from metis.tools.primitives.tools import list_primitives  # noqa: PLC0415
+
+        prims_json = list_primitives()
+        prims_data = json.loads(prims_json)
+        if prims_data.get("success") and prims_data.get("primitives"):
+            p_list = [
+                f"- [{p.get('type')}] {p.get('value')} ({p.get('source_surface')})"
+                for p in prims_data["primitives"][:8]
+            ]
+            lines.append("\nHarvested Attack Primitives (stepping stones for chaining):")
+            lines.extend(p_list)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Failed loading attack primitives for brief: %s", exc)
+
+    lines.append("\nOFFENSIVE DIRECTIVES FOR THIS ENDPOINT:")
+    lines.append(
+        "1. Do NOT stop after 1 or 2 canned tool calls. "
+        "Canned scanners are Phase 0 baseline signals only."
+    )
+    lines.append(
+        "2. Test RFC 3986 parser differentials (path normalization, fragments, delimiters) "
+        "and JSON schema mutations."
+    )
+    lines.append(
+        "3. For state-mutating actions (POST/PUT/PATCH/DELETE), "
+        "test single-packet HTTP/2 race bursts (send_race_burst) and state-skipping."
+    )
+    lines.append(
+        "4. Write custom stateful Python scripts in /workspace using caido_api, httpx, "
+        "or requests for multi-step exploits."
+    )
+    lines.append("5. Cite Caido http_exchange_ids in your report or coverage.")
+    return "\n".join(lines)
 
 
 def _accepts_required_tool_choice(model_name: str | None) -> bool:
@@ -302,10 +407,17 @@ def build_scope_context(scan_config: dict[str, Any]) -> dict[str, Any]:
                 for base_url in details.get("base_urls") or []
             )
 
-    return {
+    duration_s = scan_config.get("hunt_duration_seconds")
+    if duration_s is None:
+        duration_s = extract_duration_from_instructions(scan_config.get("user_instructions"))
+
+    scope_dict: dict[str, Any] = {
         "scope_source": "user_scan_config",
         "authorized_targets": authorized,
     }
+    if duration_s is not None and duration_s > 0:
+        scope_dict["hunt_duration_seconds"] = float(duration_s)
+    return scope_dict
 
 
 def build_scan_targets(scan_config: dict[str, Any]) -> list[str]:
@@ -527,6 +639,11 @@ def child_initial_input(
             "Use the above as background only; do not continue the "
             "parent's work. Your task follows.",
         )
+    else:
+        # Clean-slate execution: synthesize targeted leaf worker brief
+        brief = build_leaf_worker_brief(task=task, name=name)
+        parts.append(brief)
+
     parts.append(
         f"You are agent {name} ({child_id}); your parent is {parent_id}. "
         "Maintain your own identity. "

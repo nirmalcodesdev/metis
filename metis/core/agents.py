@@ -6,7 +6,9 @@ import asyncio
 import json
 import logging
 import tempfile
+import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -72,6 +74,9 @@ class AgentCoordinator:
         self._snapshot_path: Path | None = None
         self.is_shutting_down = False
         self.root_finish_tool = "finish_scan"
+        self.hunt_duration_seconds: float | None = None
+        self.scan_start_monotonic: float = time.monotonic()
+        self.scan_start_utc: str = datetime.now(UTC).isoformat()
         self._budget_stopped = False
         self._reserve_stopped = False
         self._budget_paused = False
@@ -638,6 +643,70 @@ class AgentCoordinator:
             queue.extend(child for child, parent in self.parent_of.items() if parent == aid)
         return order
 
+    def depth_of(self, agent_id: str) -> int:
+        """Return the nesting depth of agent_id (0=root, 1=domain coordinator, 2=leaf)."""
+        depth = 0
+        curr: str | None = agent_id
+        seen: set[str] = set()
+        while curr is not None:
+            if curr in seen:
+                break
+            seen.add(curr)
+            curr = self.parent_of.get(curr)
+            if curr is not None:
+                depth += 1
+        return depth
+
+    def get_hunt_time_status(self, now_mono: float | None = None) -> dict[str, Any]:
+        """Compute the current hunt clock status, remaining time, and active wave."""
+        now = time.monotonic() if now_mono is None else now_mono
+        elapsed = max(0.0, now - self.scan_start_monotonic)
+        duration = self.hunt_duration_seconds
+        if duration is None or duration <= 0:
+            return {
+                "has_duration": False,
+                "elapsed_seconds": elapsed,
+                "duration_seconds": None,
+                "remaining_seconds": None,
+                "pct_elapsed": None,
+                "is_time_gate_active": False,
+                "wave": "unbounded",
+            }
+        remaining = max(0.0, duration - elapsed)
+        pct = min(100.0, (elapsed / duration) * 100.0)
+
+        if pct < 15.0:
+            active_wave = 1
+            wave_name = "Surface & Architecture Discovery"
+        elif pct < 35.0:
+            active_wave = 2
+            wave_name = "Auth & Threat Model Grounding"
+        elif pct < 70.0:
+            active_wave = 3
+            wave_name = "Parallel Leaf Worker Assault"
+        elif pct < 85.0:
+            active_wave = 4
+            wave_name = "Exploit Chaining & Edge Boundary Fuzzing"
+        else:
+            active_wave = 5
+            wave_name = "Verification, Negative Space Reconcile & Reporting"
+
+        is_active = remaining > 0.0 and pct < 85.0
+
+        return {
+            "has_duration": True,
+            "elapsed_seconds": elapsed,
+            "duration_seconds": duration,
+            "hunt_duration_seconds": duration,
+            "remaining_seconds": remaining,
+            "pct_elapsed": pct,
+            "elapsed_pct": pct / 100.0,
+            "is_time_gate_active": is_active,
+            "active_wave": active_wave,
+            "wave_name": wave_name,
+            "wave": f"Wave {active_wave}: {wave_name}",
+        }
+
     async def snapshot(self) -> dict[str, Any]:
         async with self._lock:
             return {
@@ -659,6 +728,8 @@ class AgentCoordinator:
                 "reserve_stopped": self._reserve_stopped,
                 "budget_paused": self._budget_paused,
                 "operator_paused": self._operator_paused,
+                "hunt_duration_seconds": self.hunt_duration_seconds,
+                "scan_start_utc": self.scan_start_utc,
             }
 
     async def restore(self, snap: dict[str, Any]) -> None:
@@ -682,6 +753,15 @@ class AgentCoordinator:
             self._reserve_stopped = bool(snap.get("reserve_stopped", False))
             self._budget_paused = bool(snap.get("budget_paused", False))
             self._operator_paused = bool(snap.get("operator_paused", False))
+            self.hunt_duration_seconds = snap.get("hunt_duration_seconds")
+            if snap.get("scan_start_utc"):
+                self.scan_start_utc = str(snap["scan_start_utc"])
+                try:
+                    started_dt = datetime.fromisoformat(self.scan_start_utc)
+                    elapsed_s = max(0.0, (datetime.now(UTC) - started_dt).total_seconds())
+                    self.scan_start_monotonic = time.monotonic() - elapsed_s
+                except (ValueError, TypeError) as exc:
+                    logger.debug("Failed parsing scan_start_utc: %s", exc)
             for aid in self.statuses:
                 self.runtimes.setdefault(aid, AgentRuntime())
 

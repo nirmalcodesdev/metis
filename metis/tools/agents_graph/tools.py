@@ -157,12 +157,29 @@ async def view_agent_graph(ctx: RunContextWrapper) -> str:
     summary: dict[str, int] = {"total": len(parent_of)}
     for status_name in get_args(Status):
         summary[status_name] = counts.get(status_name, 0)
+    result_data: dict[str, Any] = {
+        "success": True,
+        "graph_structure": "\n".join(lines) or "(no agents)",
+        "summary": summary,
+    }
+    time_status = (
+        coordinator.get_hunt_time_status()
+        if hasattr(coordinator, "get_hunt_time_status")
+        else {}
+    )
+    if time_status.get("has_duration"):
+        result_data["hunt_clock"] = {
+            "duration_minutes": round(time_status.get("duration_seconds", 0) / 60.0, 1),
+            "elapsed_minutes": round(time_status.get("elapsed_seconds", 0) / 60.0, 1),
+            "remaining_minutes": round(time_status.get("remaining_seconds", 0) / 60.0, 1),
+            "pct_elapsed": round(time_status.get("pct_elapsed", 0), 1),
+            "active_wave": time_status.get("active_wave"),
+            "wave_name": time_status.get("wave_name"),
+            "is_time_gate_active": time_status.get("is_time_gate_active"),
+        }
+
     return json.dumps(
-        {
-            "success": True,
-            "graph_structure": "\n".join(lines) or "(no agents)",
-            "summary": summary,
-        },
+        result_data,
         ensure_ascii=False,
         default=str,
     )
@@ -509,10 +526,19 @@ def _check_spawn_permissions_and_gates(
     is_parent_root = coordinator.parent_of.get(parent_id) is None
     parent_meta = coordinator.metadata.get(parent_id) or {}
     parent_role = parent_meta.get("role") or parent_ctx.get("role")
+
+    depth = coordinator.depth_of(parent_id) if hasattr(coordinator, "depth_of") else 0
+    if depth >= 2:
+        return (
+            f"MAX_DEPTH_REACHED: Agent '{parent_id}' is at depth {depth} (leaf worker tier). "
+            "Hierarchical agent spawning is capped at depth 2 (Root -> Coordinator -> Leaf Worker). "
+            "Leaf workers must execute their testing directly using their own tools and report back."
+        )
+
     if not is_parent_root and parent_role != "coordinator":
         return (
             f"PERMISSION_DENIED: Specialist subagent '{parent_id}' cannot spawn child agents. "
-            "Only the Root Coordinator can spawn subagents. Workers must accomplish their tasks "
+            "Only the Root Coordinator or Tier-1 Coordinator subagents can spawn child agents. Workers must accomplish their tasks "
             "directly using their own tools, or report back to the coordinator."
         )
 
@@ -838,6 +864,48 @@ async def agent_finish(
 
     filed_reports = _filed_reports_by(me)
     filed_report_ids = [str(r.get("id")) for r in filed_reports]
+
+    # Shallow exit prevention: when an autonomous hunt time gate is active,
+    # subagents must not terminate early claiming success with 0 findings,
+    # 0 open items, and 0 recorded coverage entries.
+    time_status = (
+        coordinator.get_hunt_time_status()
+        if hasattr(coordinator, "get_hunt_time_status")
+        else {}
+    )
+    if (
+        time_status.get("is_time_gate_active")
+        and not filed_report_ids
+        and not (findings or [])
+        and not (open_items or [])
+    ):
+        try:
+            from metis.tools.coverage.tools import get_coverage_entries  # noqa: PLC0415
+
+            agent_entries = [e for e in get_coverage_entries() if e.get("agent_id") == me]
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Failed checking coverage entries for finish gate: %s", exc)
+            agent_entries = []
+
+        if not agent_entries and len(result_summary.strip()) < 80:
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": (
+                        "SHALLOW_EXIT_REJECTED: Cannot finish subtask without recording coverage, "
+                        "findings, or open items while hunt time remains. "
+                        "You reported 0 findings and 0 open items, and have recorded no coverage "
+                        "entries (via `record_coverage`) demonstrating what was tested. "
+                        "An elite pentester never declares an endpoint clean without documented negative space. "
+                        "Before calling `agent_finish`, you MUST either: "
+                        "1) Record coverage for the surfaces you tested (`record_coverage` with outcome='no_issue_found' and evidence), "
+                        "2) Record any inconclusive areas (`outcome='needs_follow_up'`), or "
+                        "3) List remaining hypotheses or gaps in 'open_items'."
+                    ),
+                },
+                ensure_ascii=False,
+                default=str,
+            )
 
     parent_notified = False
     if report_to_parent and await coordinator.claim_parent_notice(me):

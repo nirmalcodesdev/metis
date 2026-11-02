@@ -174,6 +174,7 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         model: str,
         max_budget_usd: float | None = None,
         max_turns: int | None = None,
+        hunt_duration_seconds: float | None = None,
         interactive: bool = False,
         budget_policy: BudgetPolicy = "stop",
         record_tool_timings: bool = False,
@@ -187,6 +188,7 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         self._max_budget_usd = max_budget_usd
         self._budget_increment = max_budget_usd
         self._max_turns = max_turns
+        self._hunt_duration_seconds = hunt_duration_seconds
         self._interactive = interactive
         self._budget_policy: BudgetPolicy = budget_policy
         self._record_tool_timings = record_tool_timings
@@ -224,11 +226,62 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
             self._pause_if_limited(context)
         context.context[LLM_TURN_KEY] = int(context.context.get(LLM_TURN_KEY, 0)) + 1
         try:
+            self._maybe_inject_hunt_clock(context, input_items)
             self._maybe_warn_turns(context, input_items)
             self._maybe_warn_budget(context, input_items)
             self._maybe_warn_stall(context, input_items)
         except Exception:
             logger.exception("budget/turn warning injection failed")
+
+    def _maybe_inject_hunt_clock(
+        self,
+        context: RunContextWrapper[dict[str, Any]],
+        input_items: list[TResponseInputItem],
+    ) -> None:
+        coordinator = coordinator_from_context(context.context)
+        if coordinator is None or not coordinator.hunt_duration_seconds:
+            return
+        status = coordinator.get_hunt_time_status()
+        if not status.get("has_duration"):
+            return
+
+        elapsed_m = int(status["elapsed_seconds"] // 60)
+        dur_m = int(status["duration_seconds"] // 60)
+        rem_m = int(status["remaining_seconds"] // 60)
+        pct = int(status["pct_elapsed"] or 0)
+        wave = status["wave"]
+
+        turn = int(context.context.get(LLM_TURN_KEY, 0))
+        # Periodically inject every 4 turns
+        if turn % 4 != 1 and turn != 1:
+            return
+
+        if pct < 85:
+            directive = (
+                f"Mode: DEEP EXPLORATION & ESCALATION ({wave}). "
+                "Time target is ACTIVE — premature termination is locked. "
+                "Do NOT wind down. Vigorously investigate, spawn Leaf Workers per endpoint, "
+                "test parser differentials, parameter pollution, race bursts, "
+                "and chain attack primitives."
+            )
+        elif pct < 95:
+            directive = (
+                f"Mode: CONSOLIDATION & CHAIN VERIFICATION ({wave}). "
+                "Drive open proof gaps to deterministic verification. "
+                "Synthesize attack chains from recorded primitives and execute multi-hop PoCs."
+            )
+        else:
+            directive = (
+                "Mode: TARGET FINALIZATION. Hunt duration target is nearing completion. "
+                "Reconcile coverage ledger, ensure all findings have Caido request IDs, "
+                "and prepare to finalize."
+            )
+
+        content = (
+            f"[HUNT CLOCK: {elapsed_m}m / {dur_m}m elapsed ({pct}%) — "
+            f"{rem_m}m remaining. {directive}]"
+        )
+        input_items.append({"role": "user", "content": content})
 
     def _pause_if_operator_paused(self, context: RunContextWrapper[dict[str, Any]]) -> None:
         coordinator = coordinator_from_context(context.context)

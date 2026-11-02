@@ -57,6 +57,45 @@ def _positive_int(value: str) -> int:
     return parsed
 
 
+def _parse_duration_string(value: str) -> float:
+    """Parse a duration string like '30m', '2h', '1h30m', '90s', or seconds into float seconds."""
+    import re
+
+    cleaned = str(value or "").strip().lower()
+    if not cleaned:
+        raise argparse.ArgumentTypeError("duration cannot be empty")
+
+    pattern = re.compile(
+        r"^(?:(?P<days>\d+(?:\.\d+)?)\s*(?:d|days?))?\s*"
+        r"(?:(?P<hours>\d+(?:\.\d+)?)\s*(?:h|hrs?|hours?))?\s*"
+        r"(?:(?P<minutes>\d+(?:\.\d+)?)\s*(?:m|mins?|minutes?))?\s*"
+        r"(?:(?P<seconds>\d+(?:\.\d+)?)\s*(?:s|secs?|seconds?))?$"
+    )
+    match = pattern.match(cleaned)
+    total_seconds = 0.0
+    if match and any(match.groupdict().values()):
+        gd = match.groupdict()
+        if gd.get("days"):
+            total_seconds += float(gd["days"]) * 86400
+        if gd.get("hours"):
+            total_seconds += float(gd["hours"]) * 3600
+        if gd.get("minutes"):
+            total_seconds += float(gd["minutes"]) * 60
+        if gd.get("seconds"):
+            total_seconds += float(gd["seconds"])
+    else:
+        try:
+            total_seconds = float(cleaned)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(
+                f"invalid duration format {value!r}. Expected e.g. '30m', '2h', '1h30m', '90s'"
+            ) from exc
+
+    if total_seconds <= 0:
+        raise argparse.ArgumentTypeError("duration must be greater than 0")
+    return total_seconds
+
+
 def parse_cli_headers(headers: list[str] | None) -> dict[str, str]:
     """Parse repeatable ``-H 'Name: Value'`` flags into a header dictionary."""
     result: dict[str, str] = {}
@@ -411,6 +450,20 @@ Metis Cloud:
     )
 
     parser.add_argument(
+        "--duration",
+        "--min-duration",
+        dest="hunt_duration",
+        type=_parse_duration_string,
+        default=None,
+        metavar="DURATION",
+        help=(
+            "Target hunt duration (e.g. '30m', '2h', '1h30m', '90s', '4h'). "
+            "When set, finish_scan is locked from completing until target duration has elapsed, "
+            "forcing agents to progressively escalate through all attack waves and exploit chains."
+        ),
+    )
+
+    parser.add_argument(
         "-r",
         "--resume",
         type=str,
@@ -443,6 +496,17 @@ Metis Cloud:
     args.oob_transport = getattr(args, "oob_transport", None)
     if args.oob_transport and "METIS_CALLBACK_TRANSPORT" not in os.environ:
         os.environ["METIS_CALLBACK_TRANSPORT"] = args.oob_transport
+
+    env_duration = os.environ.get("METIS_HUNT_DURATION")
+    if getattr(args, "hunt_duration", None) is not None:
+        args.hunt_duration_seconds = args.hunt_duration
+    elif env_duration:
+        try:
+            args.hunt_duration_seconds = _parse_duration_string(env_duration)
+        except argparse.ArgumentTypeError:
+            args.hunt_duration_seconds = None
+    else:
+        args.hunt_duration_seconds = None
 
     if args.config:
         apply_config_override(validate_config_file(args.config))

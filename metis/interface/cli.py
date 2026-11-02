@@ -105,6 +105,7 @@ async def run_cli(args: Any) -> None:  # noqa: PLR0915
         "login_url": getattr(args, "login_url", None),
         "novnc_port": getattr(args, "novnc_port", 6080),
         "oob_transport": getattr(args, "oob_transport", None),
+        "hunt_duration_seconds": getattr(args, "hunt_duration_seconds", None),
     }
 
     report_state = ReportState(args.run_name)

@@ -240,19 +240,31 @@ def _is_target_covered_or_ruled_out(target_class: str) -> bool:
         from metis.tools.coverage.tools import get_coverage_entries
 
         entries = get_coverage_entries()
+        matching_surfaces: set[str] = set()
         for entry in entries:
-            if entry.get("outcome") in {"no_issue_found", "ruled_out", "not_applicable"}:
+            if entry.get("outcome") in {"no_issue_found", "ruled_out", "not_applicable", "reported"}:
                 cwe_val = str(entry.get("cwe") or "")
                 cwe_nums = set(re.findall(r"\d+", cwe_val))
-                if cwe_nums & spec["cwe_numbers"]:
-                    return True
-                text = f"{entry.get('risk_area', '')} {entry.get('surface', '')}".lower()
-                for kw in spec["keywords"]:
-                    if len(kw) <= 4:
-                        if re.search(rf"\b{re.escape(kw)}\b", text):
-                            return True
-                    elif kw in text:
-                        return True
+                matched = bool(cwe_nums & spec["cwe_numbers"])
+                if not matched:
+                    text = f"{entry.get('risk_area', '')} {entry.get('surface', '')}".lower()
+                    for kw in spec["keywords"]:
+                        if len(kw) <= 4:
+                            if re.search(rf"\b{re.escape(kw)}\b", text):
+                                matched = True
+                                break
+                        elif kw in text:
+                            matched = True
+                            break
+                if matched:
+                    surface_name = str(entry.get("surface") or entry.get("risk_area") or "")
+                    matching_surfaces.add(surface_name)
+
+        # If total coverage entries across target > 3, require at least 2 distinct surfaces
+        # to consider the vulnerability class addressed.
+        if len(entries) > 3:
+            return len(matching_surfaces) >= 2
+        return len(matching_surfaces) >= 1
     except (ImportError, AttributeError):
         pass
 
@@ -274,9 +286,6 @@ def _check_mandatory_high_impact_targets(
     if not vulns and len(agent_names) <= 1:
         return None
 
-    severities = {str(v.get("severity", "")).lower().strip() for v in vulns}
-    has_high_or_critical = bool(severities & {"critical", "high"})
-
     found_targets = {
         cls_key
         for cls_key in _CORE_HIGH_IMPACT_CLASSES
@@ -288,15 +297,14 @@ def _check_mandatory_high_impact_targets(
         if cls_key not in found_targets and not _is_target_covered_or_ruled_out(cls_key):
             missing_targets.append(str(spec["display_name"]))
 
-    if missing_targets and not has_high_or_critical:
+    if missing_targets:
         names_str = "; ".join(missing_targets)
         return (
-            "MANDATORY_TARGETS_INCOMPLETE: Cannot finalize scan. The findings so far only "
-            "consist of Low/Medium/Info issues. Metis mandates thorough investigation and testing "
-            "for primary high-impact targets (IDOR/BOLA, Account Takeover & Authentication, SQLi, XSS, RCE, SSRF, "
+            "MANDATORY_TARGETS_INCOMPLETE: Cannot finalize scan. Metis mandates thorough investigation "
+            "and testing for primary high-impact targets (IDOR/BOLA, Account Takeover & Authentication, SQLi, XSS, RCE, SSRF, "
             "Business Logic, Secrets & Exposed Assets, Mass Assignment & API Over-exposure) "
-            f"before finishing. Missing target investigations: [{names_str}]. You MUST NOT "
-            "stop with only low/medium/info findings! Deploy specialized subagents to vigorously "
+            f"before finishing. Missing target investigations: [{names_str}]. Even if other high/critical findings exist, "
+            "you MUST NOT leave these major attack classes uninvestigated! Deploy specialized subagents to vigorously "
             "test these attack surfaces. If these surfaces have been exhaustively tested and "
             "proven absent on this target, record explicit coverage (record_coverage with "
             "outcome='no_issue_found' or 'ruled_out') or resolve hypotheses ruling them out. "
@@ -334,6 +342,7 @@ def _do_finish(  # noqa: PLR0911
     agent_graph: dict[str, Any],
     force: bool = False,
     is_budget_stopped: bool = False,
+    hunt_time_status: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if parent_id is not None:
         return {
@@ -355,6 +364,38 @@ def _do_finish(  # noqa: PLR0911
         errors.append("Recommendations cannot be empty")
     if errors:
         return {"success": False, "error": "Validation failed", "errors": errors}
+
+    # Time-based hunt gate: if a hunt duration is active, prevent early termination
+    # unless budget limit or reserve stop is hit.
+    if (
+        hunt_time_status
+        and hunt_time_status.get("is_time_gate_active")
+        and not is_budget_stopped
+    ):
+        duration_min = hunt_time_status.get("hunt_duration_seconds", 0) / 60
+        elapsed_min = hunt_time_status.get("elapsed_seconds", 0) / 60
+        remaining_min = hunt_time_status.get("remaining_seconds", 0) / 60
+        pct = hunt_time_status.get("elapsed_pct", 0) * 100
+        active_wave = hunt_time_status.get("active_wave", 1)
+        wave_name = hunt_time_status.get("wave_name", "")
+        return {
+            "success": False,
+            "scan_completed": False,
+            "error": (
+                f"TIME_GATE_ACTIVE: Cannot finalize scan yet. Hunt duration is set to {duration_min:.0f} minutes. "
+                f"Only {elapsed_min:.1f} minutes have elapsed ({pct:.1f}%). "
+                f"Currently active: Wave {active_wave} ({wave_name}). "
+                f"Remaining hunt time: {remaining_min:.1f} minutes. "
+                "Metis mandates continuous autonomous testing across the allocated duration. "
+                "DO NOT finish early! Use this remaining time to: "
+                "1) Spawn leaf workers on un-probed endpoints and query/body parameters. "
+                "2) Test business logic state machines, race conditions, and role-separation invariants. "
+                "3) Execute parser differentials and mutation-based injection payloads. "
+                "4) Check synthesized attack chains across discovered primitives. "
+                "Once the hunt time reaches 85%+, you will be prompted to begin final report synthesis."
+            ),
+            "hunt_time_status": hunt_time_status,
+        }
 
     try:
         from metis.report.state import get_global_report_state
@@ -730,6 +771,8 @@ async def finish_scan(
             default=str,
         )
 
+    hunt_time_status = coordinator.get_hunt_time_status() if coordinator is not None else None
+
     result = await asyncio.to_thread(
         _do_finish,
         parent_id=parent_id,
@@ -740,6 +783,7 @@ async def finish_scan(
         agent_graph=await coordinator.snapshot() if coordinator is not None else {},
         force=force,
         is_budget_stopped=is_budget_stopped,
+        hunt_time_status=hunt_time_status,
     )
     if (
         result.get("success")

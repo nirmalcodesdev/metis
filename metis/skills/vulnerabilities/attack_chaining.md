@@ -106,6 +106,24 @@ Real-world high-impact vulnerabilities rarely present as standalone, unauthentic
 - **Chain Mechanic**: Configure webhook destination pointing to an internal target or listener. Trigger auxiliary application events or prompt the operator (`wait_for_user`) if licensed events are required.
 - **Impact**: Internal network port scanning, cloud metadata access, or remote service exploitation.
 
+### 15. Client-Side Path Traversal (CSPT) -> Web Cache Deception & Session Theft (Critical)
+- **Component A**: Client-side fetch or XHR sink where the destination path is derived from URL parameters, hash, or path segments (`fetch('/api/v1/user/' + path)`).
+- **Component B**: Caching proxy, CDN, or reverse proxy configured to cache responses matching static asset file extensions (`.css`, `.png`, `.js`, `.ico`).
+- **Chain Mechanic**: Inject path traversal into the fetch destination to traverse into a static cacheable extension: `../../api/user/profile/avatar.png` or `../../user/settings.css`. The edge cache stores the authenticated JSON/profile response containing victim bearer tokens, session identifiers, or PII under the static public URL. An unauthenticated attacker accesses the public static URL to retrieve the cached victim credentials.
+- **Impact**: Unauthenticated Full Account Takeover (ATO) across all users visiting the trapped page.
+
+### 16. RFC 3986 & URI Parser Differential -> Gateway ACL Bypass -> Admin Execution (High / Critical)
+- **Component A**: Reverse proxy, WAF, or API gateway (Envoy, Nginx, Cloudflare) evaluating route-based access control rules (e.g. denying `/admin/*` or `/internal/*`).
+- **Component B**: Backend application framework (Spring, Express, Rails, Django) with divergent URI normalization rules.
+- **Chain Mechanic**: Identify normalization divergence: URI dot-segment stripping (`/%2e%2e/` or `/foo/..;/admin`), userinfo confusion (`@`), or parameter matrix confusion (`/admin;foo/`). Send requests routed through public gateway: the gateway sees a safe route and allows passage; the backend normalizes the path to the protected administrative controller.
+- **Impact**: Complete bypass of API Gateway authorization policies and direct execution of internal endpoints.
+
+### 17. Single-Packet HTTP/2 Concurrency Burst -> State Invariant & Limit Bypass (High / Critical)
+- **Component A**: High-concurrency state mutation endpoint (coupon redemption, gift card apply, refund processing, inventory reservation, seat assignment).
+- **Component B**: Database transaction isolation without row-level pessimistic locking (`SELECT ... FOR UPDATE`).
+- **Chain Mechanic**: Use `send_race_burst(protocol="h2", concurrency=20)` to synchronize 20-30 identical mutation frames into a single TCP packet. All requests hit the application runtime in the same millisecond window, passing balance/redemption validation before the first commit persists.
+- **Impact**: Financial double-spending, coupon multiplication, or exceeding allocated license/credit limits.
+
 ## Execution Workflow
 
 1. **Publish Primitives**:

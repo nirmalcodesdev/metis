@@ -363,11 +363,17 @@ def add_primitive(
         _primitives_storage[prim_id] = record
         _persist_locked()
 
+    # Automatically synthesize attack chains for the newly added primitive
+    new_chains = _synthesize_chains_internal(focus_primitive_id=prim_id)
+    high_critical = [c for c in new_chains if c.get("target_severity") in {"critical", "high"}]
+
     return {
         "success": True,
         "primitive_id": prim_id,
         "primitive": record,
         "chain_suggestions": suggestions,
+        "synthesized_chains": new_chains,
+        "unlocked_high_impact_chains": high_critical,
     }
 
 
@@ -653,6 +659,25 @@ def _synthesize_misc_chains(
         )
         for cs in cspt
     )
+    chains.extend(
+        _build_chain_candidate(
+            chain_type="cspt_to_web_cache_deception",
+            title="Client-Side Path Traversal (CSPT) -> Web Cache Deception & Sensitive Token Leakage",
+            target_severity="high",
+            primitives=[cs],
+            steps=[
+                f"1. Target CSPT sink at '{cs.get('source_surface')}'.",
+                "2. Force client fetch to traverse into static cacheable extension: `../../api/user/profile/avatar.png` or `../../user/settings.css`.",
+                "3. Edge cache or CDN stores sensitive user profile response under public static path.",
+                "4. Access cached static URL unauthenticated to retrieve victim private token/data.",
+            ],
+            verification_oracle=(
+                "Unauthenticated GET request to cached static path returns victim private data."
+            ),
+            recommended_skills=["attack_chaining", "cache_poisoning", "browser_security"],
+        )
+        for cs in cspt
+    )
     return chains
 
 
@@ -823,20 +848,39 @@ def _synthesize_shadow_and_race_chains(
     return chains
 
 
-@function_tool(strict_mode=False)
-def synthesize_attack_chains(
+def _synthesize_parser_differential_chains(
+    differentials: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    chains: list[dict[str, Any]] = []
+    for diff in differentials:
+        surface = diff.get("value") or diff.get("source_surface") or ""
+        chains.append(
+            _build_chain_candidate(
+                chain_type="parser_differential_to_acl_bypass",
+                title=f"Parser Differential -> Access Control / WAF Bypass at {surface}",
+                target_severity="high",
+                primitives=[diff],
+                steps=[
+                    f"1. Target endpoint '{surface}' where parser divergence was identified.",
+                    (
+                        "2. Exploit URL path normalization disparity (e.g. `/%2e%2e/` or URI "
+                        "dot-segment stripping) between reverse proxy/WAF and backend application server."
+                    ),
+                    "3. Send request targeting internal/admin route routed through the public gateway.",
+                    "4. Verify backend processes administrative request while reverse proxy fails to match ACL deny rules.",
+                ],
+                verification_oracle=(
+                    "Backend responds with administrative data or executes state change behind the ACL."
+                ),
+                recommended_skills=["attack_chaining", "reverse_proxy_bypass", "waf_evasion"],
+            )
+        )
+    return chains
+
+
+def _synthesize_chains_internal(
     focus_primitive_id: str | None = None,
-) -> str:
-    """Analyze all recorded primitives and findings to synthesize multi-step exploit chains.
-
-    Implements the XBOW-style attack chaining engine. Scans the primitive blackboard
-    and existing vulnerability reports to find combinable building blocks, producing
-    actionable, step-by-step blueprints for high/critical exploit chains.
-
-    Args:
-        focus_primitive_id: Optional ID of a specific primitive to find chains for.
-            If omitted, analyzes all recorded primitives.
-    """
+) -> list[dict[str, Any]]:
     with _primitives_lock:
         items = [dict(p) for p in _primitives_storage.values()]
         workflows_snapshot = {k: list(v) for k, v in _workflow_states.items()}
@@ -845,12 +889,7 @@ def synthesize_attack_chains(
         f_id = focus_primitive_id.strip()
         items = [p for p in items if p.get("id") == f_id]
         if not items:
-            return json.dumps(
-                {
-                    "success": False,
-                    "error": f"Primitive '{focus_primitive_id}' not found on blackboard",
-                }
-            )
+            return []
 
     by_type: dict[str, list[dict[str, Any]]] = {}
     for p in items:
@@ -893,6 +932,11 @@ def synthesize_attack_chains(
             by_type.get("race_condition", []),
         )
     )
+    chains.extend(
+        _synthesize_parser_differential_chains(
+            by_type.get("semantic_parser_differential", []) + by_type.get("acl_path_bypass", []),
+        )
+    )
     chains.extend(_synthesize_workflow_chains(workflows_snapshot))
 
     sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
@@ -902,11 +946,42 @@ def synthesize_attack_chains(
             c.get("title", ""),
         )
     )
+    return chains
+
+
+@function_tool(strict_mode=False)
+def synthesize_attack_chains(
+    focus_primitive_id: str | None = None,
+) -> str:
+    """Analyze all recorded primitives and findings to synthesize multi-step exploit chains.
+
+    Implements the XBOW-style attack chaining engine. Scans the primitive blackboard
+    and existing vulnerability reports to find combinable building blocks, producing
+    actionable, step-by-step blueprints for high/critical exploit chains.
+
+    Args:
+        focus_primitive_id: Optional ID of a specific primitive to find chains for.
+            If omitted, analyzes all recorded primitives.
+    """
+    with _primitives_lock:
+        items_count = len(_primitives_storage)
+        exists = focus_primitive_id.strip() in _primitives_storage if focus_primitive_id else True
+
+    if focus_primitive_id and focus_primitive_id.strip() and not exists:
+        return json.dumps(
+            {
+                "success": False,
+                "error": f"Primitive '{focus_primitive_id}' not found on blackboard",
+            }
+        )
+
+    chains = _synthesize_chains_internal(focus_primitive_id=focus_primitive_id)
+    analyzed_count = 1 if (focus_primitive_id and focus_primitive_id.strip()) else items_count
 
     return json.dumps(
         {
             "success": True,
-            "total_primitives_analyzed": len(items),
+            "total_primitives_analyzed": analyzed_count,
             "total_chains_synthesized": len(chains),
             "chains": chains,
             "orchestration_guidance": (

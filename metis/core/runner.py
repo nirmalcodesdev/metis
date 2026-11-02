@@ -306,6 +306,14 @@ async def run_metis_scan(
     coordinator.set_budget_policy(budget_policy)
     coordinator.root_finish_tool = root_finish_tool.name
 
+    hunt_duration_s = scan_config.get("hunt_duration_seconds")
+    if hunt_duration_s is None:
+        from metis.core.inputs import extract_duration_from_instructions
+
+        hunt_duration_s = extract_duration_from_instructions(scan_config.get("user_instructions"))
+    if hunt_duration_s is not None and float(hunt_duration_s) > 0:
+        coordinator.hunt_duration_seconds = float(hunt_duration_s)
+
     from metis.tools.callbacks.tools import (
         hydrate_callbacks_from_disk,
         set_callback_targets,
@@ -529,6 +537,7 @@ async def run_metis_scan(
             model=resolved_model,
             max_budget_usd=max_budget_usd,
             max_turns=max_turns,
+            hunt_duration_seconds=coordinator.hunt_duration_seconds,
             interactive=interactive,
             budget_policy=budget_policy,
             record_tool_timings=bool(
