@@ -253,7 +253,7 @@ async def test_wrap_exec_command_blocks_repeated_stalls() -> None:
     wrapped = factory._wrap_exec_command(tool)
 
     ctx: Any = SimpleNamespace(context={"agent_id": "stall_agent"})
-    cmd = json.dumps({"cmd": 'show "http://localhost@stock.weliketoshop.net:8080/admin"'})
+    cmd = json.dumps({"cmd": 'curl -s "https://api.example.com/v1/users"'})
 
     # 1st, 2nd, 3rd invocation allowed
     r1 = await wrapped.on_invoke_tool(ctx, cmd)
