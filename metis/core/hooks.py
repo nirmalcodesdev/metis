@@ -270,11 +270,17 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
                 "Drive open proof gaps to deterministic verification. "
                 "Synthesize attack chains from recorded primitives and execute multi-hop PoCs."
             )
-        else:
+        elif pct < 100:
             directive = (
                 "Mode: TARGET FINALIZATION. Hunt duration target is nearing completion. "
                 "Reconcile coverage ledger, ensure all findings have Caido request IDs, "
                 "and prepare to finalize."
+            )
+        else:
+            directive = (
+                "Mode: HUNT TIME EXPIRED. Hunt duration has reached 100%. "
+                "Wrap up in-flight actions immediately, reconcile the vulnerability ledger, "
+                "and call finish_scan to produce the final report. Do NOT initiate new attacks."
             )
 
         content = (
