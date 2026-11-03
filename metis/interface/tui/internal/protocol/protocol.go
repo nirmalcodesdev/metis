@@ -68,12 +68,26 @@ type Hello struct {
 	Capabilities []string `json:"capabilities"`
 }
 
+type HuntStatus struct {
+	HasDuration      bool     `json:"has_duration"`
+	DurationSeconds  *float64 `json:"duration_seconds"`
+	ElapsedSeconds   float64  `json:"elapsed_seconds"`
+	RemainingSeconds *float64 `json:"remaining_seconds"`
+	PctElapsed       *float64 `json:"pct_elapsed"`
+	ActiveWave       *int     `json:"active_wave"`
+	WaveName         string   `json:"wave_name"`
+	Wave             string   `json:"wave"`
+	IsTimeGateActive bool     `json:"is_time_gate_active"`
+}
+
 type Snapshot struct {
 	SetupMode           bool             `json:"setup_mode"`
 	ScanStarted         bool             `json:"scan_started"`
 	ScanState           string           `json:"scan_state"`
 	Targets             []string         `json:"targets"`
 	TargetCount         int              `json:"target_count"`
+	OutOfScopeTargets   []string         `json:"out_of_scope_targets"`
+	OutOfScopeCount     int              `json:"out_of_scope_count"`
 	WorkingDir          string           `json:"working_dir"`
 	PendingMount        string           `json:"pending_mount"`
 	Instruction         string           `json:"instruction"`
@@ -93,6 +107,7 @@ type Snapshot struct {
 	Connections         []Connection     `json:"connections"`
 	ViewerStatus        string           `json:"viewer_status"`
 	ViewerURL           *string          `json:"viewer_url"`
+	HuntStatus          *HuntStatus      `json:"hunt_status"`
 	Error               *string          `json:"error"`
 	ProjectionTruncated bool             `json:"projection_truncated"`
 }

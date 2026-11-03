@@ -727,6 +727,29 @@ func (m Model) viewerView(width int) string {
 	}
 }
 
+func formatDuration(seconds float64) string {
+	if seconds <= 0 {
+		return "0s"
+	}
+	totalSec := int(seconds + 0.5)
+	if totalSec < 60 {
+		return fmt.Sprintf("%ds", totalSec)
+	}
+	hours := totalSec / 3600
+	mins := (totalSec % 3600) / 60
+	secs := totalSec % 60
+	if hours > 0 {
+		if secs > 0 {
+			return fmt.Sprintf("%dh %02dm %02ds", hours, mins, secs)
+		}
+		return fmt.Sprintf("%dh %02dm", hours, mins)
+	}
+	if secs > 0 {
+		return fmt.Sprintf("%dm %02ds", mins, secs)
+	}
+	return fmt.Sprintf("%dm", mins)
+}
+
 func (m Model) statsView() string {
 	w := lipgloss.NewStyle().Foreground(white)
 	var b strings.Builder
@@ -754,6 +777,28 @@ func (m Model) statsView() string {
 			b.WriteString("\n")
 		}
 		b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(white).Render("Caido: ") + w.Render(caido))
+	}
+	if hs := m.snapshot.HuntStatus; hs != nil {
+		if hs.HasDuration && hs.RemainingSeconds != nil {
+			if b.Len() > 0 {
+				b.WriteString("\n")
+			}
+			remStr := formatDuration(*hs.RemainingSeconds)
+			pctStr := ""
+			if hs.PctElapsed != nil {
+				pctStr = fmt.Sprintf(" (%.0f%%)", *hs.PctElapsed)
+			}
+			b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(amber).Render("Remaining: ") +
+				lipgloss.NewStyle().Bold(true).Foreground(white).Render(remStr+pctStr))
+			if hs.Wave != "" {
+				b.WriteString("\n" + lipgloss.NewStyle().Foreground(cyan).Render(hs.Wave))
+			}
+		} else if hs.ElapsedSeconds > 0 {
+			if b.Len() > 0 {
+				b.WriteString("\n")
+			}
+			b.WriteString(lipgloss.NewStyle().Foreground(dim).Render("Elapsed: " + formatDuration(hs.ElapsedSeconds)))
+		}
 	}
 	if b.Len() > 0 {
 		b.WriteString("\n")
@@ -905,10 +950,20 @@ func (m Model) statusView(width int) string {
 		quitHint := lipgloss.NewStyle().Foreground(white).Render("ctrl-q") + lipgloss.NewStyle().Foreground(dim).Render(" ") + lipgloss.NewStyle().Foreground(dim).Render("quit")
 		switch agent.Status {
 		case "running":
+			huntBanner := ""
+			if hs := m.snapshot.HuntStatus; hs != nil && hs.HasDuration && hs.RemainingSeconds != nil {
+				huntBanner = lipgloss.NewStyle().Bold(true).Foreground(amber).Render(formatDuration(*hs.RemainingSeconds)+" left")
+				if hs.ActiveWave != nil && *hs.ActiveWave > 0 {
+					huntBanner += lipgloss.NewStyle().Foreground(dim).Render(" (") +
+						lipgloss.NewStyle().Foreground(cyan).Render(fmt.Sprintf("W%d", *hs.ActiveWave)) +
+						lipgloss.NewStyle().Foreground(dim).Render(")")
+				}
+				huntBanner += lipgloss.NewStyle().Foreground(dim).Render(" · ")
+			}
 			if m.agentHasEvents(agent.ID) {
-				left = m.sweepView() + lipgloss.NewStyle().Foreground(white).Render("esc") + lipgloss.NewStyle().Foreground(dim).Render(" ") + lipgloss.NewStyle().Foreground(dim).Render("stop")
+				left = m.sweepView() + huntBanner + lipgloss.NewStyle().Foreground(white).Render("esc") + lipgloss.NewStyle().Foreground(dim).Render(" ") + lipgloss.NewStyle().Foreground(dim).Render("stop")
 			} else {
-				left = m.sweepView() + lipgloss.NewStyle().Foreground(white).Render("Initializing")
+				left = m.sweepView() + huntBanner + lipgloss.NewStyle().Foreground(white).Render("Initializing")
 			}
 			right = quitHint
 		case "waiting":

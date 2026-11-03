@@ -67,6 +67,13 @@ class GoTuiRuntime:
         self.args = args
         self.live_view = TuiLiveView()
         self.coordinator = AgentCoordinator()
+        hunt_duration = getattr(args, "hunt_duration_seconds", None)
+        if hunt_duration is None:
+            from metis.core.inputs import extract_duration_from_instructions
+
+            hunt_duration = extract_duration_from_instructions(getattr(args, "instruction", None))
+        if hunt_duration is not None and float(hunt_duration) > 0:
+            self.coordinator.hunt_duration_seconds = float(hunt_duration)
         self.report_state: ReportState | None = None
         self.scan_config: dict[str, Any] = {}
         self.scan_task: asyncio.Task[None] | None = None
@@ -87,6 +94,16 @@ class GoTuiRuntime:
         self.server = TuiBackendServer(self.controller)
 
     def init_run_state(self) -> None:
+        hunt_duration = getattr(self.args, "hunt_duration_seconds", None)
+        if hunt_duration is None and self.controller.hunt_duration_seconds is not None:
+            hunt_duration = self.controller.hunt_duration_seconds
+        if hunt_duration is None:
+            from metis.core.inputs import extract_duration_from_instructions
+
+            hunt_duration = extract_duration_from_instructions(self.args.instruction)
+        if hunt_duration is not None and float(hunt_duration) > 0:
+            self.coordinator.hunt_duration_seconds = float(hunt_duration)
+
         self.scan_config = {
             "scan_id": self.args.run_name,
             "targets": self.args.targets_info,
@@ -105,6 +122,7 @@ class GoTuiRuntime:
             "custom_headers": getattr(self.args, "custom_headers", None) or {},
             "custom_cookies": getattr(self.args, "custom_cookies", None) or {},
             "origin_ip": getattr(self.args, "origin_ip", None),
+            "hunt_duration_seconds": float(hunt_duration) if hunt_duration else None,
         }
         self.report_state = ReportState(self.scan_config["run_name"])
         self.report_state.hydrate_from_run_dir()
@@ -184,6 +202,9 @@ class GoTuiRuntime:
         candidate.max_turns = self.controller.max_turns
         candidate.scope_mode = self.controller.scope_mode
         candidate.diff_base = self.controller.diff_base
+        if self.controller.hunt_duration_seconds is not None:
+            candidate.hunt_duration_seconds = self.controller.hunt_duration_seconds
+            self.coordinator.hunt_duration_seconds = self.controller.hunt_duration_seconds
         existing_targets = [
             str(target["original"])
             for target in candidate.targets_info

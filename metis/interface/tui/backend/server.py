@@ -518,7 +518,8 @@ class TuiBackendServer:
     async def _broadcast_loop(self) -> None:
         try:
             while True:
-                await self._broadcast_event.wait()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._broadcast_event.wait(), timeout=1.0)
                 self._broadcast_event.clear()
                 await asyncio.sleep(0.05)
                 await self._flush_updates()

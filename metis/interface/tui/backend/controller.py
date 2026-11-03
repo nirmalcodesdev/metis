@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import math
 import webbrowser
 from collections.abc import Awaitable, Callable
@@ -12,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from metis.config import load_settings
 from metis.config.settings import DEFAULT_MAX_TURNS
+from metis.core.inputs import extract_duration_from_instructions
 from metis.interface.tui.backend.live_view import TuiLiveView
 from metis.interface.tui.backend.projection import (
     MAX_TERMINAL_EVENTS,
@@ -31,6 +33,8 @@ if TYPE_CHECKING:
 
     from metis.report.state import ReportState
 
+
+logger = logging.getLogger(__name__)
 
 _STOPPABLE_AGENT_STATUSES = frozenset({"running", "waiting", "budget_paused"})
 
@@ -69,8 +73,21 @@ class TuiController:
             for target in args.targets_info
             if isinstance(target, dict) and target.get("original")
         ]
+        self.out_of_scope_targets: list[str] = []
         instruction = args.instruction
         self.instruction = instruction.strip() if isinstance(instruction, str) else ""
+        raw_duration = getattr(args, "hunt_duration_seconds", None)
+        if raw_duration is None:
+            raw_duration = extract_duration_from_instructions(self.instruction)
+        self.hunt_duration_seconds: float | None = (
+            float(raw_duration) if raw_duration is not None and float(raw_duration) > 0 else None
+        )
+        if (
+            self.hunt_duration_seconds is not None
+            and self.coordinator is not None
+            and getattr(self.coordinator, "hunt_duration_seconds", None) is None
+        ):
+            self.coordinator.hunt_duration_seconds = self.hunt_duration_seconds
         requested_scan_mode = str(args.scan_mode)
         self.scan_mode = requested_scan_mode if requested_scan_mode in SCAN_MODES else "deep"
         raw_budget = args.max_budget_usd
@@ -183,6 +200,28 @@ class TuiController:
         subscription = False
         with contextlib.suppress(Exception):
             subscription = is_subscription_run(self.report_state)
+        hunt_status: dict[str, Any] = {}
+        if self.coordinator is not None and hasattr(self.coordinator, "get_hunt_time_status"):
+            if (
+                getattr(self.coordinator, "hunt_duration_seconds", None) is None
+                and self.hunt_duration_seconds
+            ):
+                self.coordinator.hunt_duration_seconds = self.hunt_duration_seconds
+            hunt_status = self.coordinator.get_hunt_time_status()
+        elif self.hunt_duration_seconds:
+            hunt_status = {
+                "has_duration": True,
+                "duration_seconds": self.hunt_duration_seconds,
+                "hunt_duration_seconds": self.hunt_duration_seconds,
+                "elapsed_seconds": 0.0,
+                "remaining_seconds": self.hunt_duration_seconds,
+                "pct_elapsed": 0.0,
+                "elapsed_pct": 0.0,
+                "is_time_gate_active": True,
+                "active_wave": 1,
+                "wave_name": "Surface & Architecture Discovery",
+                "wave": "Wave 1: Surface & Architecture Discovery",
+            }
         state = {
             "setup_mode": self.setup_mode,
             "scan_started": self.scan_started,
@@ -191,6 +230,11 @@ class TuiController:
                 terminal_projection(target, max_string=128) for target in self.targets[:16]
             ],
             "target_count": len(self.targets),
+            "out_of_scope_targets": [
+                terminal_projection(t, max_string=128) for t in self.out_of_scope_targets[:16]
+            ],
+            "out_of_scope_count": len(self.out_of_scope_targets),
+            "hunt_status": hunt_status,
             "working_dir": str(Path.cwd()),
             "pending_mount": self.pending_workspace_mount or "",
             "instruction": terminal_projection(self.instruction, max_string=2 * 1024),
@@ -300,9 +344,54 @@ class TuiController:
         self.notify_changed()
         return result
 
+    async def resolve_targets_with_scope(self) -> None:
+        if not self.instruction and not self.targets:
+            return
+        try:
+            from metis.core.scope_parser import resolve_scope_and_targets_with_llm
+
+            model = ""
+            with contextlib.suppress(Exception):
+                model = (load_settings().llm.model or "").strip()
+
+            result = await resolve_scope_and_targets_with_llm(
+                prompt=self.instruction,
+                candidate_targets=self.targets,
+                model_name=model or None,
+            )
+            in_scope = result.get("in_scope_targets") or []
+            out_of_scope = result.get("out_of_scope_targets") or []
+            hunt_sec = result.get("hunt_duration_seconds")
+
+            if in_scope:
+                self.targets = [t for t in in_scope if t not in out_of_scope]
+            elif out_of_scope:
+                self.targets = [t for t in self.targets if t not in out_of_scope]
+
+            self.out_of_scope_targets = list(out_of_scope)
+
+            if hunt_sec is not None and hunt_sec > 0:
+                self.hunt_duration_seconds = float(hunt_sec)
+                if self.coordinator is not None:
+                    self.coordinator.hunt_duration_seconds = float(hunt_sec)
+
+            if out_of_scope:
+                exclusion_note = (
+                    f"\n[EXPLICIT OUT-OF-SCOPE TARGETS: {', '.join(out_of_scope)} - "
+                    "DO NOT test, scan, or send requests to these targets]"
+                )
+                if exclusion_note not in self.instruction:
+                    self.instruction = f"{self.instruction.strip()}{exclusion_note}"
+
+            self.notify_changed()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Scope target resolution error: %s", exc)
+
     async def _add_target(self, payload: dict[str, Any]) -> dict[str, Any]:
         self._require_setup_mutable()
         target = self._required_string(payload, "target")
+        if target in self.out_of_scope_targets:
+            return {"target": target, "total": len(self.targets), "excluded": True}
         if target not in self.targets:
             self.targets.append(target)
         return {"target": target, "total": len(self.targets)}
@@ -313,6 +402,8 @@ class TuiController:
         if not isinstance(instruction, str):
             raise TypeError("instruction must be a string")
         self.instruction = instruction.strip()
+        if self.instruction:
+            await self.resolve_targets_with_scope()
         return {"instruction": self.instruction}
 
     async def _start(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -328,6 +419,8 @@ class TuiController:
             raise ValueError("No model configured. Set METIS_LLM first.")
         if self._on_start is None:
             raise RuntimeError("Scan start is unavailable")
+        # Ensure targets and scope are resolved with LLM before launching scan
+        await self.resolve_targets_with_scope()
         if not self.targets and not mount_working_dir:
             raise ValueError("No target set. Add a target first.")
         # The model check runs while still on the start screen, for a bare

@@ -26,6 +26,36 @@ func (m Model) submit(value string) (tea.Model, tea.Cmd) {
 	return m, send(m.client, "agent.send_message", map[string]any{"agent_id": m.snapshot.Agents[m.selectedAgent].ID, "message": value})
 }
 
+func isPrecededByExclusion(fields []string, idx int) bool {
+	if idx <= 0 {
+		return false
+	}
+	start := max(0, idx-4)
+	context := strings.ToLower(strings.Join(fields[start:idx], " "))
+	keywords := []string{
+		"out of scope",
+		"out-of-scope",
+		"not in scope",
+		"exclude",
+		"excluding",
+		"excluded",
+		"avoid",
+		"skip",
+		"forbidden",
+		"disallowed",
+		"do not",
+		"don't",
+		"never",
+		"ignore",
+	}
+	for _, kw := range keywords {
+		if strings.Contains(context, kw) {
+			return true
+		}
+	}
+	return false
+}
+
 // submitSetupPrompt handles free text the way a coding agent's prompt does:
 // anything that looks like a target is added, the rest becomes the scan
 // instruction, and the prompt alone is enough to launch. With no target, the
@@ -34,9 +64,12 @@ func (m *Model) submitSetupPrompt(value string) (tea.Model, tea.Cmd) {
 	var commands []tea.Cmd
 	fields := strings.Fields(value)
 	targets := 0
-	for _, field := range fields {
+	for i, field := range fields {
 		token := strings.Trim(field, ",;")
 		if !looksLikeTarget(token) || m.hasTarget(token) {
+			continue
+		}
+		if isPrecededByExclusion(fields, i) {
 			continue
 		}
 		targets++

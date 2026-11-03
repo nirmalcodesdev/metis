@@ -59,7 +59,7 @@ func (m *Model) handleEnvelope(envelope protocol.Envelope) tea.Cmd {
 		// resize (not just refresh): status-row visibility changes the chat height.
 		m.resizeViewport()
 		m.resizeVulnerabilityViewport()
-		if title := windowTitle(m.snapshot.Targets); title != m.windowTitle {
+		if title := windowTitle(m.snapshot.Targets, m.snapshot.HuntStatus); title != m.windowTitle {
 			m.windowTitle = title
 			return setTerminalTitle(title)
 		}
@@ -134,15 +134,20 @@ func setTerminalTitle(title string) tea.Cmd {
 	}
 }
 
-func windowTitle(targets []string) string {
+func windowTitle(targets []string, huntStatus *protocol.HuntStatus) string {
+	base := "metis"
 	switch len(targets) {
 	case 0:
-		return "metis"
+		base = "metis"
 	case 1:
-		return targets[0]
+		base = targets[0]
 	default:
-		return fmt.Sprintf("%s +%d", targets[0], len(targets)-1)
+		base = fmt.Sprintf("%s +%d", targets[0], len(targets)-1)
 	}
+	if huntStatus != nil && huntStatus.HasDuration && huntStatus.RemainingSeconds != nil {
+		return fmt.Sprintf("[%s left] %s", formatDuration(*huntStatus.RemainingSeconds), base)
+	}
+	return base
 }
 
 func (m *Model) consumeMessages(messages []protocol.Message, setupMode bool) {

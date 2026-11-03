@@ -138,6 +138,10 @@ def bounded_state_projection(state: dict[str, Any]) -> dict[str, Any]:
     state["targets"] = [
         terminal_projection(target, max_string=64) for target in state["targets"][:8]
     ]
+    state["out_of_scope_targets"] = [
+        terminal_projection(t, max_string=64) for t in state.get("out_of_scope_targets", [])[:8]
+    ]
+    state["out_of_scope_count"] = state.get("out_of_scope_count", 0)
     state["instruction"] = terminal_projection(state["instruction"], max_string=512)
     state["messages"] = [
         {
@@ -163,6 +167,9 @@ def bounded_state_projection(state: dict[str, Any]) -> dict[str, Any]:
         "scan_state": state["scan_state"],
         "targets": state["targets"][:4],
         "target_count": state["target_count"],
+        "out_of_scope_targets": state.get("out_of_scope_targets", [])[:4],
+        "out_of_scope_count": state.get("out_of_scope_count", 0),
+        "hunt_status": state.get("hunt_status"),
         "working_dir": terminal_projection(state.get("working_dir", ""), max_string=256),
         "pending_mount": terminal_projection(state.get("pending_mount", ""), max_string=256),
         "instruction": terminal_projection(state["instruction"], max_string=128),

@@ -154,6 +154,7 @@ var (
 	brightGreen = lipgloss.Color("#4ade80")
 	blue        = lipgloss.Color("#3b82f6")
 	lightBlue   = lipgloss.Color("#60a5fa")
+	cyan        = lipgloss.Color("#06b6d4")
 	red         = lipgloss.Color("#ef4444")
 	orange      = lipgloss.Color("#ea580c")
 	amber       = lipgloss.Color("#d97706")
