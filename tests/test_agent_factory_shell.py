@@ -11,6 +11,7 @@ from agents.tool import CustomTool, FunctionTool
 
 from metis.agents import factory
 from metis.config import load_settings
+from metis.core.stall_detector import get_global_stall_tracker
 
 
 def _capturing_exec_tool(captured: dict[str, str]) -> FunctionTool:
@@ -110,7 +111,8 @@ async def test_wrap_exec_command_flags_a_running_non_tty_process() -> None:
     wrapped = factory._wrap_exec_command(_running_exec_tool(_RUNNING_RESULT))
 
     result = await wrapped.on_invoke_tool(
-        cast("Any", None), json.dumps({"cmd": "sleep 60; curl x", "yield_time_ms": 90000})
+        cast("Any", None),
+        json.dumps({"cmd": "sleep 60; curl x", "yield_time_ms": 90000, "tty": False}),
     )
 
     assert result == (
@@ -126,7 +128,9 @@ async def test_wrap_exec_command_flags_a_running_non_tty_process() -> None:
 async def test_wrap_exec_command_flags_a_running_non_tty_process_within_the_cap() -> None:
     wrapped = factory._wrap_exec_command(_running_exec_tool(_RUNNING_RESULT))
 
-    result = await wrapped.on_invoke_tool(cast("Any", None), json.dumps({"cmd": "sleep 60"}))
+    result = await wrapped.on_invoke_tool(
+        cast("Any", None), json.dumps({"cmd": "sleep 60", "tty": False})
+    )
 
     assert "Note: this non-TTY process cannot be polled" in result
     assert "was capped" not in result
@@ -215,3 +219,51 @@ def test_view_image_is_left_out_for_text_only_models(
 
     view_image = next(tool for tool in filesystem.tools() if tool.name == "view_image")
     assert cast("FunctionTool", view_image).is_enabled is has_view_image
+
+
+@pytest.mark.asyncio
+async def test_wrap_exec_command_defaults_tty_to_true_when_omitted() -> None:
+    seen_input: list[str] = []
+
+    async def invoke(_: Any, _input: str) -> str:
+        seen_input.append(_input)
+        return "ok"
+
+    tool = FunctionTool(
+        name="exec_command",
+        description="Runs a command.",
+        params_json_schema={},
+        on_invoke_tool=invoke,
+    )
+    wrapped = factory._wrap_exec_command(tool)
+    await wrapped.on_invoke_tool(cast("Any", None), json.dumps({"cmd": "echo hi"}))
+
+    assert len(seen_input) == 1
+    parsed = json.loads(seen_input[0])
+    assert parsed.get("tty") is True
+    assert parsed.get("shell") == "bash"
+
+
+@pytest.mark.asyncio
+async def test_wrap_exec_command_blocks_repeated_stalls() -> None:
+    tracker = get_global_stall_tracker()
+    tracker.clear("stall_agent")
+
+    tool = _running_exec_tool("code=200 size=3 body=282")
+    wrapped = factory._wrap_exec_command(tool)
+
+    ctx: Any = SimpleNamespace(context={"agent_id": "stall_agent"})
+    cmd = json.dumps({"cmd": 'show "http://localhost@stock.weliketoshop.net:8080/admin"'})
+
+    # 1st, 2nd, 3rd invocation allowed
+    r1 = await wrapped.on_invoke_tool(ctx, cmd)
+    assert r1 == "code=200 size=3 body=282"
+    r2 = await wrapped.on_invoke_tool(ctx, cmd)
+    assert r2 == "code=200 size=3 body=282"
+    r3 = await wrapped.on_invoke_tool(ctx, cmd)
+    assert r3 == "code=200 size=3 body=282"
+
+    # 4th invocation blocked by hard stall guardrail
+    r4 = await wrapped.on_invoke_tool(ctx, cmd)
+    assert "TOOL_STALL_REJECTED" in r4
+    assert "Duplicate execution blocked" in r4

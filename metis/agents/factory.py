@@ -20,6 +20,7 @@ from pydantic import ValidationError
 from metis.agents.prompt import render_system_prompt
 from metis.config import load_settings
 from metis.config.tool_call_arguments import describe_malformed_arguments
+from metis.core.stall_detector import get_global_stall_tracker
 from metis.tools.agents_graph.tools import (
     agent_finish,
     create_agent,
@@ -522,10 +523,12 @@ _EXEC_YIELD_CAP_S = PTY_YIELD_TIME_MS_MAX // 1000
 
 _EXEC_COMMAND_DESCRIPTION_NOTE = (
     f"The wait for output is capped at {_EXEC_YIELD_CAP_S} s whatever yield_time_ms says. "
-    "A non-TTY command still running at the yield cannot be read later (write_stdin fails "
-    "on it and its output is lost): run anything longer in the background with its output "
-    "redirected to a file (`cmd > /tmp/out.log 2>&1 &`, then read the log), or start it with "
-    'tty=true and poll with write_stdin(session_id=<id>, chars="").'
+    "Commands run in an interactive PTY session by default (tty=true) for reliable stdout "
+    "flushing and tool compatibility (curl, python, nmap, etc.). "
+    "A non-TTY command (tty=false) still running at the yield cannot be read later "
+    "(write_stdin fails on it and its output is lost): run anything longer in the background "
+    "with its output redirected to a file (`cmd > /tmp/out.log 2>&1 &`, then read the log), "
+    'or use the default tty=true and poll with write_stdin(session_id=<id>, chars="").'
 )
 
 _RUNNING_NON_TTY_NOTICE = (
@@ -568,8 +571,23 @@ def _wrap_exec_command(tool: FunctionTool) -> FunctionTool:
         if isinstance(parsed, dict):
             if "shell" not in parsed:
                 parsed["shell"] = "bash"
+            if "tty" not in parsed:
+                parsed["tty"] = True
             _apply_shell_output_cap(parsed)
             raw_input = json.dumps(parsed)
+
+        ctx_dict = getattr(ctx, "context", None) if ctx is not None else None
+        agent_id = (
+            str(ctx_dict.get("agent_id") or "default")
+            if isinstance(ctx_dict, dict)
+            else "default"
+        )
+        cmd_str = parsed.get("cmd") if isinstance(parsed, dict) else ""
+        tracker = get_global_stall_tracker()
+        if cmd_str and tracker.should_reject(agent_id, tool.name, {"cmd": cmd_str}):
+            count = tracker.get_repeat_count(agent_id, tool.name, {"cmd": cmd_str})
+            return tracker.get_rejection_message(tool.name, {"cmd": cmd_str}, count)
+
         try:
             result = await invoke_tool(ctx, raw_input)
         except ValidationError as exc:
@@ -581,6 +599,8 @@ def _wrap_exec_command(tool: FunctionTool) -> FunctionTool:
                 "(or omitted to use the turn's cwd). "
                 f"Got: {rel!r}."
             )
+        if cmd_str:
+            tracker.record(agent_id, tool.name, {"cmd": cmd_str}, result)
         if isinstance(parsed, dict):
             return _annotate_running_non_tty(parsed, result)
         return result

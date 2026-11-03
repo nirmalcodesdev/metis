@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import time
@@ -11,6 +12,11 @@ from typing import TYPE_CHECKING, Any
 from agents.lifecycle import RunHooks
 
 from metis.core.agents import BudgetPolicy, coordinator_from_context
+from metis.core.stall_detector import (
+    DEFAULT_WARN_THRESHOLD,
+    get_global_stall_tracker,
+    normalize_result_outcome,
+)
 from metis.report.state import get_global_report_state, record_tool_call
 
 
@@ -163,6 +169,32 @@ def _wrapup_directive(context: RunContextWrapper[dict[str, Any]], stage: int) ->
 
 def _urgency(stage: int) -> str:
     return _STAGE_LABELS[stage]
+
+
+def _extract_raw_tool_args(
+    context: RunContextWrapper[dict[str, Any]],
+    tool_name: str,
+) -> str:
+    raw_args = str(getattr(context, "tool_arguments", "") or "").strip()
+    if raw_args:
+        return raw_args
+
+    tool_input = getattr(context, "tool_input", None)
+    if tool_input is not None:
+        return json.dumps(tool_input) if isinstance(tool_input, dict) else str(tool_input)
+
+    ctx = context.context if isinstance(context.context, dict) else {}
+    last_call = ctx.get("_last_tool_args")
+    if isinstance(last_call, tuple) and len(last_call) == 2 and last_call[0] == tool_name:
+        return str(last_call[1] or "").strip()
+
+    turn_input = getattr(context, "turn_input", None)
+    if isinstance(turn_input, list):
+        for item in reversed(turn_input):
+            if isinstance(item, dict) and item.get("name") == tool_name:
+                return str(item.get("arguments") or "").strip()
+
+    return ""
 
 
 class ReportUsageHooks(RunHooks[dict[str, Any]]):
@@ -414,22 +446,7 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
             return
         ctx = context.context if isinstance(context.context, dict) else {}
         agent_id = str(ctx.get("agent_id") or "default")
-        raw_args = str(getattr(context, "tool_arguments", "") or "").strip()
-        if not raw_args:
-            last_call = ctx.get("_last_tool_args")
-            if (
-                isinstance(last_call, tuple)
-                and len(last_call) == 2
-                and last_call[0] == tool_name
-            ):
-                raw_args = str(last_call[1] or "").strip()
-        if not raw_args:
-            turn_input = getattr(context, "turn_input", None)
-            if isinstance(turn_input, list):
-                for item in reversed(turn_input):
-                    if isinstance(item, dict) and item.get("name") == tool_name:
-                        raw_args = str(item.get("arguments") or "").strip()
-                        break
+        raw_args = _extract_raw_tool_args(context, tool_name)
         res_preview = str(result or "").strip()[:200]
         fingerprint = f"{raw_args}::{res_preview}"
 
@@ -438,7 +455,14 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         if len(history) > 8:
             del history[:-8]
 
-        if len(history) >= _DEFAULT_STALL_REPEAT_THRESHOLD:
+        tracker = get_global_stall_tracker()
+        count = tracker.record(agent_id, tool_name, raw_args, result)
+        if count >= DEFAULT_WARN_THRESHOLD:
+            outcome_sig = normalize_result_outcome(result)
+            self._pending_stall_warnings[agent_id] = tracker.get_warning_message(
+                tool_name, raw_args, count, outcome_sig
+            )
+        elif len(history) >= _DEFAULT_STALL_REPEAT_THRESHOLD:
             tail = history[-_DEFAULT_STALL_REPEAT_THRESHOLD:]
             if all(t == tool_name and fp == fingerprint for t, fp in tail):
                 self._pending_stall_warnings[agent_id] = (
