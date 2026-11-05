@@ -211,6 +211,11 @@ def test_generate_vnc_startup_script() -> None:
     assert "https://app.target.com/login" in script
     assert "user_a" in script
     assert "user_b" in script
+    assert "--password-store=basic" in script
+    assert "--ozone-platform=x11" in script
+    assert "--test-type" in script
+    assert "Singleton*" in script
+    assert "xsetroot" in script
 
 
 @pytest.mark.asyncio

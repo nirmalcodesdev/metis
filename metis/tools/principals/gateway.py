@@ -456,15 +456,35 @@ if ! command -v Xvfb >/dev/null 2>&1 || \
     fi
 fi
 
+# Clean stale X11 sockets, fluxbox locks, and Singleton profile locks from prior runs
+DISP_ID="${{DISPLAY_NUM#:}}"
+rm -f "/tmp/.X${{DISP_ID}}-lock" "/tmp/.X11-unix/X${{DISP_ID}}" 2>/dev/null || true
+rm -f /workspace/.metis/profiles/user_a/Singleton* 2>/dev/null || true
+rm -f /workspace/.metis/profiles/user_b/Singleton* 2>/dev/null || true
+rm -f /workspace/.metis/profiles/unauth/Singleton* 2>/dev/null || true
+
+# Kill any stale/frozen Chromium instances holding the profiles
+pkill -9 -f "user_a" 2>/dev/null || true
+pkill -9 -f "user_b" 2>/dev/null || true
+
+# Ensure profile directories exist with permissive permissions
+mkdir -p /workspace/.metis/profiles/user_a \
+         /workspace/.metis/profiles/user_b \
+         /workspace/.metis/profiles/unauth
+if command -v sudo >/dev/null 2>&1; then
+    sudo chown -R "$(id -u):$(id -g)" /workspace/.metis 2>/dev/null || true
+fi
+chmod -R 777 /workspace/.metis 2>/dev/null || true
+
+# Configure environment
+export DISPLAY="$DISPLAY_NUM"
+export HOME="${{HOME:-/home/pentester}}"
+export XAUTHORITY="${{HOME}}/.Xauthority"
+touch "$XAUTHORITY" 2>/dev/null || true
+
 # Suppress fluxbox missing wallpaper warning
 mkdir -p "$HOME/.fluxbox" 2>/dev/null || true
 touch "$HOME/.fluxbox/lastwallpaper" 2>/dev/null || true
-
-# Ensure profile directories exist with permissive permissions
-mkdir -p /workspace/.metis/profiles/user_a \\
-         /workspace/.metis/profiles/user_b \\
-         /workspace/.metis/profiles/unauth
-chmod -R 777 /workspace/.metis 2>/dev/null || true
 
 # 1. Start Xvfb virtual framebuffer if not already running
 if ! pgrep -f "Xvfb $DISPLAY_NUM" > /dev/null 2>&1; then
@@ -473,17 +493,20 @@ if ! pgrep -f "Xvfb $DISPLAY_NUM" > /dev/null 2>&1; then
     sleep 1
 fi
 
-export DISPLAY="$DISPLAY_NUM"
-
-# 2. Start window manager
-if command -v fluxbox > /dev/null 2>&1 && ! pgrep -x "fluxbox" > /dev/null 2>&1; then
-    nohup fluxbox > /tmp/fluxbox.log 2>&1 &
+# 2. Start window manager and set visible backdrop
+if command -v fluxbox > /dev/null 2>&1; then
+    if ! pgrep -x "fluxbox" > /dev/null 2>&1; then
+        echo "Starting fluxbox..."
+        nohup fluxbox > /tmp/fluxbox.log 2>&1 &
+        sleep 1
+    fi
+    (command -v xsetroot >/dev/null 2>&1 && xsetroot -solid "#1e1e2e") || true
 fi
 
 # 3. Start x11vnc server
 if ! pgrep -x "x11vnc" > /dev/null 2>&1; then
     echo "Starting x11vnc on port 5900..."
-    nohup x11vnc -display "$DISPLAY_NUM" -forever -shared \\
+    nohup x11vnc -display "$DISPLAY_NUM" -forever -shared \
                  -rfbport 5900 -nopw > /tmp/x11vnc.log 2>&1 &
     sleep 1
 fi
@@ -498,43 +521,98 @@ if ! pgrep -f "websockify.*$NOVNC_PORT" > /dev/null 2>&1; then
     if [ -f "$NOVNC_DIR/vnc.html" ] && [ ! -f "$NOVNC_DIR/index.html" ]; then
         ln -sf "$NOVNC_DIR/vnc.html" "$NOVNC_DIR/index.html" 2>/dev/null || true
     fi
-    nohup websockify --web "$NOVNC_DIR" 0.0.0.0:"$NOVNC_PORT" \\
+    nohup websockify --web "$NOVNC_DIR" 0.0.0.0:"$NOVNC_PORT" \
                      127.0.0.1:5900 > /tmp/websockify.log 2>&1 &
     sleep 1
 fi
 
 # 5. Locate Chromium binary
-CHROMIUM_BIN=$(command -v chromium || command -v chromium-browser || echo "chromium")
+CHROMIUM_BIN=$(command -v chromium || command -v chromium-browser || command -v google-chrome || echo "")
+if [ -z "$CHROMIUM_BIN" ] && [ -x "/usr/bin/chromium" ]; then
+    CHROMIUM_BIN="/usr/bin/chromium"
+fi
 
+# Robust container X11 Chromium flags preventing D-Bus, Ozone, GPU, and sandbox crashes
 CHROMIUM_FLAGS=(
     --no-first-run
     --no-default-browser-check
     --no-sandbox
+    --disable-setuid-sandbox
+    --test-type
     --disable-dev-shm-usage
     --disable-gpu
+    --disable-software-rasterizer
+    --in-process-gpu
+    --ozone-platform=x11
+    --password-store=basic
+    --use-mock-keychain
     --disable-blink-features=AutomationControlled
-    --window-size=960,1080
+    --disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider
+    --disable-default-apps
+    --disable-extensions
+    --disable-sync
+    --window-size=950,1020
 )
 
-# 6. Launch Chromium for User A (Left Window)
-if ! pgrep -f "chromium.*user_a" > /dev/null 2>&1; then
-    nohup "$CHROMIUM_BIN" \\
-        --user-data-dir=/workspace/.metis/profiles/user_a \\
-        --window-position=0,0 \\
-        "${{CHROMIUM_FLAGS[@]}}" \\
-        "$TARGET_LOGIN" > /tmp/chromium_user_a.log 2>&1 &
+TARGET_URL="${{TARGET_LOGIN}}"
+if [ -z "$TARGET_URL" ]; then
+    TARGET_URL="about:blank"
 fi
+
+# 6. Launch Chromium for User A (Left Window)
+echo "Launching Chromium User A (Left Window)..."
+nohup "$CHROMIUM_BIN" \
+    --user-data-dir=/workspace/.metis/profiles/user_a \
+    --window-position=5,5 \
+    "${{CHROMIUM_FLAGS[@]}}" \
+    "$TARGET_URL" > /tmp/chromium_user_a.log 2>&1 &
+
+sleep 1
 
 # 7. Launch Chromium for User B (Right Window)
-if ! pgrep -f "chromium.*user_b" > /dev/null 2>&1; then
-    nohup "$CHROMIUM_BIN" \\
-        --user-data-dir=/workspace/.metis/profiles/user_b \\
-        --window-position=960,0 \\
-        "${{CHROMIUM_FLAGS[@]}}" \\
-        "$TARGET_LOGIN" > /tmp/chromium_user_b.log 2>&1 &
+echo "Launching Chromium User B (Right Window)..."
+nohup "$CHROMIUM_BIN" \
+    --user-data-dir=/workspace/.metis/profiles/user_b \
+    --window-position=965,5 \
+    "${{CHROMIUM_FLAGS[@]}}" \
+    "$TARGET_URL" > /tmp/chromium_user_b.log 2>&1 &
+
+# 8. Verify Chromium launched and stayed active
+sleep 2
+USER_A_OK=false
+USER_B_OK=false
+
+for i in $(seq 1 6); do
+    if pgrep -f "[u]ser-data-dir=/workspace/.metis/profiles/user_a" >/dev/null 2>&1; then
+        USER_A_OK=true
+        break
+    fi
+    sleep 0.5
+done
+
+for i in $(seq 1 6); do
+    if pgrep -f "[u]ser-data-dir=/workspace/.metis/profiles/user_b" >/dev/null 2>&1; then
+        USER_B_OK=true
+        break
+    fi
+    sleep 0.5
+done
+
+if [ "$USER_A_OK" = true ]; then
+    echo "✅ Chromium User A (Left Window) is running"
+else
+    echo "⚠️ Chromium User A failed to start. Last log lines:"
+    tail -n 25 /tmp/chromium_user_a.log 2>/dev/null || true
 fi
 
-# 8. Wait for websockify / noVNC to be actively listening
+if [ "$USER_B_OK" = true ]; then
+    echo "✅ Chromium User B (Right Window) is running"
+else
+    echo "⚠️ Chromium User B failed to start. Last log lines:"
+    tail -n 25 /tmp/chromium_user_b.log 2>/dev/null || true
+fi
+
+# 9. Wait for websockify / noVNC to be actively listening
 for i in $(seq 1 30); do
     if (command -v nc >/dev/null 2>&1 && nc -z 127.0.0.1 "$NOVNC_PORT") || \
        (command -v curl >/dev/null 2>&1 && \
@@ -546,7 +624,7 @@ for i in $(seq 1 30); do
 done
 
 echo "✅ Interactive Tri-Profile Browser Gateway running on port $NOVNC_PORT"
-"""
+"""  # noqa: S608
 
 
 class SessionKeepAliveManager:
@@ -680,9 +758,20 @@ async def launch_interactive_vnc_gateway(
 
     try:
         res = await sandbox_session.exec("bash", "-c", exec_cmd, timeout=180)
+        stdout = (
+            res.stdout.decode("utf-8", errors="replace")
+            if hasattr(res, "stdout") and isinstance(res.stdout, bytes)
+            else str(getattr(res, "stdout", "") or "")
+        )
+        stderr = (
+            res.stderr.decode("utf-8", errors="replace")
+            if hasattr(res, "stderr") and isinstance(res.stderr, bytes)
+            else str(getattr(res, "stderr", "") or "")
+        )
+        if stdout:
+            logger.info("VNC startup script output:\n%s", stdout)
         if not res.ok():
-            err = res.stderr.decode("utf-8", errors="replace")
-            logger.warning("VNC startup script returned non-zero (%s): %s", res.exit_code, err)
+            logger.warning("VNC startup script returned non-zero (%s): %s", res.exit_code, stderr)
     except (RuntimeError, OSError) as exc:
         logger.warning("Failed executing VNC startup script in sandbox: %s", exc)
 
