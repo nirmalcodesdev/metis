@@ -268,6 +268,7 @@ class AgentCoordinator:
         task: str | None = None,
         skills: list[str] | None = None,
         role: str | None = None,
+        inject_hunt_clock: bool = False,
     ) -> None:
         async with self._lock:
             self.statuses[agent_id] = "running"
@@ -277,12 +278,19 @@ class AgentCoordinator:
             md: dict[str, Any] = {
                 "task": task or "",
                 "skills": list(skills or []),
+                "inject_hunt_clock": bool(inject_hunt_clock),
             }
             if role:
                 md["role"] = role
             self.metadata[agent_id] = md
             self.runtimes.setdefault(agent_id, AgentRuntime())
-        logger.info("agent.register %s (%s) parent=%s", agent_id, name, parent_id or "-")
+        logger.info(
+            "agent.register %s (%s) parent=%s inject_hunt_clock=%s",
+            agent_id,
+            name,
+            parent_id or "-",
+            inject_hunt_clock,
+        )
         await self._maybe_snapshot()
 
     async def attach_runtime(

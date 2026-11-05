@@ -400,6 +400,7 @@ async def spawn_child_agent(
     event_sink: StreamEventSink | None = None,
     hooks: RunHooks[dict[str, Any]] | None = None,
     role: str | None = None,
+    inject_hunt_clock: bool = False,
 ) -> dict[str, Any]:
     parent_id = parent_ctx.get("agent_id")
     if not isinstance(parent_id, str):
@@ -420,6 +421,7 @@ async def spawn_child_agent(
         task=task,
         skills=skills,
         role=role,
+        inject_hunt_clock=inject_hunt_clock,
     )
 
     await _start_child_runner(

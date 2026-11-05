@@ -283,6 +283,15 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         pct = int(status["pct_elapsed"] or 0)
         wave = status["wave"]
 
+        agent_id = context.context.get("agent_id")
+        is_root = coordinator.parent_of.get(agent_id) is None if coordinator and agent_id else True
+
+        # Subagents only receive the hunt clock if Root explicitly enabled inject_hunt_clock
+        if not is_root:
+            agent_meta = coordinator.metadata.get(agent_id) or {}
+            if not agent_meta.get("inject_hunt_clock", False):
+                return
+
         turn = int(context.context.get(LLM_TURN_KEY, 0))
         # Periodically inject every 4 turns
         if turn % 4 != 1 and turn != 1:

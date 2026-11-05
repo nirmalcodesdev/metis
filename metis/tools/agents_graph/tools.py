@@ -585,6 +585,7 @@ async def create_agent(
     inherit_context: bool = True,
     skills: list[str] | None = None,
     role: str | None = None,
+    inject_hunt_clock: bool = False,
 ) -> str:
     """Spawn a specialist child agent to run in parallel.
 
@@ -633,6 +634,13 @@ async def create_agent(
         role: Optional role enforcement profile for the child agent
             (``discovery``, ``validation``, ``reporting``, ``coordinator``,
             ``general``, or ``auto``).
+        inject_hunt_clock: Whether to inject the global hunt duration clock into
+            this child agent (default ``False``). Keep ``False`` for focused task
+            specialists (recon, discovery, auth, specific endpoint testers) so
+            they finish their objective quickly and return results via
+            ``agent_finish`` without getting distracted by the hunt clock. Set
+            ``True`` only for long-running domain coordinators expected to pace
+            themselves across the full scan duration.
     """
     inner = _ctx(ctx)
     coordinator = coordinator_from_context(inner)
@@ -686,6 +694,7 @@ async def create_agent(
         "task": task,
         "skills": skill_list,
         "parent_history": parent_history,
+        "inject_hunt_clock": inject_hunt_clock,
     }
     if role is not None:
         spawn_kwargs["role"] = role
