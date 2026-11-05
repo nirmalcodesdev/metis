@@ -2,6 +2,8 @@
 
 from metis.tools.ato.tools import (
     audit_cors_surface,
+    audit_jwt_attacks,
+    audit_mfa_flow,
     audit_oauth_sso_flow,
     audit_password_reset_flow,
     build_oauth_mutations,
@@ -11,6 +13,8 @@ from metis.tools.ato.tools import (
 
 __all__ = [
     "audit_cors_surface",
+    "audit_jwt_attacks",
+    "audit_mfa_flow",
     "audit_oauth_sso_flow",
     "audit_password_reset_flow",
     "build_oauth_mutations",

@@ -31,6 +31,8 @@ from metis.tools.agents_graph.tools import (
 )
 from metis.tools.ato.tools import (
     audit_cors_surface,
+    audit_jwt_attacks,
+    audit_mfa_flow,
     audit_oauth_sso_flow,
     audit_password_reset_flow,
 )
@@ -398,6 +400,8 @@ _OFFENSIVE_STALL_GUARDED_TOOLS: frozenset[str] = frozenset(
         "audit_oauth_sso_flow",
         "audit_password_reset_flow",
         "audit_cors_surface",
+        "audit_jwt_attacks",
+        "audit_mfa_flow",
         "trace_dom_xss_sinks",
         "audit_stored_and_blind_xss",
         "audit_sspp_surface",
@@ -856,6 +860,8 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     audit_oauth_sso_flow,
     audit_password_reset_flow,
     audit_cors_surface,
+    audit_jwt_attacks,
+    audit_mfa_flow,
     trace_dom_xss_sinks,
     audit_stored_and_blind_xss,
     audit_sspp_surface,
@@ -947,6 +953,8 @@ _COORDINATOR_EXCLUDED_TOOLS: frozenset[str] = frozenset(
         "audit_oauth_sso_flow",
         "audit_password_reset_flow",
         "audit_cors_surface",
+        "audit_jwt_attacks",
+        "audit_mfa_flow",
         "trace_dom_xss_sinks",
         "audit_stored_and_blind_xss",
         "audit_sspp_surface",

@@ -403,6 +403,60 @@ async def audit_renderer_and_upload_sinks(
             }
         )
 
+        # 3. Multipart Polyglot Executable Extension Probe
+        polyglot_boundary = f"----MetisPolyglotBoundary{secrets.token_hex(6)}"
+        polyglot_headers = dict(components["headers"])
+        polyglot_headers["Content-Type"] = f"multipart/form-data; boundary={polyglot_boundary}"
+        polyglot_canary = f"metis_canary_{secrets.token_hex(4)}"
+        polyglot_content = f"GIF89a;\n<?php echo '{polyglot_canary}'; ?>\n<!-- {polyglot_canary} -->"
+        poly_body = (
+            f"--{polyglot_boundary}\r\n"
+            f'Content-Disposition: form-data; name="{mp_field}"; '
+            f'filename="metis_test.phtml"\r\n'
+            "Content-Type: image/jpeg\r\n\r\n"
+            f"{polyglot_content}\r\n"
+            f"--{polyglot_boundary}--\r\n"
+        )
+        conn3, raw3 = caido_api.build_raw_request(
+            method="POST" if components["method"] == "GET" else components["method"],
+            url=full_url,
+            headers=polyglot_headers,
+            body=poly_body,
+        )
+        rep3 = await caido_api.replay_send_raw(caido_client, raw=raw3, connection=conn3)
+        pr3 = caido_api.parse_raw_response(rep3.get("response_raw")) or {}
+        rid3 = rep3.get("request_id")
+        if rid3:
+            exchange_ids.append(str(rid3))
+        st3 = int(pr3.get("status_code") or 0)
+        body3 = str(pr3.get("body") or "")
+        probes.append(
+            {
+                "strategy": "polyglot_executable_extension_upload",
+                "request_id": rid3,
+                "status_code": st3,
+            }
+        )
+        if 200 <= st3 < 300 and ("metis_test.phtml" in body3 or "url" in body3.lower() or "path" in body3.lower()):
+            findings.append(
+                {
+                    "severity": "high",
+                    "type": "executable_extension_upload_accepted",
+                    "request_id": rid3 or request_id,
+                    "indicator": (
+                        "Multipart upload accepted executable extension (.phtml) disguised with image/jpeg "
+                        f"content-type (status {st3})!"
+                    ),
+                }
+            )
+            add_primitive(
+                primitive_type="unrestricted_file_upload",
+                value=".phtml executable upload",
+                source_surface=full_url,
+                description="Endpoint accepted .phtml executable script upload disguised as image/jpeg",
+                http_exchange_id=str(rid3) if rid3 else None,
+            )
+
         oob_hits = get_recorded_hits(token_filter=corr_token, poll_remote=True)
         if oob_hits:
             findings.append(

@@ -60,6 +60,12 @@ VALID_PRIMITIVE_TYPES: frozenset[str] = frozenset(
         "acl_path_bypass",
         "waf_bypass_vector",
         "schema_oracle_disclosure",
+        "jwt_authentication_bypass",
+        "mfa_bypass",
+        "mfa_rate_limit_absence",
+        "unrestricted_file_upload",
+        "sqli_endpoint",
+        "rce_sink",
         "other",
     }
 )
