@@ -1,7 +1,16 @@
 from __future__ import annotations
 
+import json
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from agents.tool import FunctionTool
+
+from metis.agents import factory
 from metis.core.stall_detector import (
     StallTracker,
+    is_local_utility_or_polling_command,
     normalize_command,
     normalize_result_outcome,
 )
@@ -83,3 +92,99 @@ def test_stall_tracker_detects_repeated_commands_and_triggers_rejection() -> Non
     msg = tracker.get_rejection_message(tool_name, cmd, count3)
     assert "TOOL_STALL_REJECTED" in msg
     assert "Duplicate execution blocked" in msg
+
+
+def test_normalize_command_strips_sleep_comments_and_cosmetic_flags() -> None:
+    cmd1 = 'curl -s -k "https://api.example.com/data?id=1" -o /tmp/m1.json'
+    cmd2 = 'sleep 2; curl -v "https://api.example.com/data?id=1" -o /tmp/m2.json; echo ""'
+    cmd3 = 'curl --silent --insecure "https://api.example.com/data?id=1" -o /tmp/m3.json # retry'
+    cmd4 = "curl 'https://api.example.com/data?id=1' -o /tmp/m4.json"
+
+    sig1 = normalize_command(cmd1)
+    sig2 = normalize_command(cmd2)
+    sig3 = normalize_command(cmd3)
+    sig4 = normalize_command(cmd4)
+
+    assert sig1 == sig2 == sig3 == sig4
+    assert "sleep" not in sig1
+    assert "retry" not in sig1
+    assert "/tmp/NORM_FILE" in sig1  # noqa: S108
+
+
+def test_is_local_utility_or_polling_command_exempts_inspection() -> None:
+    assert is_local_utility_or_polling_command("cat /tmp/run.log")
+    assert is_local_utility_or_polling_command("tail -n 20 /tmp/run.log")
+    assert is_local_utility_or_polling_command("ps aux | grep ffuf")
+    assert is_local_utility_or_polling_command("echo 'test'")
+    assert is_local_utility_or_polling_command("sleep 2; cat /tmp/run.log")
+
+    assert not is_local_utility_or_polling_command("curl -s http://target/api")
+    assert not is_local_utility_or_polling_command("python3 /workspace/exploit.py")
+    assert not is_local_utility_or_polling_command("nmap -sV target")
+
+
+def test_polling_commands_not_rejected_even_after_many_repeats() -> None:
+    tracker = StallTracker()
+    agent_id = "agent_poll"
+    tool_name = "exec_command"
+    cmd = {"cmd": "cat /tmp/nmap.log"}
+
+    for i in range(10):
+        tracker.record(agent_id, tool_name, cmd, f"Scanning progress {i}%")
+        assert not tracker.should_reject(agent_id, tool_name, cmd)
+
+
+def test_sliding_window_detects_alternating_tool_loops() -> None:
+    tracker = StallTracker()
+    agent_id = "agent_loop"
+
+    cmd_a = {"cmd": 'curl "http://target/api/user?id=1"'}
+    cmd_b = {"cmd": 'curl "http://target/api/other"'}
+
+    # Round 1: A then B
+    tracker.record(agent_id, "exec_command", cmd_a, "baseline 200")
+    tracker.record(agent_id, "exec_command", cmd_b, "baseline 200")
+    assert not tracker.should_reject(agent_id, "exec_command", cmd_a)
+
+    # Round 2: A then B
+    tracker.record(agent_id, "exec_command", cmd_a, "baseline 200")
+    tracker.record(agent_id, "exec_command", cmd_b, "baseline 200")
+    assert not tracker.should_reject(agent_id, "exec_command", cmd_a)
+
+    # Round 3: A executes 3rd time in sliding window
+    tracker.record(agent_id, "exec_command", cmd_a, "baseline 200")
+
+    # Next invocation of A must be rejected!
+    assert tracker.should_reject(agent_id, "exec_command", cmd_a)
+
+
+@pytest.mark.asyncio
+async def test_offensive_tools_stall_guard_rejects_repeated_calls() -> None:
+    seen: list[str] = []
+
+    async def invoke(_ctx: Any, raw_input: str) -> str:
+        seen.append(raw_input)
+        return '{"status": 200, "body": "unmutated"}'
+
+    tool = FunctionTool(
+        name="repeat_request",
+        description="Repeats request",
+        params_json_schema={},
+        on_invoke_tool=invoke,
+    )
+    guarded = factory._with_stall_guard(tool)
+    ctx: Any = SimpleNamespace(context={"agent_id": "guard_agent"})
+    payload = json.dumps({"request_id": "req-123", "param": "test"})
+
+    # Attempts 1, 2, 3 succeed
+    r1 = await guarded.on_invoke_tool(ctx, payload)
+    assert "body" in r1
+    r2 = await guarded.on_invoke_tool(ctx, payload)
+    assert "body" in r2
+    r3 = await guarded.on_invoke_tool(ctx, payload)
+    assert "body" in r3
+
+    # 4th attempt rejected
+    r4 = await guarded.on_invoke_tool(ctx, payload)
+    assert "TOOL_STALL_REJECTED" in r4
+    assert len(seen) == 3  # invoke was not called on the 4th attempt

@@ -382,6 +382,68 @@ def _function_tool_with_error_result(tool: FunctionTool) -> FunctionTool:
     return tool
 
 
+_OFFENSIVE_STALL_GUARDED_TOOLS: frozenset[str] = frozenset(
+    {
+        "repeat_request",
+        "fuzz_parameter",
+        "test_mass_assignment",
+        "test_json_schema_tampering",
+        "test_http_parameter_pollution",
+        "test_403_bypass",
+        "test_relational_idor",
+        "replay_across_principals",
+        "send_race_burst",
+        "audit_access_matrix",
+        "audit_ssrf_boundary",
+        "audit_oauth_sso_flow",
+        "audit_password_reset_flow",
+        "audit_cors_surface",
+        "trace_dom_xss_sinks",
+        "audit_stored_and_blind_xss",
+        "audit_sspp_surface",
+        "audit_renderer_and_upload_sinks",
+        "audit_business_logic_invariants",
+    }
+)
+
+
+def _with_stall_guard(tool: FunctionTool) -> FunctionTool:
+    """Guard offensive tools against repetitive invocations without progress."""
+    if tool.name not in _OFFENSIVE_STALL_GUARDED_TOOLS:
+        return tool
+    if getattr(tool, "_metis_stall_guarded", False):
+        return tool
+
+    invoke_tool = tool.on_invoke_tool
+
+    async def invoke(ctx: Any, raw_input: str) -> Any:
+        ctx_dict = getattr(ctx, "context", None) if ctx is not None else None
+        agent_id = (
+            str(ctx_dict.get("agent_id") or "default")
+            if isinstance(ctx_dict, dict)
+            else "default"
+        )
+        call_id = getattr(ctx, "tool_call_id", None)
+        tracker = get_global_stall_tracker()
+
+        try:
+            parsed_args = json.loads(raw_input) if isinstance(raw_input, str) else raw_input
+        except (json.JSONDecodeError, TypeError):
+            parsed_args = raw_input
+
+        if tracker.should_reject(agent_id, tool.name, parsed_args):
+            count = tracker.get_repeat_count(agent_id, tool.name, parsed_args)
+            return tracker.get_rejection_message(tool.name, parsed_args, count)
+
+        result = await invoke_tool(ctx, raw_input)
+        tracker.record(agent_id, tool.name, parsed_args, result, call_id=call_id)
+        return result
+
+    tool.on_invoke_tool = invoke
+    tool._metis_stall_guarded = True  # type: ignore[attr-defined]
+    return tool
+
+
 def _custom_tool_as_function_tool(tool: CustomTool) -> FunctionTool:
     async def invoke(ctx: Any, raw_input: str) -> Any:
         custom_input = _extract_custom_input(tool, raw_input)
@@ -582,6 +644,7 @@ def _wrap_exec_command(tool: FunctionTool) -> FunctionTool:
             if isinstance(ctx_dict, dict)
             else "default"
         )
+        call_id = getattr(ctx, "tool_call_id", None)
         cmd_str = parsed.get("cmd") if isinstance(parsed, dict) else ""
         tracker = get_global_stall_tracker()
         if cmd_str and tracker.should_reject(agent_id, tool.name, {"cmd": cmd_str}):
@@ -600,7 +663,7 @@ def _wrap_exec_command(tool: FunctionTool) -> FunctionTool:
                 f"Got: {rel!r}."
             )
         if cmd_str:
-            tracker.record(agent_id, tool.name, {"cmd": cmd_str}, result)
+            tracker.record(agent_id, tool.name, {"cmd": cmd_str}, result, call_id=call_id)
         if isinstance(parsed, dict):
             return _annotate_running_non_tty(parsed, result)
         return result
@@ -1038,7 +1101,11 @@ def build_metis_agent(
         tools = [*base_tools, *agent_tools, agent_finish]
     _ensure_unique_tool_names(tools)
     tools = [
-        _with_bounded_result(_with_strictness(_with_coerced_arguments(tool), strict_tool_schemas))
+        _with_stall_guard(
+            _with_bounded_result(
+                _with_strictness(_with_coerced_arguments(tool), strict_tool_schemas)
+            )
+        )
         if isinstance(tool, FunctionTool)
         else tool
         for tool in tools

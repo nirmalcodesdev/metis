@@ -20,8 +20,21 @@ _ECHO_BANNER_RE = re.compile(
     r'echo\s+["\']?={2,}[^"\';\n]*={2,}["\']?\s*;?',
     re.IGNORECASE,
 )
+_EMPTY_ECHO_RE = re.compile(
+    r'(?:^|[;&])\s*echo\s*(?:["\']\s*["\']|\s*)\s*(?:[;&]|$)',
+    re.IGNORECASE,
+)
+_SLEEP_CMD_RE = re.compile(
+    r"(?:^|[;&])\s*sleep\s+\d+(\.\d+)?\s*(?:[;&]|$)",
+    re.IGNORECASE,
+)
+_COMMENT_RE = re.compile(r"#[^\r\n]*$")
 _TMP_FILE_RE = re.compile(
     r"/tmp/[a-zA-Z0-9_\-\.]+\.(?:html|txt|json|tmp|out|log|sh)"  # noqa: S108
+)
+_CURL_NOISE_FLAGS_RE = re.compile(
+    r"(?<=\s)-(?:[skvS]+)(?=\s|$)|\s--(?:silent|insecure|verbose)(?=\s|$)",
+    re.IGNORECASE,
 )
 _WHITESPACE_RE = re.compile(r"\s+")
 _DIGITS_RE = re.compile(r"\b\d+\b")
@@ -29,18 +42,33 @@ _UUID_RE = re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
     re.IGNORECASE,
 )
+_LOCAL_UTIL_PREFIX_RE = re.compile(
+    r"^\s*(?:echo|cat|tail|head|grep|less|more|ps|jobs|pwd|ls|which|cd|mkdir|touch)\b",
+    re.IGNORECASE,
+)
 
 DEFAULT_WARN_THRESHOLD = 2
 DEFAULT_REJECT_THRESHOLD = 3
 
 
+def is_local_utility_or_polling_command(cmd: str) -> bool:
+    """Return True if command is a local utility or log/status polling check."""
+    if not cmd or not isinstance(cmd, str):
+        return False
+    norm = normalize_command(cmd)
+    return bool(_LOCAL_UTIL_PREFIX_RE.match(norm))
+
+
+is_polling_command = is_local_utility_or_polling_command
+
+
 def normalize_command(cmd: str) -> str:
-    """Normalize a shell command by stripping cosmetic banners and variable file names.
+    """Normalize a shell command by stripping cosmetic banners, delays, comments, and temp files.
 
     Examples:
         echo "=== resend delete - 15th ==="; curl ... -o /tmp/m5.html
         and
-        echo "=== resend delete - 16th ==="; curl ... -o /tmp/m6.html
+        sleep 2; curl ... -o /tmp/m6.html; echo ""
         both normalize to the same canonical signature.
     """
     if not cmd or not isinstance(cmd, str):
@@ -51,11 +79,28 @@ def normalize_command(cmd: str) -> str:
     # Strip cosmetic echo banners like 'echo "=== resend delete - 15th ==="'
     s = _ECHO_BANNER_RE.sub("", s)
 
+    # Strip empty echo commands
+    s = _EMPTY_ECHO_RE.sub(";", s)
+
+    # Strip sleep commands like 'sleep 2;' or '; sleep 1'
+    s = _SLEEP_CMD_RE.sub(";", s)
+
+    # Strip shell comments
+    s = _COMMENT_RE.sub("", s)
+
     # Normalize temporary output file paths like /tmp/m5.html, /tmp/s.html
     s = _TMP_FILE_RE.sub("/tmp/NORM_FILE", s)  # noqa: S108
 
+    # Normalize cosmetic curl flags (-s, -k, -v, --silent, --insecure, --verbose)
+    s = _CURL_NOISE_FLAGS_RE.sub(" ", s)
+
+    # Normalize single-quoted URLs to double quotes
+    s = re.sub(r"'(https?://[^']+)'", r'"\1"', s)
+
     # Normalize multiple whitespace, newlines, and trailing semicolons
-    return _WHITESPACE_RE.sub(" ", s).strip(" ;")
+    s = _WHITESPACE_RE.sub(" ", s).strip(" ;")
+    s = re.sub(r";\s*;", ";", s)
+    return s.strip(" ;")
 
 
 def normalize_result_outcome(result: object, max_len: int = 250) -> str:
@@ -120,11 +165,12 @@ class _ActionRecord:
     action_sig: str
     outcome_sig: str
     count: int = 1
+    call_id: str | None = None
 
 
 @dataclass
 class StallTracker:
-    """Tracks consecutive actions per agent to detect and prevent looping."""
+    """Tracks consecutive actions and sliding-window tool frequency to prevent looping."""
 
     _agent_histories: dict[str, list[_ActionRecord]] = field(
         default_factory=lambda: defaultdict(list)
@@ -136,30 +182,62 @@ class StallTracker:
         tool_name: str,
         args: Any,
         result: object,
+        call_id: str | None = None,
     ) -> int:
-        """Record an action execution and return the consecutive repeat count."""
+        """Record an action execution and return the effective repeat count."""
         action_sig = normalize_tool_action(tool_name, args)
         outcome_sig = normalize_result_outcome(result)
 
         history = self._agent_histories[agent_id]
+        if (
+            call_id
+            and history
+            and history[-1].call_id == call_id
+            and history[-1].action_sig == action_sig
+        ):
+            return self.get_repeat_count(agent_id, tool_name, args)
+
         if history and history[-1].action_sig == action_sig:
             history[-1].count += 1
             history[-1].outcome_sig = outcome_sig
-            return history[-1].count
+            if call_id:
+                history[-1].call_id = call_id
+            return self.get_repeat_count(agent_id, tool_name, args)
 
-        rec = _ActionRecord(action_sig=action_sig, outcome_sig=outcome_sig, count=1)
+        rec = _ActionRecord(
+            action_sig=action_sig,
+            outcome_sig=outcome_sig,
+            count=1,
+            call_id=call_id,
+        )
         history.append(rec)
-        if len(history) > 20:
-            del history[:-20]
-        return 1
+        if len(history) > 30:
+            del history[:-30]
+        return self.get_repeat_count(agent_id, tool_name, args)
 
     def get_repeat_count(self, agent_id: str, tool_name: str, args: Any) -> int:
-        """Return the current consecutive count for this action if it matches the last action."""
+        """Return the effective repeat count for this action.
+
+        Considers both:
+        1. Consecutive repetition at the tail of history.
+        2. Sliding-window frequency across recent actions (detects alternating
+           loops such as Tool A -> Tool B -> Tool A -> Tool B).
+        """
         action_sig = normalize_tool_action(tool_name, args)
         history = self._agent_histories.get(agent_id, [])
-        if history and history[-1].action_sig == action_sig:
-            return history[-1].count
-        return 0
+        if not history:
+            return 0
+
+        # 1. Consecutive count if tail matches
+        consecutive = 0
+        if history[-1].action_sig == action_sig:
+            consecutive = history[-1].count
+
+        # 2. Sliding window frequency over the last 8 entries
+        window = history[-8:]
+        window_count = sum(rec.count for rec in window if rec.action_sig == action_sig)
+
+        return max(consecutive, window_count)
 
     def should_reject(
         self,
@@ -168,7 +246,26 @@ class StallTracker:
         args: Any,
         threshold: int = DEFAULT_REJECT_THRESHOLD,
     ) -> bool:
-        """Check if this action has been repeated >= threshold times consecutively."""
+        """Check if this action has been repeated >= threshold times.
+
+        Local polling commands (reading logs, checking background process status)
+        are explicitly exempt so genuine background monitoring is never rejected.
+        """
+        if tool_name == "exec_command":
+            cmd_str = ""
+            if isinstance(args, dict):
+                cmd_str = str(args.get("cmd") or "")
+            elif isinstance(args, str):
+                try:
+                    parsed = json.loads(args)
+                    cmd_str = str(parsed.get("cmd") or "") if isinstance(parsed, dict) else args
+                except (json.JSONDecodeError, TypeError):
+                    cmd_str = args
+            elif hasattr(args, "cmd"):
+                cmd_str = str(args.cmd or "")
+            if is_polling_command(cmd_str):
+                return False
+
         return self.get_repeat_count(agent_id, tool_name, args) >= threshold
 
     def get_rejection_message(self, tool_name: str, args: Any, count: int) -> str:

@@ -465,7 +465,8 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
             del history[:-8]
 
         tracker = get_global_stall_tracker()
-        count = tracker.record(agent_id, tool_name, raw_args, result)
+        call_id = getattr(context, "tool_call_id", None)
+        count = tracker.record(agent_id, tool_name, raw_args, result, call_id=call_id)
         if count >= DEFAULT_WARN_THRESHOLD:
             outcome_sig = normalize_result_outcome(result)
             self._pending_stall_warnings[agent_id] = tracker.get_warning_message(
