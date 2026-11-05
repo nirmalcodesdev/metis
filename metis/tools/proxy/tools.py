@@ -898,6 +898,79 @@ _CONCAT_ENDPOINT_PATTERN = re.compile(
     r"""(?:"|')(/+(?:api|v[0-9]+|rest|graphql|auth|users|admin|internal|webhook|v1|v2|v3|oauth|public)[a-zA-Z0-9_\-./]*)(?:"|')\s*\+\s*[a-zA-Z0-9_$.()]+\s*(?:\+\s*(?:"|')([a-zA-Z0-9_\-./?=&%#]*)(?:"|'))?"""
 )
 
+_AXIOS_CALL_PATTERN = re.compile(
+    r"""\b(?:axios|api|client|http|httpClient)\s*\.\s*(get|post|put|patch|delete)\s*\(\s*(?:["']((?:/api/|/v[0-9]+/|/rest/|/admin/|/internal/|/users/|/auth/|/graphql/)[^"'`\s,)]*)["'](?:\s*(\+)\s*[a-zA-Z0-9_$.()]+\s*(?:\+\s*["']([^"']*)["'])?)?|`((?:/api/|/v[0-9]+/|/rest/|/admin/|/internal/|/users/|/auth/|/graphql/)[^`\r\n]{1,160})`)\s*(?:,\s*([^)]*))?\s*\)""",
+    re.IGNORECASE,
+)
+_FETCH_CALL_PATTERN = re.compile(
+    r"""\bfetch\s*\(\s*(?:["']((?:/api/|/v[0-9]+/|/rest/|/admin/|/internal/|/users/|/auth/|/graphql/)[^"'`\s,)]*)["'](?:\s*(\+)\s*[a-zA-Z0-9_$.()]+\s*(?:\+\s*["']([^"']*)["'])?)?|`((?:/api/|/v[0-9]+/|/rest/|/admin/|/internal/|/users/|/auth/|/graphql/)[^`\r\n]{1,160})`)\s*(?:,\s*([^)]+))?\s*\)""",
+    re.IGNORECASE,
+)
+
+
+def _resolve_call_site_endpoint(
+    prefix_str: str | None,
+    suffix_str: str | None,
+    template_str: str | None,
+    has_concat: bool,
+    base_url: str | None,
+) -> str:
+    if template_str:
+        raw_ep = re.sub(r"\$\{[^}]+\}", "{param}", template_str).rstrip(".,;)'\"`")
+    elif prefix_str:
+        prefix = prefix_str.rstrip("/")
+        if suffix_str:
+            clean_s = suffix_str if suffix_str.startswith(("/", "?")) else f"/{suffix_str}"
+            raw_ep = f"{prefix}/{{param}}{clean_s}".rstrip(".,;)'\"`")
+        elif has_concat:
+            raw_ep = f"{prefix}/{{param}}".rstrip(".,;)'\"`")
+        else:
+            raw_ep = prefix.rstrip(".,;)'\"`")
+    else:
+        return ""
+
+    if not raw_ep.startswith("/") or raw_ep.startswith("//"):
+        return ""
+    if any(raw_ep.lower().endswith(ext) for ext in _STATIC_EXTENSIONS):
+        return ""
+    return urllib.parse.urljoin(base_url, raw_ep) if base_url else raw_ep
+
+_JS_RESERVED_KEYS = frozenset(
+    {
+        "true",
+        "false",
+        "null",
+        "undefined",
+        "method",
+        "headers",
+        "body",
+        "credentials",
+        "mode",
+        "cache",
+        "redirect",
+        "referrer",
+        "params",
+        "query",
+        "data",
+    }
+)
+
+
+def _extract_keys_from_object_literal(snippet: str) -> list[str]:
+    """Extract candidate property names from a JavaScript object literal or call argument."""
+    if not snippet:
+        return []
+    keys: set[str] = set()
+    for m in re.finditer(r"""\b([a-zA-Z0-9_\-]{2,32})\s*:""", snippet):
+        key = m.group(1).strip()
+        if key.lower() not in _JS_RESERVED_KEYS and not key.isdigit():
+            keys.add(key)
+    for m in re.finditer(r"""(?<=[{,\s])([a-zA-Z0-9_\-]{2,32})(?=\s*[,}])""", snippet):
+        key = m.group(1).strip()
+        if key.lower() not in _JS_RESERVED_KEYS and not key.isdigit():
+            keys.add(key)
+    return sorted(keys)[:20]
+
 _BUILD_MANIFEST_ROUTE_KEYS = re.compile(
     r"""["'](/[a-zA-Z0-9_\-./?[\]%#]*)["']\s*:\s*\["""
 )
@@ -1032,6 +1105,32 @@ def _record_manifest_shadow_primitives(routes: list[str], source_surface: str) -
         logger.debug("Failed to record manifest shadow primitive", exc_info=True)
 
 
+def _extract_nextjs_chunk_files(content: str, base_url: str | None = None) -> list[str]:
+    """Extract unvisited JS chunk URLs from __BUILD_MANIFEST for high-value administrative pages."""
+    if "__BUILD_MANIFEST" not in content:
+        return []
+    chunks: set[str] = set()
+    for match in _BUILD_MANIFEST_ROUTE_KEYS.finditer(content):
+        route = match.group(1).strip()
+        route_lower = route.lower()
+        if any(token in route_lower for token in _MANIFEST_SENSITIVE_TOKENS):
+            array_str = _extract_nested_array(content, match.end() - 1)
+            for chunk_match in re.finditer(r"""["']([^"']+\.js)["']""", array_str):
+                chunk_path = chunk_match.group(1).strip().lstrip("/")
+                full_chunk_path = (
+                    f"/_next/{chunk_path}"
+                    if not chunk_path.startswith("_next/")
+                    else f"/{chunk_path}"
+                )
+                resolved = (
+                    urllib.parse.urljoin(base_url, full_chunk_path)
+                    if base_url
+                    else full_chunk_path
+                )
+                chunks.add(resolved)
+    return sorted(chunks)[:10]
+
+
 def _extract_static_endpoints(content: str) -> set[str]:
     discovered: set[str] = set()
     for pattern in _ENDPOINT_PATTERNS:
@@ -1096,12 +1195,118 @@ def _scan_js_endpoints(content: str, base_url: str | None) -> list[str]:
         resolved_ep = urllib.parse.urljoin(base_url, ep) if base_url else ep
         discovered.add(resolved_ep)
 
+    # 3. Extract endpoints from client call sites
+    for match in _AXIOS_CALL_PATTERN.finditer(content):
+        resolved_ep = _resolve_call_site_endpoint(
+            match.group(2), match.group(4), match.group(5), bool(match.group(3)), base_url
+        )
+        if resolved_ep:
+            discovered.add(resolved_ep)
+
+    for match in _FETCH_CALL_PATTERN.finditer(content):
+        resolved_ep = _resolve_call_site_endpoint(
+            match.group(1), match.group(3), match.group(4), bool(match.group(2)), base_url
+        )
+        if resolved_ep:
+            discovered.add(resolved_ep)
+
     return sorted(discovered)[:500]
 
 
-_SECRET_PATTERN = re.compile(
-    r"""(?:api[_-]?key|secret|token|bearer|access[_-]?token|auth[_-]?token)\s*[:=]\s*['"]([a-zA-Z0-9_\-./+=]{16,})['"]""",
-    re.IGNORECASE,
+def _scan_js_endpoint_details(content: str, base_url: str | None = None) -> list[dict[str, Any]]:
+    """Extract endpoints with inferred HTTP methods and call-site parameters."""
+    discovered: dict[str, dict[str, Any]] = {}
+
+    # 1. Axios & client HTTP calls: client.(get|post|put|patch|delete)('/api/...', data)
+    for match in _AXIOS_CALL_PATTERN.finditer(content):
+        method = match.group(1).upper()
+        ep = _resolve_call_site_endpoint(
+            match.group(2), match.group(4), match.group(5), bool(match.group(3)), base_url
+        )
+        if not ep:
+            continue
+        arg2 = match.group(6) or ""
+        params = _extract_keys_from_object_literal(arg2)
+        key = f"{method} {ep}"
+        if key not in discovered:
+            discovered[key] = {
+                "endpoint": ep,
+                "method": method,
+                "params": params,
+                "source": "client_call",
+            }
+
+    # 2. Fetch calls: fetch('/api/...', { method: 'POST', body: ... })
+    for match in _FETCH_CALL_PATTERN.finditer(content):
+        ep = _resolve_call_site_endpoint(
+            match.group(1), match.group(3), match.group(4), bool(match.group(2)), base_url
+        )
+        if not ep:
+            continue
+        options_block = match.group(5) or ""
+        method_match = re.search(
+            r"""method\s*:\s*["']([A-Za-z]+)["']""", options_block, re.IGNORECASE
+        )
+        method = method_match.group(1).upper() if method_match else "GET"
+        params = _extract_keys_from_object_literal(options_block)
+        key = f"{method} {ep}"
+        if key not in discovered:
+            discovered[key] = {
+                "endpoint": ep,
+                "method": method,
+                "params": params,
+                "source": "fetch_call",
+            }
+
+    # 3. All other static / template / manifest routes default to GET or inferred method
+    all_raw = _scan_js_endpoints(content, base_url)
+    for ep in all_raw:
+        already = any(v["endpoint"] == ep for v in discovered.values())
+        if not already:
+            inferred_m = "GET"
+            lower_ep = ep.lower()
+            if any(k in lower_ep for k in ("create", "add", "insert", "upload")):
+                inferred_m = "POST"
+            elif any(k in lower_ep for k in ("update", "edit", "modify", "save")):
+                inferred_m = "PUT"
+            elif any(k in lower_ep for k in ("delete", "remove", "destroy", "revoke")):
+                inferred_m = "DELETE"
+            key = f"{inferred_m} {ep}"
+            discovered[key] = {
+                "endpoint": ep,
+                "method": inferred_m,
+                "params": [],
+                "source": "manifest_or_string",
+            }
+
+    return list(discovered.values())[:500]
+
+
+_PROVIDER_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z\-_]{35}\b")),
+    ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("stripe_key", re.compile(r"\b(?:sk|pk|rk)_(?:live|test)_[0-9a-zA-Z]{24,}\b")),
+    ("github_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36,}\b")),
+    (
+        "slack_webhook",
+        re.compile(
+            r"https://hooks\.slack\.com/services/T[a-zA-Z0-9_]+/B[a-zA-Z0-9_]+/[a-zA-Z0-9_]+"
+        ),
+    ),
+    ("firebase_db", re.compile(r"https://[a-z0-9\-]+\.firebaseio\.com")),
+    (
+        "bearer_jwt",
+        re.compile(
+            r"\bBearer\s+(ey[A-Za-z0-9\-_=]+\.[A-Za-z0-9\-_=]+(?:\.[A-Za-z0-9\-_=]+)?)\b"
+        ),
+    ),
+    (
+        "token_or_secret",
+        re.compile(
+            r"""(?:api[_-]?key|secret|token|access[_-]?token|auth[_-]?token)\s*[:=]\s*['"]([a-zA-Z0-9_\-./+=]{16,})['"]""",
+            re.IGNORECASE,
+        ),
+    ),
 )
 
 _PARAM_PATTERNS = [
@@ -1123,15 +1328,34 @@ def _scan_js_params(content: str) -> list[str]:
 
 def _scan_js_secrets(content: str) -> list[dict[str, Any]]:
     secrets: list[dict[str, Any]] = []
-    ignored = ("undefined", "null", "bearer", "example", "placeholder", "xxx")
-    for match in _SECRET_PATTERN.finditer(content):
-        val = match.group(1).strip()
-        val_lower = val.lower()
-        if any(ign in val_lower for ign in ignored):
-            continue
-        masked = f"{val[:4]}...{val[-4:]}" if len(val) >= 8 else "***"
-        secrets.append({"type": "token_or_secret", "masked_preview": masked, "length": len(val)})
-        if len(secrets) >= 10:
+    ignored = {
+        "undefined",
+        "null",
+        "bearer",
+        "example",
+        "placeholder",
+        "xxx",
+        "process.env",
+        "string",
+    }
+    seen_previews: set[str] = set()
+
+    for sec_type, pattern in _PROVIDER_SECRET_PATTERNS:
+        for match in pattern.finditer(content):
+            val = (
+                match.group(1) if match.lastindex and match.lastindex >= 1 else match.group(0)
+            ).strip()
+            val_lower = val.lower()
+            if val_lower in ignored or val_lower.startswith(("process.env", "placeholder")):
+                continue
+            masked = f"{val[:4]}...{val[-4:]}" if len(val) >= 8 else "***"
+            if masked in seen_previews:
+                continue
+            seen_previews.add(masked)
+            secrets.append({"type": sec_type, "masked_preview": masked, "length": len(val)})
+            if len(secrets) >= 20:
+                break
+        if len(secrets) >= 20:
             break
     return secrets
 
@@ -1611,6 +1835,7 @@ async def extract_endpoints_from_js(
             )
 
         endpoints = _scan_js_endpoints(content, base_url)
+        endpoint_details = _scan_js_endpoint_details(content, base_url)
         _record_manifest_shadow_primitives(
             endpoints,
             base_url or (f"request_{request_id}" if request_id else "extract_endpoints_from_js"),
@@ -1634,6 +1859,7 @@ async def extract_endpoints_from_js(
                 "success": True,
                 "total_endpoints": len(endpoints),
                 "endpoints": endpoints,
+                "endpoint_details": endpoint_details[:100],
                 "workflow_clusters": workflow_clusters,
                 "high_impact_endpoints": categorized_endpoints["high_impact_candidates"][:50],
                 "data_mutation_candidates": categorized_endpoints["data_mutation_candidates"][:50],
@@ -1691,19 +1917,23 @@ async def _process_js_edge(
     caido_client: Client,
     edge: Any,
     inferred_base_url: str | None,
+    probe_source_maps: bool = True,
 ) -> tuple[
     set[str],
+    list[dict[str, Any]],
     set[str],
     set[str],
     list[dict[str, Any]],
     list[dict[str, Any]],
     list[dict[str, Any]],
+    list[str],
+    bool,
     str | None,
 ]:
     node = getattr(edge, "node", None)
     req = getattr(node, "request", None) if node else None
     if req is None or not getattr(req, "id", None):
-        return set(), set(), set(), [], [], [], inferred_base_url
+        return set(), [], set(), set(), [], [], [], [], False, inferred_base_url
     req_id = req.id
 
     if not inferred_base_url:
@@ -1725,7 +1955,7 @@ async def _process_js_edge(
         or getattr(req_data, "response", None) is None
         or getattr(req_data.response, "raw", None) is None
     ):
-        return set(), set(), set(), [], [], [], inferred_base_url
+        return set(), [], set(), set(), [], [], [], [], False, inferred_base_url
 
     resp_parsed = caido_api.parse_raw_response(req_data.response.raw, max_chars=10_485_760)
     content = resp_parsed.get("body") if resp_parsed else None
@@ -1733,18 +1963,80 @@ async def _process_js_edge(
         content = req_data.response.raw.decode("utf-8", errors="replace")
 
     if not content or len(content.strip()) < 20:
-        return set(), set(), set(), [], [], [], inferred_base_url
+        return set(), [], set(), set(), [], [], [], [], False, inferred_base_url
 
     eps = set(_scan_js_endpoints(content, inferred_base_url))
     path_str = str(getattr(req, "path", "") or "")
     edge_source = f"{inferred_base_url or ''}{path_str}"
     _record_manifest_shadow_primitives(list(eps), edge_source)
+    ep_details = _scan_js_endpoint_details(content, inferred_base_url)
+    unvisited_chunks = _extract_nextjs_chunk_files(content, inferred_base_url)
     params = set(_scan_js_params(content))
     ops = set(_scan_js_graphql_ops(content))
     secrets = _scan_js_secrets(content)
     dom_sinks = _scan_dom_xss_sinks(content)
     pm_handlers = _scan_postmessage_handlers(content)
-    return eps, params, ops, secrets, dom_sinks, pm_handlers, inferred_base_url
+
+    had_sourcemap = False
+    if probe_source_maps:
+        try:
+            from metis.tools.proxy.source_maps import (  # noqa: PLC0415
+                _fetch_url_via_caido,
+                _scan_routes_and_secrets,
+                _scan_source_client_vulnerabilities,
+                extract_sourcemap_url_from_js,
+                parse_sourcemap_json,
+            )
+
+            map_url = extract_sourcemap_url_from_js(content, edge_source)
+            if map_url:
+                map_data = None
+                if map_url.startswith("data:application/json;base64,"):
+                    import base64  # noqa: PLC0415
+
+                    b64_payload = map_url.split(",", 1)[1]
+                    try:
+                        decoded = base64.b64decode(b64_payload).decode("utf-8", errors="replace")
+                        map_data = parse_sourcemap_json(decoded)
+                    except (ValueError, UnicodeDecodeError):
+                        map_data = None
+                elif caido_client is not None:
+                    raw_map = await _fetch_url_via_caido(caido_client, map_url)
+                    if raw_map:
+                        map_data = parse_sourcemap_json(raw_map)
+
+                if map_data:
+                    had_sourcemap = True
+                    sources = [str(s) for s in (map_data.get("sources") or [])]
+                    sources_content = [str(c) for c in (map_data.get("sourcesContent") or [])]
+                    map_routes, map_admin_routes, map_secrets = _scan_routes_and_secrets(
+                        sources, sources_content
+                    )
+                    map_sinks, map_pms = _scan_source_client_vulnerabilities(
+                        sources, sources_content
+                    )
+                    eps.update(map_routes)
+                    eps.update(map_admin_routes)
+                    secrets.extend(map_secrets)
+                    dom_sinks.extend(map_sinks)
+                    pm_handlers.extend(map_pms)
+                    if map_admin_routes:
+                        _record_manifest_shadow_primitives(map_admin_routes, map_url)
+        except Exception:  # noqa: BLE001
+            logger.debug("Source map probe note for %s", edge_source, exc_info=True)
+
+    return (
+        eps,
+        ep_details,
+        params,
+        ops,
+        secrets,
+        dom_sinks,
+        pm_handlers,
+        unvisited_chunks,
+        had_sourcemap,
+        inferred_base_url,
+    )
 
 
 @function_tool(timeout=120)
@@ -1752,18 +2044,19 @@ async def discover_api_surface(
     ctx: RunContextWrapper,
     base_url: str | None = None,
     max_js_files: int = 30,
+    probe_source_maps: bool = True,
 ) -> str:
     """Discover hidden API surface, GraphQL operations, and sensitive parameters across JS bundles.
 
     Automatically scans captured JavaScript responses in Caido proxy history in a single turn.
-    Extracts REST endpoints, GraphQL queries and mutations, query/body parameters, and API secrets,
-    categorizing them into high-priority attack targets for authorization (BOLA/IDOR),
-    fuzzing, and SSRF auditing.
+    Extracts REST endpoints, HTTP methods, GraphQL operations, query/body parameters, and API secrets.
+    Proactively checks for unminified Source Maps (.map) and unvisited Next.js framework chunks.
 
     Args:
         base_url: Optional base URL (e.g. "https://app.target.com") used to resolve
             relative paths to full URLs.
         max_js_files: Maximum number of JavaScript responses to fetch and analyze (default 30).
+        probe_source_maps: Whether to automatically resolve and unpack .js.map source maps (default True).
     """
     client = await _ctx_client(ctx)
     if client is None:
@@ -1782,29 +2075,57 @@ async def discover_api_surface(
                 ),
                 "total_js_files_scanned": 0,
                 "total_endpoints_discovered": 0,
+                "endpoint_details": [],
+                "workflow_clusters": [],
                 "high_impact_endpoints": [],
                 "data_mutation_candidates": [],
                 "graphql_operations": [],
                 "sensitive_parameters": [],
                 "potential_secrets": [],
+                "source_maps_harvested": 0,
+                "proactive_chunks_fetched": 0,
             }
 
         all_endpoints: set[str] = set()
+        all_endpoint_details: list[dict[str, Any]] = []
         all_params: set[str] = set()
         all_graphql_ops: set[str] = set()
         all_secrets: list[dict[str, Any]] = []
         all_dom_sinks: list[dict[str, Any]] = []
         all_pm_handlers: list[dict[str, Any]] = []
+        all_unvisited_chunks: set[str] = set()
+        harvested_maps_count = 0
         scanned_count = 0
         inferred_base = base_url
 
         for edge in edges[:max_files]:
-            eps, params, ops, secrets, dom_sinks, pm_handlers, inferred_base = (
-                await _process_js_edge(caido_client, edge, inferred_base)
+            (
+                eps,
+                ep_details,
+                params,
+                ops,
+                secrets,
+                dom_sinks,
+                pm_handlers,
+                unvisited_chunks,
+                had_map,
+                inferred_base,
+            ) = await _process_js_edge(
+                caido_client, edge, inferred_base, probe_source_maps=probe_source_maps
             )
+            if had_map:
+                harvested_maps_count += 1
+            all_unvisited_chunks.update(unvisited_chunks)
             if eps or params or ops or secrets or dom_sinks or pm_handlers:
                 scanned_count += 1
                 all_endpoints.update(eps)
+                for det in ep_details:
+                    if len(all_endpoint_details) < 100 and not any(
+                        d.get("endpoint") == det.get("endpoint")
+                        and d.get("method") == det.get("method")
+                        for d in all_endpoint_details
+                    ):
+                        all_endpoint_details.append(det)
                 all_params.update(params)
                 all_graphql_ops.update(ops)
                 for s in secrets:
@@ -1823,6 +2144,37 @@ async def discover_api_surface(
                     ):
                         all_pm_handlers.append(pm)
 
+        # Proactively fetch unvisited high-value chunks from Next.js build manifests
+        fetched_chunks_count = 0
+        for chunk_url in list(all_unvisited_chunks)[:10]:
+            if not chunk_url.startswith(("http://", "https://")):
+                continue
+            try:
+                from metis.tools.proxy.source_maps import _fetch_url_via_caido  # noqa: PLC0415
+
+                chunk_body = await _fetch_url_via_caido(caido_client, chunk_url)
+                if chunk_body and len(chunk_body.strip()) > 20:
+                    fetched_chunks_count += 1
+                    c_eps = set(_scan_js_endpoints(chunk_body, inferred_base))
+                    _record_manifest_shadow_primitives(list(c_eps), chunk_url)
+                    all_endpoints.update(c_eps)
+                    for det in _scan_js_endpoint_details(chunk_body, inferred_base):
+                        if len(all_endpoint_details) < 100 and not any(
+                            d.get("endpoint") == det.get("endpoint")
+                            and d.get("method") == det.get("method")
+                            for d in all_endpoint_details
+                        ):
+                            all_endpoint_details.append(det)
+                    all_params.update(_scan_js_params(chunk_body))
+                    all_graphql_ops.update(_scan_js_graphql_ops(chunk_body))
+                    for s in _scan_js_secrets(chunk_body):
+                        if len(all_secrets) < 20 and not any(
+                            x.get("masked_preview") == s.get("masked_preview") for x in all_secrets
+                        ):
+                            all_secrets.append(s)
+            except Exception:  # noqa: BLE001
+                logger.debug("Proactive chunk fetch note for %s", chunk_url, exc_info=True)
+
         sorted_endpoints = sorted(all_endpoints)
         sorted_gql = sorted(all_graphql_ops)
         categorized_endpoints = _categorize_endpoints(sorted_endpoints)
@@ -1838,6 +2190,7 @@ async def discover_api_surface(
             "success": True,
             "total_js_files_scanned": scanned_count,
             "total_endpoints_discovered": len(sorted_endpoints),
+            "endpoint_details": all_endpoint_details[:100],
             "workflow_clusters": workflow_clusters,
             "high_impact_endpoints": categorized_endpoints["high_impact_candidates"][:50],
             "data_mutation_candidates": categorized_endpoints["data_mutation_candidates"][:50],
@@ -1849,6 +2202,8 @@ async def discover_api_surface(
             "potential_secrets": all_secrets,
             "dom_xss_sinks": all_dom_sinks,
             "postmessage_handlers": all_pm_handlers,
+            "source_maps_harvested": harvested_maps_count,
+            "proactive_chunks_fetched": fetched_chunks_count,
             "next_steps": (
                 "Dispatch focused solver subagents by 'workflow_clusters' priority order "
                 "(instead of per-subdomain). Pass high_impact_endpoints and data_mutation_candidates "
