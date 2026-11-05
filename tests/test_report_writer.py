@@ -70,14 +70,14 @@ def test_render_vulnerability_md_includes_core_sections() -> None:
             remediation_steps="Use parameterized queries.",
         ),
     )
-    assert "# SQL Injection" in md
-    assert "**Severity:** HIGH" in md
-    assert "## Description" in md
-    assert "## Impact" in md
-    assert "## Technical Analysis" in md
-    assert "## Proof of Concept" in md
-    assert "## Remediation" in md
-    assert "**Endpoint:** /api/login" in md
+    assert "# [vuln-0001] SQL Injection" in md
+    assert "High" in md
+    assert "### 1. Summary" in md
+    assert "### 2. Impact" in md
+    assert "### 3. Steps to Reproduce" in md
+    assert "### 5. Technical Root Cause & Code Analysis" in md
+    assert "### 6. Remediation" in md
+    assert "/api/login" in md
 
 
 def test_render_vulnerability_md_includes_dependency_fields() -> None:
@@ -104,14 +104,14 @@ def test_render_vulnerability_md_includes_dependency_fields() -> None:
             remediation_steps="Upgrade to 4.17.21.",
         ),
     )
-    assert "**Package:** lodash" in md
-    assert "**Ecosystem:** npm" in md
-    assert "**Installed Version:** 4.17.20" in md
-    assert "**Fixed Version:** 4.17.21" in md
-    assert "**CWE:** CWE-94" in md
-    assert "**Fix Effort:** Trivial" in md
-    assert "## Evidence" in md
-    assert "## Assumptions" in md
+    assert "lodash" in md
+    assert "npm" in md
+    assert "4.17.20" in md
+    assert "4.17.21" in md
+    assert "CWE-94" in md
+    assert "Trivial" in md
+    assert "### 4. Observed Evidence" in md
+    assert "Assumptions" in md
 
 
 def test_render_vulnerability_md_poc_code_cannot_break_out_of_fence() -> None:
@@ -120,7 +120,8 @@ def test_render_vulnerability_md_poc_code_cannot_break_out_of_fence() -> None:
     injected = "curl x\n```\n\n## Injected Heading\n![x](https://evil.example/beacon.png)"
     md = render_vulnerability_md(_sample_report(poc_script_code=injected))
     lines = md.split("\n")
-    opening = next(ln for ln in lines[lines.index("## Proof of Concept") + 1 :] if ln.strip())
+    repro_lines = lines[lines.index("### 3. Steps to Reproduce") + 1 :]
+    opening = next(ln for ln in repro_lines if ln.strip() and not ln.startswith("####"))
     ticks = opening[: len(opening) - len(opening.lstrip("`"))]
     assert len(ticks) >= 4  # wider than the payload's 3-backtick run
     assert "`" not in opening.removeprefix(ticks)  # backtick run + language tag only
@@ -259,9 +260,9 @@ def test_render_vulnerability_md_surfaces_calibration_metadata() -> None:
         }
     )
 
-    assert "**Confidence:** Medium" in md
-    assert "## Counterevidence" in md
+    assert "Medium" in md
+    assert "Counterevidence" in md
     assert "Egress appears filtered at the network layer." in md
-    assert "## Confidence Rationale" in md
-    assert "## What Would Change This Severity" in md
-    assert "## Fix Verification" in md
+    assert "Confidence Rationale" in md
+    assert "Severity Change Conditions" in md
+    assert "Fix Verification" in md

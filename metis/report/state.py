@@ -808,21 +808,122 @@ class ReportState:
         self.save_run_data(status=status)
 
     def _format_final_scan_result(self, scan_results: dict[str, Any]) -> str:
-        return f"""# Executive Summary
+        target = str(self.run_record.get("target") or "Target System")
+        raw_start = self.run_record.get("start_time") or datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+        date_str = str(raw_start)[:10]
 
-{str(scan_results.get("executive_summary", "")).strip()}
+        sev_counts: dict[str, int] = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+        for r in self.vulnerability_reports:
+            s = str(r.get("severity", "")).lower()
+            if s in sev_counts:
+                sev_counts[s] += 1
+            else:
+                sev_counts["low"] += 1
+        total_vulns = sum(sev_counts.values())
 
-# Methodology
+        if sev_counts["critical"] > 0:
+            posture = "🔴 **CRITICAL RISK**"
+        elif sev_counts["high"] > 0:
+            posture = "🟠 **HIGH RISK**"
+        elif sev_counts["medium"] > 0:
+            posture = "🟡 **MEDIUM RISK**"
+        elif sev_counts["low"] > 0:
+            posture = "🔵 **LOW RISK**"
+        else:
+            posture = "🟢 **SECURE / NO VULNERABILITIES IDENTIFIED**"
 
-{str(scan_results.get("methodology", "")).strip()}
+        exec_summary = str(scan_results.get("executive_summary", "")).strip() or "Assessment completed."
+        methodology = str(scan_results.get("methodology", "")).strip() or "Standard penetration testing methodology."
+        tech_analysis = str(scan_results.get("technical_analysis", "")).strip() or "See detailed vulnerability reports."
+        recommendations = str(scan_results.get("recommendations", "")).strip() or "Follow remediation advice in individual findings."
 
-# Technical Analysis
+        if self.vulnerability_reports:
+            vuln_rows = [
+                "| ID | Title | Severity | CVSS v3.1 | Affected Endpoint / Asset |",
+                "| :--- | :--- | :---: | :---: | :--- |",
+            ]
+            retest_rows = [
+                "| Finding ID | Title | Priority | Responsible Team | Status |",
+                "| :--- | :--- | :---: | :--- | :--- |",
+            ]
+            _sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+            sorted_reports = sorted(
+                self.vulnerability_reports,
+                key=lambda x: _sev_order.get(str(x.get("severity", "")).lower(), 4),
+            )
+            for r in sorted_reports:
+                vid = r.get("id", "VULN")
+                vtitle = r.get("title", "Untitled")
+                vsev = str(r.get("severity", "unknown")).lower()
+                vbadge = {"critical": "🔴", "high": "🟠", "medium": "🟡", "low": "🔵"}.get(vsev, "⚪")
+                vcvss = r.get("cvss") or "N/A"
+                vend = r.get("endpoint") or r.get("target") or "/"
+                vuln_rows.append(
+                    f"| [{vid}](vulnerabilities/{vid}.md) | {vtitle} | {vbadge} **{vsev.title()}** | {vcvss} | `{vend}` |"
+                )
+                priority = {"critical": "P0", "high": "P1", "medium": "P2", "low": "P3"}.get(vsev, "P2")
+                retest_rows.append(
+                    f"| {vid} | {vtitle} | **{priority}** | Engineering / Security | ⭕ Open |"
+                )
+            vuln_section = "\n".join(vuln_rows)
+            retest_section = "\n".join(retest_rows)
+        else:
+            vuln_section = "*No vulnerabilities identified during this assessment.*"
+            retest_section = "*No remediation actions currently pending.*"
 
-{str(scan_results.get("technical_analysis", "")).strip()}
+        return f"""# Security Penetration Test Report
 
-# Recommendations
+**Target System:** `{target}`\
+**Assessment Date:** {date_str}\
+**Assessor:** Metis Autonomous Offensive Security Engine\
+**Classification:** STRICTLY CONFIDENTIAL
 
-{str(scan_results.get("recommendations", "")).strip()}
+---
+
+## 1. Executive Summary
+
+### 1.1 Engagement Overview
+{exec_summary}
+
+### 1.2 Overall Security Posture
+> **Overall Security Posture:** {posture}
+
+### 1.3 Findings Summary by Severity
+
+| Severity Level | Count | Immediate Action Required |
+| :--- | :---: | :--- |
+| 🔴 **Critical** | {sev_counts['critical']} | Immediate mitigation within 24 hours |
+| 🟠 **High** | {sev_counts['high']} | Remediate within 7 days |
+| 🟡 **Medium** | {sev_counts['medium']} | Remediate within 30 days |
+| 🔵 **Low** | {sev_counts['low']} | Address during normal maintenance cycles |
+| **Total Findings** | **{total_vulns}** | |
+
+### 1.4 Strategic Roadmap & Top Recommendations
+{recommendations}
+
+---
+
+## 2. Assessment Scope & Methodology
+
+{methodology}
+
+---
+
+## 3. Attack Narrative & Technical Analysis
+
+{tech_analysis}
+
+---
+
+## 4. Summary of Discovered Vulnerabilities
+
+{vuln_section}
+
+---
+
+## 5. Retest Tracking & Remediation Sheet
+
+{retest_section}
 """
 
     def _coverage_document(self) -> dict[str, Any] | None:

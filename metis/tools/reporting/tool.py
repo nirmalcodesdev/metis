@@ -1359,9 +1359,12 @@ async def create_vulnerability_report(
       excerpt. Never leave code bare/unformatted. When referencing a
       file, annotate the opening fence with
       ``title=app.py startLineNumber=42 endLineNumber=50`` after the language.
-    - Field discipline: ``poc_description`` is steps only — NO code (all
-      code goes in ``poc_script_code``); ``remediation_steps`` is prose
-      only — NO code/diffs (code fixes go in ``code_locations``).
+    - Field discipline: ``poc_description`` contains numbered, step-by-step
+      reproduction instructions, embedding the exact HTTP request, curl command,
+      and payload directly under each step so triagers/developers can replay it
+      without ambiguity; ``impact`` provides a simple, powerful, and direct statement
+      of demonstrated harm (no fluff); ``evidence`` contains raw server responses;
+      ``remediation_steps`` provides actionable fixes and code diffs.
     - Numbered steps allowed only in PoC and Remediation sections.
     - Avoid hedging language; be precise and non-vague.
     - Follow a standard pentest report structure across the fields:
@@ -1529,19 +1532,20 @@ async def create_vulnerability_report(
             (1-3 sentences) — it appears first in the report. Deep
             technical detail and root-cause analysis belong in
             ``technical_analysis``, not here.
-        impact: The unauthorized result demonstrated by the PoC, the
-            affected data or operation, and its scope. Keep plausible
-            but unverified follow-on risks separate; do not use them to
-            set CVSS metrics.
+        impact: A simple, powerful, and factual statement of demonstrated
+            consequence. Start with a direct blockquote summary of worst-case harm
+            (e.g. `> An unauthenticated remote attacker can...`), followed by
+            concise bullets (`* **Access Level Gained:**`, `* **Data Compromised:**`,
+            `* **State Manipulation:**`). Keep it punchy and direct without speculative fluff.
         target: Affected URL / domain / repository.
         technical_analysis: The mechanism and root cause.
-        poc_description: Step-by-step reproduction (steps only, no
-            code). The bar: a reader with no prior context must be able
-            to replay it from scratch using only the report —
-            preconditions stated up front, every step atomic, expected
-            vs. actual shown where the bug manifests.
+        poc_description: Step-by-step reproduction instructions. For each
+            step that issues an action, embed the exact HTTP request, curl
+            command, and payload directly under that step (`#### Step 1: ...\n\n**Request:**\n...`).
+            State prerequisites up front so developers or triagers can replay
+            it deterministically without guessing.
         poc_script_code: Working PoC (Python preferred).
-        remediation_steps: Specific, actionable fix (prose, no code).
+        remediation_steps: Specific, actionable fix (prose and code diffs).
         evidence: Concrete proof the issue is real and exploitable —
             request/response excerpts, observed behavior, tool output.
             Use fenced code blocks; no internal identifiers/paths.

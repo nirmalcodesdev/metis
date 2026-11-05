@@ -26,6 +26,14 @@ logger = logging.getLogger(__name__)
 
 _SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
+_SEV_BADGES = {
+    "critical": "🔴",
+    "high": "🟠",
+    "medium": "🟡",
+    "low": "🔵",
+    "info": "⚪",
+}
+
 _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 _FENCE_RE = re.compile(r"^```([^\n`]*)\r?\n(.*?)\r?\n?```$", re.DOTALL)
@@ -139,9 +147,11 @@ def write_run_record(run_dir: Path, run_record: dict[str, Any]) -> None:
 def write_executive_report(run_dir: Path, final_scan_result: str) -> None:
     path = run_dir / "penetration_test_report.md"
     with path.open("w", encoding="utf-8") as f:
-        f.write("# Security Penetration Test Report\n\n")
-        f.write(f"**Generated:** {datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S UTC')}\n\n")
-        f.write(f"{final_scan_result}\n")
+        trimmed = final_scan_result.strip()
+        if not trimmed.startswith("#"):
+            f.write("# Security Penetration Test Report\n\n")
+            f.write(f"**Generated:** {datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S UTC')}\n\n")
+        f.write(f"{trimmed}\n")
     logger.info("Saved final penetration test report to: %s", path)
 
 
@@ -284,153 +294,198 @@ def atomic_write_text(path: Path, payload: str) -> None:
 
 
 def render_vulnerability_md(report: dict[str, Any]) -> str:  # noqa: PLR0912, PLR0915
+    vuln_id = str(report.get("id") or "VULN-UNKNOWN")
+    raw_title = str(report.get("title") or "Untitled Vulnerability")
+    title = (
+        f"[{vuln_id}] {raw_title}"
+        if not raw_title.startswith(f"[{vuln_id}]")
+        else raw_title
+    )
+
     lines: list[str] = [
-        f"# {report.get('title', 'Untitled Vulnerability')}\n",
-        f"**ID:** {report.get('id', 'unknown')}",
-        f"**Severity:** {report.get('severity', 'unknown').upper()}",
-        f"**Found:** {report.get('timestamp', 'unknown')}",
+        f"# {title}\n",
+        "---",
+        "",
+        "### Overview",
+        "",
+        "| Field | Details |",
+        "| :--- | :--- |",
+        f"| **Vulnerability ID** | `{vuln_id}` |",
     ]
 
-    dep_meta = report.get("dependency_metadata") or {}
-    metadata: list[tuple[str, Any]] = [
-        ("Target", report.get("target")),
-        ("Package", dep_meta.get("package_name")),
-        ("Ecosystem", dep_meta.get("package_ecosystem")),
-        ("Installed Version", dep_meta.get("installed_version")),
-        ("Fixed Version", dep_meta.get("fixed_version")),
-        ("Introduced By", dep_meta.get("introduced_by")),
-        ("Dependency Chain", dep_meta.get("dependency_path")),
-        ("Endpoint", report.get("endpoint")),
-        ("Method", report.get("method")),
-        ("CVE", report.get("cve")),
-        ("CWE", report.get("cwe")),
-    ]
+    sev = str(report.get("severity", "unknown")).lower()
+    badge = _SEV_BADGES.get(sev, "⚪")
     cvss = report.get("cvss")
+    dep_meta = report.get("dependency_metadata") or {}
+    cvss_vec = dep_meta.get("contextual_cvss_vector") or report.get("cvss_vector")
+
     if cvss is not None:
-        metadata.append(("CVSS", cvss))
-    advisory_cvss = dep_meta.get("advisory_cvss")
-    if advisory_cvss is not None and advisory_cvss != cvss:
-        metadata.append(("Advisory CVSS", advisory_cvss))
-    if dep_meta.get("contextual_cvss_vector"):
-        metadata.append(("Contextual CVSS Vector", dep_meta["contextual_cvss_vector"]))
+        if cvss_vec:
+            sev_str = f"{badge} **{sev.title()}** ({cvss_vec} — **{cvss}**)"
+        else:
+            sev_str = f"{badge} **{sev.title()}** (CVSS: **{cvss}**)"
+    else:
+        sev_str = f"{badge} **{sev.title()}**"
+    lines.append(f"| **Severity** | {sev_str} |")
+
+    vuln_type = report.get("cwe") or report.get("cve") or report.get("finding_class")
+    if vuln_type:
+        lines.append(f"| **Vulnerability Type** | {vuln_type} |")
+
+    endpoint = report.get("endpoint")
+    method = report.get("method")
+    if endpoint and method:
+        lines.append(f"| **Affected Endpoint** | `{method.upper()} {endpoint}` |")
+    elif endpoint:
+        lines.append(f"| **Affected Endpoint** | `{endpoint}` |")
+
+    target = report.get("target")
+    if target:
+        lines.append(f"| **Target Asset** | `{target}` |")
+
+    if dep_meta.get("package_name"):
+        lines.append(f"| **Package** | `{dep_meta['package_name']}` |")
+    if dep_meta.get("package_ecosystem"):
+        lines.append(f"| **Ecosystem** | {dep_meta['package_ecosystem']} |")
+    if dep_meta.get("installed_version"):
+        lines.append(f"| **Installed Version** | `{dep_meta['installed_version']}` |")
+    if dep_meta.get("fixed_version"):
+        lines.append(f"| **Fixed Version** | `{dep_meta['fixed_version']}` |")
+    if dep_meta.get("introduced_by"):
+        lines.append(f"| **Introduced By** | `{dep_meta['introduced_by']}` |")
+    if dep_meta.get("dependency_path"):
+        lines.append(f"| **Dependency Chain** | `{dep_meta['dependency_path']}` |")
     if report.get("confidence"):
-        metadata.append(("Confidence", str(report["confidence"]).title()))
+        lines.append(f"| **Confidence** | {str(report['confidence']).title()} |")
     if report.get("fix_effort"):
-        metadata.append(("Fix Effort", str(report["fix_effort"]).title()))
-    for label, value in metadata:
-        if value:
-            lines.append(f"**{label}:** {value}")
+        lines.append(f"| **Remediation Effort** | {str(report['fix_effort']).title()} |")
 
     lines.append("")
-    lines.append("## Description\n")
+    lines.append("---")
+    lines.append("")
+    lines.append("### 1. Summary\n")
     lines.append(report.get("description") or "No description provided.")
     lines.append("")
 
+    lines.append("---")
+    lines.append("")
+    lines.append("### 2. Impact\n")
+    impact_text = str(report.get("impact") or "No impact provided.").strip()
+    lines.append(impact_text)
+    lines.append("")
+
+    lines.append("---")
+    lines.append("")
+    lines.append("### 3. Steps to Reproduce\n")
+
+    if report.get("poc_description"):
+        lines.append(str(report["poc_description"]).strip())
+        lines.append("")
+    elif not report.get("poc_script_code") and sev not in ("critical", "high"):
+        lines.append("No reproduction steps provided.")
+        lines.append("")
+
+    if report.get("poc_script_code"):
+        lines.append("#### Reproduction Script")
+        language, code = parse_fenced_code(str(report["poc_script_code"]))
+        fence_lang = language or guess_language_name(code)
+        fence = safe_fence(code)
+        lines.append(f"{fence}{fence_lang}")
+        lines.append(code)
+        lines.append(fence)
+        lines.append("")
+
+    if sev in ("critical", "high") or report.get("poc_script_code"):
+        lines.append(
+            f"*Standalone reproduction script available at `pocs/{report['id']}_poc.py`.*"
+        )
+        lines.append("")
+
     if report.get("evidence"):
-        lines.append("## Evidence\n")
-        lines.append(str(report["evidence"]))
+        lines.append("---")
+        lines.append("")
+        lines.append("### 4. Observed Evidence\n")
+        lines.append(str(report["evidence"]).strip())
         lines.append("")
 
-    if report.get("impact"):
-        lines.append("## Impact\n")
-        lines.append(str(report["impact"]))
+    tech_analysis = report.get("technical_analysis")
+    code_locations = report.get("code_locations")
+    ctx_cvss_reasoning = dep_meta.get("contextual_cvss_reasoning")
+    if tech_analysis or code_locations or ctx_cvss_reasoning:
+        lines.append("---")
         lines.append("")
-
-    if report.get("counterevidence"):
-        lines.append("## Counterevidence\n")
-        lines.append(str(report["counterevidence"]))
-        lines.append("")
-
-    if report.get("confidence_rationale"):
-        lines.append("## Confidence Rationale\n")
-        lines.append(str(report["confidence_rationale"]))
-        lines.append("")
-
-    if report.get("severity_change_conditions"):
-        lines.append("## What Would Change This Severity\n")
-        lines.append(str(report["severity_change_conditions"]))
-        lines.append("")
-
-    if report.get("technical_analysis"):
-        lines.append("## Technical Analysis\n")
-        lines.append(str(report["technical_analysis"]))
-        lines.append("")
-
-    if dep_meta.get("contextual_cvss_reasoning"):
-        lines.append("## Contextual CVSS\n")
-        lines.append(str(dep_meta["contextual_cvss_reasoning"]))
-        lines.append("")
-
-    sev = str(report.get("severity", "")).lower()
-    if (
-        report.get("poc_description")
-        or report.get("poc_script_code")
-        or sev in ("critical", "high")
-    ):
-        lines.append("## Proof of Concept\n")
-        if report.get("poc_script_code"):
-            language, code = parse_fenced_code(str(report["poc_script_code"]))
-            fence_lang = language or guess_language_name(code)
-            fence = safe_fence(code)
-            lines.append(f"{fence}{fence_lang}")
-            lines.append(code)
-            lines.append(fence)
+        lines.append("### 5. Technical Root Cause & Code Analysis\n")
+        if tech_analysis:
+            lines.append(str(tech_analysis).strip())
             lines.append("")
-        if report.get("poc_description"):
-            lines.append(str(report["poc_description"]))
-            lines.append("")
-        if sev in ("critical", "high") or report.get("poc_script_code"):
-            lines.append(
-                f"*Standalone reproduction script available at `pocs/{report['id']}_poc.py`.*"
-            )
-            lines.append("")
+        if ctx_cvss_reasoning:
+            lines.append(f"**Contextual Risk Analysis:** {ctx_cvss_reasoning}\n")
+        if code_locations:
+            for i, loc in enumerate(code_locations):
+                file_ref = loc.get("file", "unknown")
+                line_ref = ""
+                if loc.get("start_line") is not None:
+                    if loc.get("end_line") and loc["end_line"] != loc["start_line"]:
+                        line_ref = f" (lines {loc['start_line']}-{loc['end_line']})"
+                    else:
+                        line_ref = f" (line {loc['start_line']})"
+                lines.append(f"**Location {i + 1}:** `{file_ref}`{line_ref}")
+                if loc.get("label"):
+                    lines.append(f"  {loc['label']}")
+                if loc.get("snippet"):
+                    snippet = str(loc["snippet"])
+                    fence = safe_fence(snippet)
+                    lines.append(f"  {fence}")
+                    lines.extend(f"  {ln}" for ln in snippet.splitlines())
+                    lines.append(f"  {fence}")
+                if loc.get("fix_before") or loc.get("fix_after"):
+                    lines.append("\n  **Suggested Fix:**")
+                    lines.append("```diff")
+                    if loc.get("fix_before"):
+                        lines.extend(f"- {ln}" for ln in str(loc["fix_before"]).splitlines())
+                    if loc.get("fix_after"):
+                        lines.extend(f"+ {ln}" for ln in str(loc["fix_after"]).splitlines())
+                    lines.append("```")
+                lines.append("")
 
-    if report.get("code_locations"):
-        lines.append("## Code Analysis\n")
-        for i, loc in enumerate(report["code_locations"]):
-            file_ref = loc.get("file", "unknown")
-            line_ref = ""
-            if loc.get("start_line") is not None:
-                if loc.get("end_line") and loc["end_line"] != loc["start_line"]:
-                    line_ref = f" (lines {loc['start_line']}-{loc['end_line']})"
-                else:
-                    line_ref = f" (line {loc['start_line']})"
-            lines.append(f"**Location {i + 1}:** `{file_ref}`{line_ref}")
-            if loc.get("label"):
-                lines.append(f"  {loc['label']}")
-            if loc.get("snippet"):
-                snippet = str(loc["snippet"])
-                fence = safe_fence(snippet)
-                lines.append(f"  {fence}")
-                lines.extend(f"  {ln}" for ln in snippet.splitlines())
-                lines.append(f"  {fence}")
-            if loc.get("fix_before") or loc.get("fix_after"):
-                lines.append("\n  **Suggested Fix:**")
-                lines.append("```diff")
-                if loc.get("fix_before"):
-                    lines.extend(f"- {ln}" for ln in str(loc["fix_before"]).splitlines())
-                if loc.get("fix_after"):
-                    lines.extend(f"+ {ln}" for ln in str(loc["fix_after"]).splitlines())
-                lines.append("```")
+    if report.get("remediation_steps") or report.get("fix_verification"):
+        lines.append("---")
+        lines.append("")
+        lines.append("### 6. Remediation\n")
+        if report.get("remediation_steps"):
+            lines.append(str(report["remediation_steps"]).strip())
+            lines.append("")
+        if report.get("fix_verification"):
+            lines.append("#### Fix Verification Steps\n")
+            lines.append(str(report["fix_verification"]).strip())
             lines.append("")
 
-    if report.get("remediation_steps"):
-        lines.append("## Remediation\n")
-        lines.append(str(report["remediation_steps"]))
+    counterevidence = report.get("counterevidence")
+    confidence_rationale = report.get("confidence_rationale")
+    severity_change_conditions = report.get("severity_change_conditions")
+    assumptions = report.get("assumptions")
+    if counterevidence or confidence_rationale or severity_change_conditions or assumptions:
+        lines.append("---")
         lines.append("")
-
-    if report.get("fix_verification"):
-        lines.append("## Fix Verification\n")
-        lines.append(str(report["fix_verification"]))
-        lines.append("")
-
-    if report.get("assumptions"):
-        lines.append("## Assumptions\n")
-        lines.append(str(report["assumptions"]))
-        lines.append("")
+        lines.append("### 7. Additional Context\n")
+        if counterevidence:
+            lines.append("#### Counterevidence\n")
+            lines.append(str(counterevidence).strip())
+            lines.append("")
+        if confidence_rationale:
+            lines.append("#### Confidence Rationale\n")
+            lines.append(str(confidence_rationale).strip())
+            lines.append("")
+        if severity_change_conditions:
+            lines.append("#### Severity Change Conditions\n")
+            lines.append(str(severity_change_conditions).strip())
+            lines.append("")
+        if assumptions:
+            lines.append("#### Assumptions\n")
+            lines.append(str(assumptions).strip())
+            lines.append("")
 
     lines.extend(render_update_history(report.get("update_history")))
-
     return "\n".join(lines)
 
 
@@ -444,7 +499,7 @@ def render_update_history(history: Any) -> list[str]:
     if not entries:
         return []
 
-    lines = ["## Update History\n"]
+    lines = ["---", "", "### 8. Update History\n"]
     for entry in entries:
         author = str(entry.get("agent_name") or entry.get("agent_id") or "an agent")
         raw_fields = entry.get("fields")
