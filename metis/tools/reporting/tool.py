@@ -416,6 +416,101 @@ def _validate_cvss_breakdown(breakdown: Any) -> list[str]:
     ]
 
 
+_INFORMATIVE_TROPES: list[tuple[re.Pattern[str], str]] = [
+    (
+        re.compile(
+            r"\b(?:missing\s+(?:security\s+)?headers?|hsts\s+missing|missing\s+csp|"
+            r"missing\s+x-frame-options|missing\s+x-content-type-options|"
+            r"content-security-policy\s+missing)\b",
+            re.I,
+        ),
+        "missing security headers (HSTS, CSP, X-Frame-Options, etc.) without a working exploit like Clickjacking or XSS",
+    ),
+    (
+        re.compile(
+            r"\b(?:version\s+disclosure|banner\s+disclosure|server\s+banner|"
+            r"software\s+disclosure|technology\s+disclosure|fingerprinting\s+disclosure)\b",
+            re.I,
+        ),
+        "server or software version banner disclosure without a demonstrated exploit against that version",
+    ),
+    (
+        re.compile(
+            r"\b(?:cookie\s+(?:missing\s+)?(?:httponly|secure|samesite)|"
+            r"missing\s+(?:httponly|secure|samesite)\s+(?:flag|cookie))\b",
+            re.I,
+        ),
+        "cookie missing security flags without demonstrated session hijacking or CSRF exploit",
+    ),
+    (
+        re.compile(r"\b(?:directory\s+(?:listing|indexing))\b", re.I),
+        "directory listing/indexing without sensitive file/credential acquisition",
+    ),
+    (
+        re.compile(
+            r"\b(?:weak\s+(?:tls|ssl|ssl/tls|tls/ssl)\s+ciphers?|"
+            r"(?:ssl|tls|ssl/tls|tls/ssl)\s+ciphers?|"
+            r"tls\s+1\.[01]|ssl\s+v[23]|weak\s+ciphers?)\b",
+            re.I,
+        ),
+        "TLS/SSL cipher or protocol configuration without traffic decryption or adversary-in-the-middle exploit",
+    ),
+    (
+        re.compile(r"^(?:unchained\s+)?open\s+redirect(?:\s+(?:on|in|at)\b.*)?$", re.I),
+        "standalone unchained open redirect without demonstrated token theft, OAuth takeover, or SSRF allowlist bypass",
+    ),
+]
+
+
+def _validate_not_informative(
+    *,
+    title: str,
+    cvss_breakdown: dict[str, str],
+    cvss_score: float,
+    severity: str,
+) -> str | None:
+    """Validate that the finding is not an Informative finding.
+
+    Bug bounty programs (HackerOne, Bugcrowd, Intigriti) and enterprise triage
+    teams reject Informative findings (CVSS 0.0 or zero demonstrated impact) as
+    'Informative' or 'Not Applicable'. Agents must never file standalone reports
+    for observations, missing best-practice headers, banner disclosures, or unchained
+    primitives.
+    """
+    c = cvss_breakdown.get("confidentiality", "N")
+    i = cvss_breakdown.get("integrity", "N")
+    a = cvss_breakdown.get("availability", "N")
+
+    # 1. Zero impact / CVSS 0.0 / severity "info" / all impact metrics None
+    if severity == "info" or cvss_score <= 0.0 or (c == "N" and i == "N" and a == "N"):
+        return (
+            "REPORT_REJECTED_INFORMATIVE: Informative / zero-impact findings (CVSS 0.0, "
+            "severity 'info', or C:N/I:N/A:N) cannot be filed as vulnerability reports. "
+            "Bug bounty programs and triage teams close these findings as 'Informative' "
+            "or 'Not Applicable'. Do NOT file general observations, banner disclosures, "
+            "missing best-practice headers, or unchained primitives as standalone reports. "
+            "Instead, record this finding as a building block using 'record_primitive' and "
+            "attempt to chain it into an impactful attack path using 'synthesize_attack_chains'. "
+            "If it cannot be chained to demonstrate concrete Confidentiality, Integrity, or "
+            "Availability impact, log it in the coverage ledger via 'record_coverage' instead of filing."
+        )
+
+    # 2. Check for common unchained informative tropes when filed without demonstrated exploit impact
+    lower_title = title.lower()
+    for pattern, description_label in _INFORMATIVE_TROPES:
+        if pattern.search(lower_title) and (cvss_score < 4.0 or (c == "N" and i in ("N", "L") and a == "N")):
+            return (
+                f"REPORT_REJECTED_INFORMATIVE: Findings regarding {description_label} "
+                f"are classified as Informative / Out of Scope by bug bounty programs unless "
+                f"chained into a demonstrable high-impact vulnerability (e.g. Account Takeover, "
+                f"SSRF bypass, or Clickjacking). Do not file this as a standalone vulnerability report. "
+                f"Record this as a primitive ('record_primitive') for chaining (via 'synthesize_attack_chains'), "
+                f"or log it in coverage ('record_coverage') if it cannot be chained."
+            )
+
+    return None
+
+
 def _validate_identifiers(
     cve: str | None, cwe: str | None
 ) -> tuple[str | None, str | None, list[str]]:
@@ -527,7 +622,7 @@ _UPDATE_TEXT_FIELDS = (
 )
 
 
-def _collect_update_changes(  # noqa: PLR0912, PLR0915
+def _collect_update_changes(
     fields: dict[str, Any],
     *,
     workspace_root: Path | str | None = None,
@@ -571,11 +666,23 @@ def _collect_update_changes(  # noqa: PLR0912, PLR0915
             except ValueError as exc:
                 errors.append(str(exc))
             else:
-                # The rating belongs to the vector, so a revised vector carries
-                # its own score and severity rather than leaving the old ones.
-                changes["cvss_breakdown"] = breakdown
-                changes["cvss"] = cvss_score
-                changes["severity"] = severity
+                c = breakdown.get("confidentiality", "N")
+                i = breakdown.get("integrity", "N")
+                a = breakdown.get("availability", "N")
+                if severity == "info" or cvss_score <= 0.0 or (c == "N" and i == "N" and a == "N"):
+                    errors.append(
+                        "REPORT_REJECTED_INFORMATIVE: Cannot update a vulnerability report to "
+                        "severity 'info', CVSS 0.0, or zero impact. If the finding is no longer "
+                        "exploitable or was disproven upon re-testing, delete it using "
+                        "delete_vulnerability_report(report_id=..., delete_reason=...). "
+                        "Bug bounty programs tag informational reports as Informative / Not Applicable."
+                    )
+                else:
+                    # The rating belongs to the vector, so a revised vector carries
+                    # its own score and severity rather than leaving the old ones.
+                    changes["cvss_breakdown"] = breakdown
+                    changes["cvss"] = cvss_score
+                    changes["severity"] = severity
 
     raw_locations = fields.get("code_locations")
     locations = _normalize_code_locations(raw_locations)
@@ -920,7 +1027,7 @@ def _do_delete(
     }
 
 
-async def _do_create(
+async def _do_create(  # noqa: PLR0911
     *,
     title: str,
     description: str,
@@ -1001,6 +1108,15 @@ async def _do_create(
         cvss_score, severity, _vector = _calculate_cvss(cvss_breakdown)
     except ValueError as exc:
         return {"success": False, "error": "Validation failed", "errors": [str(exc)]}
+
+    informative_error = _validate_not_informative(
+        title=title,
+        cvss_breakdown=cvss_breakdown,
+        cvss_score=cvss_score,
+        severity=severity,
+    )
+    if informative_error:
+        return {"success": False, "error": informative_error}
 
     try:
         from metis.report.state import get_global_report_state
@@ -1163,6 +1279,15 @@ async def create_vulnerability_report(
 
     **When NOT to file**:
 
+    - Informative / zero-impact findings (CVSS 0.0 or severity 'info',
+      C:N/I:N/A:N). Bug bounty programs and triage teams tag these as
+      Informative / Not Applicable. This tool strictly rejects them.
+    - Missing security headers (HSTS, CSP, X-Frame-Options, etc.), server
+      banners/version disclosures, non-sensitive cookie flags, or unchained
+      open redirects without a demonstrated exploit or security impact.
+      Instead, record them as building blocks with ``record_primitive``
+      for attack chaining (via ``synthesize_attack_chains``). If unchained,
+      keep them in ``record_coverage``; never file a vulnerability report.
     - General security observations without a specific vulnerability.
     - Suspicions you haven't confirmed with a PoC.
     - Tracking multiple vulnerabilities at once — one report per vuln.
@@ -2061,7 +2186,7 @@ def _build_dependency_evidence(
     return evidence
 
 
-async def _do_create_dependency(  # noqa: PLR0912, PLR0915
+async def _do_create_dependency(  # noqa: PLR0911
     *,
     title: str,
     description: str,
@@ -2166,6 +2291,16 @@ async def _do_create_dependency(  # noqa: PLR0912, PLR0915
         )
     except ValueError as exc:
         return {"success": False, "error": "Validation failed", "errors": [str(exc)]}
+
+    if severity == "info" or cvss_score <= 0.0:
+        return {
+            "success": False,
+            "error": (
+                "REPORT_REJECTED_INFORMATIVE: Dependency findings with severity 'info' or CVSS 0.0 "
+                "cannot be filed as vulnerability reports. Packages without an advisory score or "
+                "with zero contextual impact must not be reported as vulnerabilities."
+            ),
+        }
     dependency_metadata = _build_dependency_metadata(
         package_name=package_name,
         installed_version=installed_version,

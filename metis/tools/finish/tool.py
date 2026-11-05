@@ -626,11 +626,12 @@ async def finish_scan(
        surface has no entry at all, dispatch an agent to cover it or
        record it as ``needs_follow_up`` before finishing. The response
        from this tool reports coverage counts and any unresolved rows.
-    6. **Mandatory high-impact targets gate.** A scan that only produces
-       Low, Medium, or Informational findings (such as missing headers,
-       TLS ciphers, or cookie flags) is considered incomplete. You MUST
-       NOT finish without actively investigating and seeking findings
-       for the primary targets: (1) IDOR/BOLA, (2) SQLi, (3) XSS,
+    6. **Mandatory high-impact targets gate.** Informational observations
+       (such as missing headers, TLS ciphers, or cookie flags) are primitives
+       for chaining and must NEVER be filed as standalone vulnerability reports.
+       A scan that only produces Low or Medium findings without attempting
+       the primary targets is considered incomplete. You MUST NOT finish without
+       actively investigating and seeking findings for the primary targets: (1) IDOR/BOLA, (2) SQLi, (3) XSS,
        (4) RCE, (5) SSRF, (6) Business Logic Flaws, (7) Secrets and Exposed
        Assets, and (8) Mass Assignment and API Over-exposure. If these attack
        surfaces have been thoroughly tested and proven absent, record

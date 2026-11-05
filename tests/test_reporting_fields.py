@@ -598,7 +598,7 @@ async def test_dependency_report_omits_blank_chain_fields(report_state: ReportSt
     assert "dependency_path" not in report["dependency_metadata"]
 
 
-async def test_dependency_report_with_no_contextual_impact_is_info(
+async def test_dependency_report_with_no_contextual_impact_is_rejected(
     report_state: ReportState,
 ) -> None:
     result = await _do_create_dependency(
@@ -624,11 +624,9 @@ async def test_dependency_report_with_no_contextual_impact_is_info(
         contextual_cvss_reasoning="No application code imports the package.",
     )
 
-    assert result["success"] is True
-    assert result["severity"] == "info"
-    report = report_state.vulnerability_reports[0]
-    assert report["severity"] == "info"
-    assert report["cvss"] == 0.0
+    assert result["success"] is False
+    assert "REPORT_REJECTED_INFORMATIVE" in result["error"]
+    assert len(report_state.vulnerability_reports) == 0
 
 
 async def test_dependency_report_records_reachability(report_state: ReportState) -> None:
