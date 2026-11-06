@@ -92,3 +92,62 @@ async def test_tui_controller_resolves_duration_from_prompt():
     snapshot = controller.snapshot()
     assert snapshot["hunt_status"]["has_duration"] is True
     assert snapshot["hunt_status"]["duration_seconds"] == 5400.0
+
+
+@pytest.mark.asyncio
+async def test_tui_controller_updates_hunt_duration_on_user_message():
+    import asyncio
+    raw_args = make_args(instruction="hi")
+    coord = AgentCoordinator()
+    await coord.register("root", "root", None)
+    controller = TuiController(raw_args, coordinator=coord)
+    controller.scan_loop = asyncio.get_running_loop()
+
+    assert controller.hunt_duration_seconds is None
+    assert coord.hunt_duration_seconds is None
+
+    # Simulate user sending a second message with duration in chat
+    payload = {"agent_id": "root", "message": "Hunt on https://example.com for 30 minutes"}
+    await controller.handle("agent.send_message", payload)
+
+    assert controller.hunt_duration_seconds == 1800.0
+    assert coord.hunt_duration_seconds == 1800.0
+    snapshot = controller.snapshot()
+    assert snapshot["hunt_status"]["has_duration"] is True
+    assert snapshot["hunt_status"]["duration_seconds"] == 1800.0
+
+
+@pytest.mark.asyncio
+async def test_configure_hunt_clock_tool():
+    import json
+    from agents.tool_context import ToolContext
+    from metis.tools.agents_graph.tools import configure_hunt_clock
+
+    coord = AgentCoordinator()
+    raw_args = make_args(instruction="hello")
+    controller = TuiController(raw_args, coordinator=coord)
+
+    assert controller.hunt_duration_seconds is None
+
+    # Invoke tool from Root Agent
+    ctx_dict = {"agent_id": "root", "coordinator": coord}
+    args_dict = {"duration_minutes": 45, "reason": "User requested 45 mins"}
+    raw_args_str = json.dumps(args_dict)
+    tc = ToolContext(
+        tool_name="configure_hunt_clock",
+        tool_call_id="call-1",
+        tool_arguments=raw_args_str,
+        context=ctx_dict,
+    )
+    res_str = await configure_hunt_clock.on_invoke_tool(tc, raw_args_str)
+    res = json.loads(res_str)
+
+    assert res["success"] is True
+    assert res["duration_minutes"] == 45.0
+    assert res["duration_seconds"] == 2700.0
+    assert coord.hunt_duration_seconds == 2700.0
+    assert controller.hunt_duration_seconds == 2700.0
+
+    snapshot = controller.snapshot()
+    assert snapshot["hunt_status"]["has_duration"] is True
+    assert snapshot["hunt_status"]["duration_seconds"] == 2700.0

@@ -1072,3 +1072,75 @@ async def stop_agent(
         ensure_ascii=False,
         default=str,
     )
+
+@function_tool(timeout=30)
+async def configure_hunt_clock(
+    ctx: RunContextWrapper,
+    duration_minutes: float | None = None,
+    duration_seconds: float | None = None,
+    reset_start: bool = True,
+    reason: str = "",
+) -> str:
+    """Configure or update the global hunt clock duration for the security assessment.
+
+    Use this tool whenever the user specifies, updates, or extends the hunt duration
+    (e.g., 'test for 30 minutes', 'run a 2 hour pentest', 'spend 45m on this domain').
+    This registers the duration with the orchestration engine, activates the countdown
+    clock in the user's TUI interface, and gates autonomous pacing across milestones.
+
+    Args:
+        duration_minutes: Target hunt duration in minutes (e.g., 30 for 30 minutes, 120 for 2 hours).
+        duration_seconds: Alternative target hunt duration in seconds (e.g., 1800 for 30 minutes).
+            Provide either duration_minutes or duration_seconds.
+        reset_start: Whether to reset the start timer to now (default True). Keep True when
+            starting a new testing phase so the full duration counts from the moment
+            testing begins, rather than idle time spent in chat.
+        reason: Optional brief reason or user instruction that prompted this duration.
+    """
+    inner = _ctx(ctx)
+    coordinator = coordinator_from_context(inner)
+    me = inner.get("agent_id")
+    if coordinator is None or me is None:
+        return json.dumps(
+            {"success": False, "error": "Agent coordinator or agent_id missing in context"},
+            ensure_ascii=False,
+            default=str,
+        )
+
+    sec: float | None = None
+    if duration_seconds is not None and duration_seconds > 0:
+        sec = float(duration_seconds)
+    elif duration_minutes is not None and duration_minutes > 0:
+        sec = float(duration_minutes) * 60.0
+
+    if sec is None or sec <= 0:
+        return json.dumps(
+            {
+                "success": False,
+                "error": "Must specify a positive duration_minutes or duration_seconds",
+            },
+            ensure_ascii=False,
+            default=str,
+        )
+
+    status = (
+        coordinator.set_hunt_duration(sec, reset_start=reset_start)
+        if hasattr(coordinator, "set_hunt_duration")
+        else coordinator.get_hunt_time_status()
+    )
+    dur_m = sec / 60.0
+    logger.info("configure_hunt_clock: agent=%s duration_min=%.1f reason=%r", me, dur_m, reason)
+
+    return json.dumps(
+        {
+            "success": True,
+            "duration_minutes": dur_m,
+            "duration_seconds": sec,
+            "reset_start": reset_start,
+            "reason": reason,
+            "hunt_status": status,
+            "message": f"Global hunt clock successfully set to {dur_m:.1f} minutes ({sec:.0f} seconds). TUI countdown and pacing gates are active.",
+        },
+        ensure_ascii=False,
+        default=str,
+    )

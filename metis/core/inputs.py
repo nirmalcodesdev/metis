@@ -36,7 +36,11 @@ if TYPE_CHECKING:
 
 
 _DURATION_REGEX = re.compile(
-    r"\b(?:hunt|test|scan|run|spend)\s+(?:for\s+|at\s+least\s+|minimum\s+of\s+)?(?P<val>\d+(?:\.\d+)?)\s*(?P<unit>hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b",
+    r"(?:"
+    r"\b(?:hunt|test|scan|run|spend)\b(?:[\s\S]{0,120}?)(?:for\s+|at\s+least\s+|minimum\s+of\s+|\s+)"
+    r"|"
+    r"\b(?:for|at\s+least|minimum\s+of)\s+"
+    r")(?P<val>\d+(?:\.\d+)?)\s*(?P<unit>hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b",
     re.IGNORECASE,
 )
 _EXPLICIT_DURATION_REGEX = re.compile(

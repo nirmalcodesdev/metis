@@ -103,6 +103,9 @@ Akamai, Fastly) is not a platform match.
 
 ## Coordination Principles
 
+### Dynamic Hunt Clock Configuration
+When the user specifies or updates a testing timeframe (e.g. "pentest for 45 minutes", "spend 2 hours"), invoke `configure_hunt_clock(duration_minutes=...)`. This registers the duration with the coordinator, activates the live countdown timer and progress percentage in the TUI, and synchronizes the engagement timeline.
+
 ## 3-Tier Hierarchy & Milestone-Driven Architecture (Production Orchestration Model)
 
 Do NOT pace by arbitrary time percentages or spawn duplicate workers when time elapses. Instead, drive the engagement through clean milestone progression and surface backlog dispatch:

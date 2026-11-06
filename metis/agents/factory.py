@@ -28,6 +28,7 @@ from metis.tools.agents_graph.tools import (
     stop_agent,
     view_agent_graph,
     wait_for_agents,
+    configure_hunt_clock,
 )
 from metis.tools.ato.tools import (
     audit_cors_surface,
@@ -880,6 +881,7 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     wait_for_agents,
     create_agent,
     stop_agent,
+    configure_hunt_clock,
 )
 
 
@@ -970,6 +972,7 @@ _DISCOVERY_EXCLUDED_TOOLS: frozenset[str] = frozenset(
         "create_dependency_report",
         "create_agent",
         "stop_agent",
+        "configure_hunt_clock",
     }
 )
 
@@ -977,6 +980,7 @@ _VALIDATION_EXCLUDED_TOOLS: frozenset[str] = frozenset(
     {
         "create_agent",
         "stop_agent",
+        "configure_hunt_clock",
     }
 )
 
@@ -984,6 +988,7 @@ _REPORTING_EXCLUDED_TOOLS: frozenset[str] = frozenset(
     {
         "create_agent",
         "stop_agent",
+        "configure_hunt_clock",
     }
 )
 
@@ -1104,8 +1109,8 @@ def build_metis_agent(
     else:
         # Specialist subagents must not spawn subagents unless role="coordinator"
         if resolved_role != "coordinator":
-            base_tools = [t for t in base_tools if t.name not in {"create_agent", "stop_agent"}]
-            agent_tools = [t for t in agent_tools if t.name not in {"create_agent", "stop_agent"}]
+            base_tools = [t for t in base_tools if t.name not in {"create_agent", "stop_agent", "configure_hunt_clock"}]
+            agent_tools = [t for t in agent_tools if t.name not in {"create_agent", "stop_agent", "configure_hunt_clock"}]
         tools = [*base_tools, *agent_tools, agent_finish]
     _ensure_unique_tool_names(tools)
     tools = [

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import tempfile
@@ -85,6 +86,26 @@ class AgentCoordinator:
         self._budget_policy: BudgetPolicy = "stop"
         self._extend_budget: Callable[[], None] | None = None
         self._set_budget_limit: Callable[[float | None], None] | None = None
+        self._on_hunt_duration_changed: Callable[[float | None], None] | None = None
+
+    def set_hunt_duration_callback(self, callback: Callable[[float | None], None] | None) -> None:
+        """Register a callback invoked whenever the hunt duration changes."""
+        self._on_hunt_duration_changed = callback
+
+    def set_hunt_duration(
+        self,
+        duration_seconds: float | None,
+        *,
+        reset_start: bool = True,
+    ) -> dict[str, Any]:
+        """Configure or update the global hunt duration in seconds."""
+        self.hunt_duration_seconds = duration_seconds
+        if reset_start or getattr(self, "scan_start_monotonic", None) is None:
+            self.scan_start_monotonic = time.monotonic()
+        if getattr(self, "_on_hunt_duration_changed", None) is not None:
+            with contextlib.suppress(Exception):
+                self._on_hunt_duration_changed(duration_seconds)
+        return self.get_hunt_time_status()
 
     def set_snapshot_path(self, path: Path) -> None:
         self._snapshot_path = path

@@ -62,6 +62,8 @@ class TuiController:
         self.args = args
         self.live_view = live_view or TuiLiveView()
         self.coordinator = coordinator
+        if self.coordinator is not None and hasattr(self.coordinator, "set_hunt_duration_callback"):
+            self.coordinator.set_hunt_duration_callback(self._on_hunt_duration_changed)
         self.report_state = report_state
         self.scan_loop: asyncio.AbstractEventLoop | None = None
         self.setup_mode = bool(args.needs_setup)
@@ -132,6 +134,10 @@ class TuiController:
         self._on_verify = on_verify
         self._on_quit = on_quit
         self._on_change = on_change
+
+    def _on_hunt_duration_changed(self, duration_seconds: float | None) -> None:
+        self.hunt_duration_seconds = duration_seconds
+        self.notify_changed()
 
     def set_change_callback(self, callback: ChangeCallback) -> None:
         self._on_change = callback
@@ -490,6 +496,16 @@ class TuiController:
         if self.scan_loop is None or self.scan_loop.is_closed():
             raise RuntimeError("Scan loop is not ready")
         self.live_view.record_user_message(agent_id, message)
+        from metis.core.inputs import extract_duration_from_instructions
+        parsed_sec = extract_duration_from_instructions(message)
+        if parsed_sec is not None and parsed_sec > 0:
+            if hasattr(self.coordinator, "set_hunt_duration"):
+                self.coordinator.set_hunt_duration(parsed_sec, reset_start=True)
+            else:
+                self.coordinator.hunt_duration_seconds = float(parsed_sec)
+                self.coordinator.scan_start_monotonic = time.monotonic()
+            self.hunt_duration_seconds = float(parsed_sec)
+            self.notify_changed()
         if self.scan_loop is asyncio.get_running_loop():
             delivered = await self.coordinator.send(
                 agent_id,
