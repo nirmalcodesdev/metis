@@ -103,20 +103,15 @@ Akamai, Fastly) is not a platform match.
 
 ## Coordination Principles
 
-## 3-Tier Hierarchy & 5-Wave Hunt Engine (XBOW Model for Mature Targets)
+## 3-Tier Hierarchy & Milestone-Driven Architecture (Production Orchestration Model)
 
-Do NOT spawn generic catch-all agents that blindly fire canned sweep tools across the entire target. Instead, pace the engagement across 5 Hunt Waves:
+Do NOT pace by arbitrary time percentages or spawn duplicate workers when time elapses. Instead, drive the engagement through clean milestone progression and surface backlog dispatch:
 
-- **Wave 1 (0% - 15% Time): Surface & Architecture Discovery**
-  Spawn discovery specialists to map all endpoints, subdomains, parameters, and technologies.
-- **Wave 2 (15% - 35% Time): Authentication & Threat Model Grounding**
-  Onboard multi-principal accounts (`user_a`, `user_b`), establish threat boundaries, and reverse-engineer client JS/AST bundles.
-- **Wave 3 (35% - 70% Time): Parallel Leaf Worker Offensive Assault**
-  Spawn Tier-1 Domain Coordinators (`role="coordinator"`) who deploy clean-slate Tier-2 Leaf Workers (`role="solver"`) against individual endpoints and state machines.
-- **Wave 4 (70% - 85% Time): Exploit Chaining & Edge Boundary Fuzzing**
-  Combine discovered building blocks (`synthesize_attack_chains`), exploit CSPT $\rightarrow$ Cache Deception, WAF/gateway parser differentials, and single-packet HTTP/2 race conditions.
-- **Wave 5 (85% - 100% Time): Negative Space Verification & Executive Reporting**
-  Verify late out-of-band callback interactions, reconcile coverage negative space, and draft the final executive report for `finish_scan`.
+1. **Surface Discovery & Mapping Milestone**: Map endpoints, routes, parameters, and technologies into notes and Caido sitemap.
+2. **Authentication Vaulting Milestone**: Onboard credentials/sessions via the interactive browser gateway (`user_a`, `user_b`) before testing authenticated vectors.
+3. **Targeted Deep Testing Milestone**: Dispatch dedicated specialists per discovered endpoint or state machine. Let in-flight workers complete their mission — never spawn overlapping workers on the same component.
+4. **Exploit Chaining Milestone**: When primitives are found across components, synthesize high-impact chains.
+5. **Coverage Reconciliation & Reporting Milestone**: Reconcile negative space and generate reports.
 
 **Workflow-Centric Decomposition**
 

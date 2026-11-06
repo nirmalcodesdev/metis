@@ -163,9 +163,7 @@ async def view_agent_graph(ctx: RunContextWrapper) -> str:
         "summary": summary,
     }
     time_status = (
-        coordinator.get_hunt_time_status()
-        if hasattr(coordinator, "get_hunt_time_status")
-        else {}
+        coordinator.get_hunt_time_status() if hasattr(coordinator, "get_hunt_time_status") else {}
     )
     if time_status.get("has_duration"):
         result_data["hunt_clock"] = {
@@ -173,6 +171,7 @@ async def view_agent_graph(ctx: RunContextWrapper) -> str:
             "elapsed_minutes": round(time_status.get("elapsed_seconds", 0) / 60.0, 1),
             "remaining_minutes": round(time_status.get("remaining_seconds", 0) / 60.0, 1),
             "pct_elapsed": round(time_status.get("pct_elapsed", 0), 1),
+            "phase": time_status.get("phase", "Active Hunting"),
             "active_wave": time_status.get("active_wave"),
             "wave_name": time_status.get("wave_name"),
             "is_time_gate_active": time_status.get("is_time_gate_active"),
@@ -811,9 +810,7 @@ async def agent_finish(
     interactive = bool(inner.get("interactive", False))
     if interactive:
         async with coordinator._lock:
-            called_user = bool(
-                coordinator.metadata.get(me, {}).get("called_wait_for_user", False)
-            )
+            called_user = bool(coordinator.metadata.get(me, {}).get("called_wait_for_user", False))
 
         if not called_user:
             combined_text = (
@@ -878,9 +875,7 @@ async def agent_finish(
     # subagents must not terminate early claiming success with 0 findings,
     # 0 open items, and 0 recorded coverage entries.
     time_status = (
-        coordinator.get_hunt_time_status()
-        if hasattr(coordinator, "get_hunt_time_status")
-        else {}
+        coordinator.get_hunt_time_status() if hasattr(coordinator, "get_hunt_time_status") else {}
     )
     if (
         time_status.get("is_time_gate_active")

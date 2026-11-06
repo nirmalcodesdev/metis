@@ -459,7 +459,7 @@ Metis Cloud:
         help=(
             "Target hunt duration (e.g. '30m', '2h', '1h30m', '90s', '4h'). "
             "When set, finish_scan is locked from completing until target duration has elapsed, "
-            "forcing agents to progressively escalate through all attack waves and exploit chains."
+            "forcing agents to progressively escalate through all attack phases and exploit chains."
         ),
     )
 

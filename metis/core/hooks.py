@@ -281,7 +281,6 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         dur_m = int(status["duration_seconds"] // 60)
         rem_m = int(status["remaining_seconds"] // 60)
         pct = int(status["pct_elapsed"] or 0)
-        wave = status["wave"]
 
         agent_id = context.context.get("agent_id")
         is_root = coordinator.parent_of.get(agent_id) is None if coordinator and agent_id else True
@@ -299,27 +298,26 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
 
         if pct < 85:
             directive = (
-                f"Mode: DEEP EXPLORATION & ESCALATION ({wave}). "
-                "Time target is ACTIVE — premature termination is locked. "
-                "Do NOT wind down. Vigorously investigate, spawn Leaf Workers per endpoint, "
-                "test parser differentials, parameter pollution, race bursts, "
-                "and chain attack primitives."
+                "Mode: ACTIVE HUNTING. Time target is ACTIVE — premature termination is locked. "
+                "Drive testing by discovered surface backlog and milestone dependencies: "
+                "Let in-flight subagents finish their assigned tasks before dispatching new ones. "
+                "Never spawn duplicate workers for the same scope."
             )
         elif pct < 95:
             directive = (
-                f"Mode: CONSOLIDATION & CHAIN VERIFICATION ({wave}). "
-                "Drive open proof gaps to deterministic verification. "
-                "Synthesize attack chains from recorded primitives and execute multi-hop PoCs."
+                "Mode: CONSOLIDATION & CHAIN VERIFICATION (85%+ elapsed). "
+                "Let in-flight subagents complete, synthesize attack chains from primitives, "
+                "and verify edge boundaries."
             )
         elif pct < 100:
             directive = (
-                "Mode: TARGET FINALIZATION. Hunt duration target is nearing completion. "
+                "Mode: FINAL REPORT PREPARATION (95%+ elapsed). "
                 "Reconcile coverage ledger, ensure all findings have Caido request IDs, "
-                "and prepare to finalize."
+                "and prepare final vulnerability reports."
             )
         else:
             directive = (
-                "Mode: HUNT TIME EXPIRED. Hunt duration has reached 100%. "
+                "Mode: HUNT TIME EXPIRED (100%). "
                 "Wrap up in-flight actions immediately, reconcile the vulnerability ledger, "
                 "and call finish_scan to produce the final report. Do NOT initiate new attacks."
             )

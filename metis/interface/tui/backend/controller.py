@@ -218,9 +218,10 @@ class TuiController:
                 "pct_elapsed": 0.0,
                 "elapsed_pct": 0.0,
                 "is_time_gate_active": True,
+                "phase": "Active Hunting",
                 "active_wave": 1,
-                "wave_name": "Surface & Architecture Discovery",
-                "wave": "Wave 1: Surface & Architecture Discovery",
+                "wave_name": "Active Hunting",
+                "wave": "Active Hunting",
             }
         state = {
             "setup_mode": self.setup_mode,

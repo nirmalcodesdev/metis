@@ -679,27 +679,17 @@ class AgentCoordinator:
                 "pct_elapsed": None,
                 "is_time_gate_active": False,
                 "wave": "unbounded",
+                "phase": "Continuous Hunting",
+                "active_wave": 1,
+                "wave_name": "Continuous Hunting",
             }
         remaining = max(0.0, duration - elapsed)
         pct = min(100.0, (elapsed / duration) * 100.0)
 
-        if pct < 15.0:
-            active_wave = 1
-            wave_name = "Surface & Architecture Discovery"
-        elif pct < 35.0:
-            active_wave = 2
-            wave_name = "Auth & Threat Model Grounding"
-        elif pct < 70.0:
-            active_wave = 3
-            wave_name = "Parallel Leaf Worker Assault"
-        elif pct < 85.0:
-            active_wave = 4
-            wave_name = "Exploit Chaining & Edge Boundary Fuzzing"
-        else:
-            active_wave = 5
-            wave_name = "Verification, Negative Space Reconcile & Reporting"
-
-        is_active = remaining > 0.0 and pct < 85.0
+        is_wrapup = pct >= 85.0
+        is_active = remaining > 0.0 and not is_wrapup
+        phase = "Final Wrap-Up & Reporting" if is_wrapup else "Active Hunting"
+        active_wave = 2 if is_wrapup else 1
 
         return {
             "has_duration": True,
@@ -710,9 +700,10 @@ class AgentCoordinator:
             "pct_elapsed": pct,
             "elapsed_pct": pct / 100.0,
             "is_time_gate_active": is_active,
+            "phase": phase,
             "active_wave": active_wave,
-            "wave_name": wave_name,
-            "wave": f"Wave {active_wave}: {wave_name}",
+            "wave_name": phase,
+            "wave": phase,
         }
 
     async def snapshot(self) -> dict[str, Any]:

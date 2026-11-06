@@ -58,9 +58,7 @@ _CORE_HIGH_IMPACT_CLASSES: dict[str, dict[str, Any]] = {
         ),
     },
     "sqli": {
-        "display_name": (
-            "SQL Injection (SQLi - Blind, Error-based, Time-based, In-band)"
-        ),
+        "display_name": ("SQL Injection (SQLi - Blind, Error-based, Time-based, In-band)"),
         "cwe_numbers": frozenset({"89", "564", "943"}),
         "keywords": (
             "sqli",
@@ -102,9 +100,7 @@ _CORE_HIGH_IMPACT_CLASSES: dict[str, dict[str, Any]] = {
         ),
     },
     "ssrf": {
-        "display_name": (
-            "SSRF (Server-Side Request Forgery - Cloud Metadata, Internal Pivot)"
-        ),
+        "display_name": ("SSRF (Server-Side Request Forgery - Cloud Metadata, Internal Pivot)"),
         "cwe_numbers": frozenset({"918"}),
         "keywords": (
             "ssrf",
@@ -186,9 +182,9 @@ def _matches_target_class(item: dict[str, Any], target_class: str) -> bool:
     if cwe_nums & spec["cwe_numbers"]:
         return True
 
-    finding_class = str(
-        item.get("finding_class") or item.get("vulnerability_class") or ""
-    ).strip().lower()
+    finding_class = (
+        str(item.get("finding_class") or item.get("vulnerability_class") or "").strip().lower()
+    )
     if finding_class and any(kw in finding_class for kw in spec["keywords"]):
         return True
 
@@ -242,7 +238,12 @@ def _is_target_covered_or_ruled_out(target_class: str) -> bool:
         entries = get_coverage_entries()
         matching_surfaces: set[str] = set()
         for entry in entries:
-            if entry.get("outcome") in {"no_issue_found", "ruled_out", "not_applicable", "reported"}:
+            if entry.get("outcome") in {
+                "no_issue_found",
+                "ruled_out",
+                "not_applicable",
+                "reported",
+            }:
                 cwe_val = str(entry.get("cwe") or "")
                 cwe_nums = set(re.findall(r"\d+", cwe_val))
                 matched = bool(cwe_nums & spec["cwe_numbers"])
@@ -367,24 +368,21 @@ def _do_finish(  # noqa: PLR0911
 
     # Time-based hunt gate: if a hunt duration is active, prevent early termination
     # unless budget limit or reserve stop is hit.
-    if (
-        hunt_time_status
-        and hunt_time_status.get("is_time_gate_active")
-        and not is_budget_stopped
-    ):
+    if hunt_time_status and hunt_time_status.get("is_time_gate_active") and not is_budget_stopped:
         duration_min = hunt_time_status.get("hunt_duration_seconds", 0) / 60
         elapsed_min = hunt_time_status.get("elapsed_seconds", 0) / 60
         remaining_min = hunt_time_status.get("remaining_seconds", 0) / 60
         pct = hunt_time_status.get("elapsed_pct", 0) * 100
-        active_wave = hunt_time_status.get("active_wave", 1)
-        wave_name = hunt_time_status.get("wave_name", "")
+        phase = (
+            hunt_time_status.get("phase") or hunt_time_status.get("wave_name") or "Active Hunting"
+        )
         return {
             "success": False,
             "scan_completed": False,
             "error": (
                 f"TIME_GATE_ACTIVE: Cannot finalize scan yet. Hunt duration is set to {duration_min:.0f} minutes. "
                 f"Only {elapsed_min:.1f} minutes have elapsed ({pct:.1f}%). "
-                f"Currently active: Wave {active_wave} ({wave_name}). "
+                f"Currently in: {phase}. "
                 f"Remaining hunt time: {remaining_min:.1f} minutes. "
                 "Metis mandates continuous autonomous testing across the allocated duration. "
                 "DO NOT finish early! Use this remaining time to: "

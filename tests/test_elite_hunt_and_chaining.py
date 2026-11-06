@@ -68,29 +68,27 @@ def test_extract_duration_from_instructions() -> None:
 # 2. Time-Based Hunt Engine & Wave Computation
 # =========================================================================
 
-def test_coordinator_hunt_time_status_waves() -> None:
+def test_coordinator_hunt_time_status_phases() -> None:
     coordinator = AgentCoordinator()
     coordinator.hunt_duration_seconds = 3600.0  # 1 hour
     coordinator.scan_start_monotonic = 1000.0
 
-    # Simulate Wave 1 (10% elapsed: 360s)
-    status_w1 = coordinator.get_hunt_time_status(now_mono=1360.0)
-    assert status_w1["has_duration"] is True
-    assert status_w1["active_wave"] == 1
-    assert "Surface & Architecture Discovery" in status_w1["wave_name"]
-    assert status_w1["is_time_gate_active"] is True
+    # Simulate Active Hunting (10% elapsed: 360s)
+    status_active = coordinator.get_hunt_time_status(now_mono=1360.0)
+    assert status_active["has_duration"] is True
+    assert status_active["phase"] == "Active Hunting"
+    assert status_active["wave_name"] == "Active Hunting"
+    assert status_active["is_time_gate_active"] is True
 
-    # Simulate Wave 3 (50% elapsed: 1800s)
-    status_w3 = coordinator.get_hunt_time_status(now_mono=2800.0)
-    assert status_w3["active_wave"] == 3
-    assert "Parallel Leaf Worker Assault" in status_w3["wave_name"]
-    assert status_w3["is_time_gate_active"] is True
+    # Simulate Active Hunting (50% elapsed: 1800s)
+    status_mid = coordinator.get_hunt_time_status(now_mono=2800.0)
+    assert status_mid["phase"] == "Active Hunting"
+    assert status_mid["is_time_gate_active"] is True
 
-    # Simulate Wave 5 (90% elapsed: 3240s -> time gate lifts for reporting)
-    status_w5 = coordinator.get_hunt_time_status(now_mono=4240.0)
-    assert status_w5["active_wave"] == 5
-    assert "Verification, Negative Space Reconcile & Reporting" in status_w5["wave_name"]
-    assert status_w5["is_time_gate_active"] is False
+    # Simulate Final Wrap-Up & Reporting (90% elapsed: 3240s -> time gate lifts for reporting)
+    status_wrapup = coordinator.get_hunt_time_status(now_mono=4240.0)
+    assert status_wrapup["phase"] == "Final Wrap-Up & Reporting"
+    assert status_wrapup["is_time_gate_active"] is False
 
 
 # =========================================================================
@@ -104,8 +102,8 @@ def test_finish_scan_blocks_when_time_gate_active() -> None:
         "elapsed_seconds": 1200.0,
         "remaining_seconds": 6000.0,
         "elapsed_pct": 0.166,
-        "active_wave": 2,
-        "wave_name": "Auth & Threat Model Grounding",
+        "phase": "Active Hunting",
+        "wave_name": "Active Hunting",
         "is_time_gate_active": True,
     }
 
@@ -123,7 +121,7 @@ def test_finish_scan_blocks_when_time_gate_active() -> None:
     assert result["success"] is False
     assert result["scan_completed"] is False
     assert "TIME_GATE_ACTIVE" in result["error"]
-    assert "Wave 2" in result["error"]
+    assert "Active Hunting" in result["error"]
 
 
 # =========================================================================
