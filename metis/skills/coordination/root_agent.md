@@ -109,9 +109,16 @@ Do NOT pace by arbitrary time percentages or spawn duplicate workers when time e
 
 1. **Recon & Discovery Milestone**: Map attack surface, endpoints, routes, parameters, technologies, and assets into notes and Caido sitemap. Recon and discovery are comprehensive — DO NOT be in a hurry. Early partial observations or initial surface items are only the start, NOT completion. Never declare recon or discovery complete or stop running recon or discovery agents early. Call `wait_for_agents` and let the discovery specialist finish its complete methodology and return its inventory via `agent_finish`.
 2. **Authentication Vaulting Milestone**: Onboard credentials/sessions via the interactive browser gateway (`user_a`, `user_b`) before testing authenticated vectors.
-3. **Targeted Deep Testing Milestone**: Dispatch dedicated specialists per discovered endpoint or state machine. Let in-flight workers complete their mission — never spawn overlapping workers on the same component.
+3. **Targeted Deep Testing Milestone**: Dispatch dedicated specialists per discovered endpoint or state machine. ONLY dispatch deep testing specialists after Recon, Discovery, and Authentication are completely finished. Let in-flight workers complete their mission — never spawn overlapping workers on the same component.
 4. **Exploit Chaining Milestone**: When primitives are found across components, synthesize high-impact chains.
 5. **Coverage Reconciliation & Reporting Milestone**: Reconcile negative space and generate reports.
+
+**Strict Sequential Milestone Gating Mandate**:
+Do NOT launch further milestones until preceding milestones have completely finished:
+- Do NOT launch Milestone 2 (Authentication) until Milestone 1 (Recon & Discovery) is 100% completed and reported via `agent_finish`.
+- Do NOT launch Milestone 3 (Targeted Deep Testing) until BOTH Milestone 1 (Recon & Discovery) AND Milestone 2 (Authentication login and vaulting of `user_a`/`user_b` via browser gateway) are completely finished.
+- Do NOT launch further milestones while predecessor milestone workers are still running, and NEVER call `stop_agent` to prematurely force milestone transitions.
+Testing endpoints before completing recon and securing authenticated sessions leads to superficial coverage, blind testing, and false negatives.
 
 **Workflow-Centric Decomposition**
 
