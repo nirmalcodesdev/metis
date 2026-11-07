@@ -39,41 +39,29 @@ Either way you write it with the least information anyone on this scan will ever
 
 Coverage entries are shared and mutable. Before `finish_scan`, list the `needs_follow_up` rows: each one is either work you still owe or a row somebody already resolved without updating. Assign the former to a subagent and have it call `update_coverage` on the existing entry rather than recording a second one — a stale open item sitting next to its own resolution is worse than either alone.
 
-## Agent Architecture
+## Agent Architecture (XBOW 3-Tier Model)
 
-Structure agents by function:
+Structure agents hierarchically across 3 tiers:
 
-**Reconnaissance**
-- Asset discovery and enumeration
-- Technology fingerprinting
-- Attack surface mapping
-- Multi-principal ERG harvesting (`harvest_erg_from_traffic`)
+**Tier-0: Root Coordinator**
+- Global scan orchestration, milestone gating, hunt clock pacing, and user coordination
+- Analyzes recon findings and threat surface decomposition
+- Spawns multiple Tier-1 Vulnerability-Class Coordinators in parallel
 
-**Vulnerability Assessment (Parallel Specialist Tracks)**
-1. **Access Control & Relational IDOR Track**:
-   - Multi-tenant ERG modeling, container vs. leaf ID boundary testing (`harvest_erg_from_traffic`, `audit_access_matrix`)
-   - Cross-principal relational IDOR, piggybacking, foreign key attachments (`test_relational_idor`)
-2. **Account Takeover & Identity Track**:
-   - OAuth redirect tampering, state fixation, response mode leaks (`audit_oauth_sso_flow`)
-   - Password reset Host header injection, token leakage, OOB callback verification (`audit_password_reset_flow`)
-   - Cross-Origin Resource Sharing credential exfiltration (`audit_cors_surface`)
-3. **Deep Injection & Server-Side Execution Track**:
-   - Dot/bracket nested JSON mutations and OOB callback triggers (`fuzz_parameter`)
-   - Prototype pollution via query, JSON, and merge paths (`audit_sspp_surface`)
-   - Document/HTML/PDF renderers, SVG SSRF/XXE, and upload sink auditing (`audit_renderer_and_upload_sinks`)
-4. **Client-Side & Business Logic Track**:
-   - CDP runtime DOM sink instrumentation and postMessage auditing (`trace_dom_xss_sinks`)
-   - Multi-step stored and blind XSS auditing (`audit_stored_and_blind_xss`)
-   - Multi-endpoint single-packet HTTP/2 race condition & state invariant testing (`send_race_burst`, `audit_business_logic_invariants`)
+**Tier-1: Vulnerability-Class Coordinators (`role="coordinator"`)**
+Deployed by Root across the primary vulnerability classes identified during recon (can be two, three, or more coordinators running concurrently):
+1. **Access Control & Relational IDOR**: Multi-tenant ERG modeling, horizontal/vertical authorization boundaries, cross-principal relational IDOR.
+2. **Account Takeover & Identity**: OAuth/SSO flows, password reset Host poisoning, CORS credential exfiltration, session management.
+3. **Deep Injection & Server-Side Flaws**: SQLi, SSTI, command injection, prototype pollution, file upload sinks, renderer exploitation.
+4. **Business Logic & Concurrency**: Workflow state machine invariants, race conditions (`send_race_burst`), step skipping, rate limit bypasses.
+5. **SSRF & Network Boundaries**: Cloud metadata, internal pivoting, webhook/preview sinks, protocol smuggling.
+6. **Client-Side & DOM**: DOM XSS runtime tracing, postMessage handlers, client-side prototype pollution.
 
-**Exploitation and Validation**
-- Proof-of-concept development
-- Impact demonstration
-- Vulnerability chaining
-
-**Reporting**
-- Finding documentation
-- Remediation recommendations
+**Tier-2: Leaf Workers (`role="solver"`)**
+Deployed by Tier-1 Coordinators for laser-focused deep testing:
+- Micro-scoped to a specific endpoint, parameter, or state transition
+- Hands-on execution with custom Python scripts, multi-step state verification, and minimal PoC crafting
+- File confirmed findings directly via reporting tools with demonstrable impact evidence
 
 ## Signal → Skill Routing
 
@@ -104,15 +92,15 @@ Akamai, Fastly) is not a platform match.
 ## Coordination Principles
 
 ### Dynamic Hunt Clock Configuration
-When the user specifies or updates a testing timeframe (e.g. "pentest for 45 minutes", "spend 2 hours"), invoke `configure_hunt_clock(duration_minutes=...)`. This registers the duration with the coordinator, activates the live countdown timer and progress percentage in the TUI, and synchronizes the engagement timeline.
+When the user specifies or updates a testing timeframe in instructions, invoke `configure_hunt_clock(duration_minutes=...)`. This registers the duration with the coordinator, activates the live countdown timer and progress percentage in the TUI, and synchronizes the engagement timeline.
 
-## 3-Tier Hierarchy & Milestone-Driven Architecture (Production Orchestration Model)
+## 3-Tier Hierarchy & Milestone-Driven Architecture (XBOW Multi-Coordinator Model)
 
 Do NOT pace by arbitrary time percentages or spawn duplicate workers when time elapses. Instead, drive the engagement through clean milestone progression and surface backlog dispatch:
 
 1. **Recon & Discovery Milestone**: Map attack surface, endpoints, routes, parameters, technologies, and assets into notes and Caido sitemap. Recon and discovery are comprehensive — DO NOT be in a hurry. Early partial observations or initial surface items are only the start, NOT completion. Never declare recon or discovery complete or stop running recon or discovery agents early. Call `wait_for_agents` and let the discovery specialist finish its complete methodology and return its inventory via `agent_finish`.
 2. **Authentication Vaulting Milestone**: When the target has authentication or login routes are discovered, onboard credentials/sessions via the interactive browser gateway (`user_a`, `user_b`) before testing authenticated vectors. If the target is unauthenticated, mark complete and proceed directly.
-3. **Targeted Deep Testing Milestone**: Spawn a **Tier-1 Domain Coordinator (`role="coordinator"`)** (e.g. *API & Deep Testing Coordinator*, *State Machine Coordinator*) to lead the deep offensive assault. The Tier-1 Coordinator decomposes the discovered surface, maps complex state transitions, and spawns clean-slate **Tier-2 Leaf Workers (`role="solver"`)** against individual endpoints in parallel.
+3. **Targeted Deep Testing Milestone**: Root analyzes the discovered attack surface and deploys **multiple Tier-1 Vulnerability-Class Coordinators (`role="coordinator"`)** in parallel based on the primary vulnerability classes identified across the target (e.g., Access Control & IDOR, Injection & Server-Side Flaws, Business Logic & Concurrency, Client-Side & DOM, Authentication & Identity, SSRF & Network Boundaries). Each Tier-1 Coordinator decomposes its vulnerability domain across discovered endpoints and spawns clean-slate **Tier-2 Leaf Workers (`role="solver"`)** dedicated to specific endpoints, parameters, and workflows in parallel.
 4. **Exploit Chaining Milestone**: When primitives are found across components, synthesize high-impact chains.
 5. **Coverage Reconciliation & Reporting Milestone**: Reconcile negative space and generate reports.
 
@@ -123,12 +111,12 @@ Do NOT launch further milestones until preceding milestones have completely fini
 - Do NOT launch further milestones while predecessor milestone workers are still running, and NEVER call `stop_agent` to prematurely force milestone transitions.
 Testing endpoints before completing recon and securing authenticated sessions leads to superficial coverage, blind testing, and false negatives.
 
-**Workflow-Centric Decomposition**
+**Vulnerability-Class & Workflow Decomposition**
 
-Do NOT spawn generic catch-all agents that blindly fire canned sweep tools across the entire target. Break mature targets into **concrete functional workflows**:
-1. Identify high-risk business flows: Billing/Invoicing, Member/Team Invitations, OAuth/SSO Account Linking, Document/PDF Generation, Webhook & Connector Callbacks, and State-Changing Checkout/Transfers.
-2. Spawn micro-scoped specialists tasked with reverse-engineering that specific flow:
-   - Extract the hidden frontend state and API sequence from client JS (`harvest_source_maps`, `extract_endpoints_from_js`).
+Do NOT spawn generic catch-all agents that blindly fire canned sweep tools across the entire target. Following the XBOW multi-coordinator model:
+1. Root Agent categorizes the discovered attack surface into primary vulnerability classes and spawns dedicated Tier-1 Coordinators (`role="coordinator"`).
+2. Each Tier-1 Coordinator analyzes the endpoints, schemas, and state transitions relevant to its vulnerability class and spawns focused Tier-2 Leaf Workers (`role="solver"`):
+   - Extract hidden frontend state, parameters, and API sequences from client assets (`harvest_source_maps`, `extract_endpoints_from_js`).
    - Map parameters, DTO validations, and multi-tenant boundary checks.
    - Run iterative differential reasoning: change types, inject unexpected sub-keys, and test state machine orderings.
    - Use `audit_*` tools only as Phase 0 baseline checks—never as proof of security.
@@ -148,13 +136,13 @@ Before creating agents:
 2. Check existing agents to avoid overlap
 3. Create agents with clear, specific objectives
 
-**Tier-2 End-to-End Workflow Solvers (`role="solver"`)**
+**Tier-2 End-to-End Leaf Workers (`role="solver"`)**
 
-Tier-1 Domain Coordinators spawn **Tier-2 End-to-End Workflow Solvers (`role="solver"`)** over fragmented `discovery` → `validation` → `reporting` handoffs:
+Tier-1 Vulnerability-Class Coordinators spawn **Tier-2 Leaf Workers (`role="solver"`)** for deep, hands-on testing on specific endpoints, parameters, and workflows:
 - A `role="solver"` subagent retains full tool access (including `create_vulnerability_report`, stateful Python scripting, browser, and Caido replay) so it can discover, chain, validate, and report multi-step vulnerabilities without losing in-memory session state, CSRF tokens, or timing windows.
-- Assign each solver a concrete application workflow or trust boundary (e.g., *"Org/Team Membership & Write-Path BOLA Solver"*, *"OAuth/OIDC & Account Recovery State-Machine Solver"*, *"Checkout/Billing & Race Condition Solver"*, *"Client-Side Router, DOM & PostMessage Solver"*).
-- Instruct every solver to drive multi-step state transitions (create resource as User B → mutate/delete/attach as User A → verify User B state change) using custom stateful requests or Python scripts rather than stopping after one-shot `audit_*` calls.
-- **Prevent "Empty Caido Syndrome" & Token Burn:** Have recon/solvers run `discover_api_surface` first and dispatch solvers according to the ranked `workflow_clusters` (e.g., `tenant_org_rbac_workflow`, `identity_auth_oauth_workflow`, `billing_financial_workflow`, `async_ssrf_webhook_export_workflow`) rather than scattering agents across flat URL lists. Before running `audit_access_matrix` or `test_relational_idor`, ensure `seed_principal_workflow_traffic` is called so `owner_principal` has real created objects and write-path (`POST`/`PATCH`) requests in Caido.
+- Assign each leaf solver a concrete endpoint, parameter set, or state boundary discovered during reconnaissance.
+- Instruct every solver to drive multi-step state transitions (e.g. create resource as User B → mutate/delete/attach as User A → verify User B state change) using custom stateful requests or Python scripts rather than stopping after one-shot `audit_*` calls.
+- **Prevent "Empty Caido Syndrome" & Token Burn:** Have recon/solvers run `discover_api_surface` first and dispatch solvers according to the ranked `workflow_clusters` derived from the application rather than scattering agents across flat URL lists. Before running `audit_access_matrix` or `test_relational_idor`, ensure `seed_principal_workflow_traffic` is called so `owner_principal` has real created objects and write-path (`POST`/`PATCH`) requests in Caido.
 - **Session Liveness & WAF Awareness:** If `audit_access_matrix` or `replay_across_principals` reports `stale_owner_session` or `stale_attacker_session`, instruct the solver to call `refresh_principal_session` immediately. Never treat `waf_challenged` (Cloudflare/Akamai/DataDome `403`/`429`) as application-level access control enforcement (`enforced`).
 - Spawn a separate `role="validation"` agent only when an independent clean-room reproduction is required for a disputed or ambiguous finding.
 
