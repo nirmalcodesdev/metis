@@ -22,6 +22,7 @@ from metis.tools.principals.gateway import (
     harvest_session_from_dict,
     launch_interactive_vnc_gateway,
     parse_browser_storage_state,
+    register_quad_profiles,
     register_tri_profiles,
 )
 from metis.tools.principals.tools import (
@@ -41,6 +42,7 @@ from metis.tools.principals.tools import (
     normalize_origin_host,
     refresh_principal_session,
     register_principal,
+    register_quad_profile_sessions,
     register_tri_profile_sessions,
     replay_across_principals,
     resolve_session_for_origin,
@@ -85,6 +87,8 @@ __all__ = [
     "record_principal_entity",
     "refresh_principal_session",
     "register_principal",
+    "register_quad_profiles",
+    "register_quad_profile_sessions",
     "register_tri_profile_sessions",
     "register_tri_profiles",
     "replay_across_principals",

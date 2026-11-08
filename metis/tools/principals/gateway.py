@@ -191,32 +191,145 @@ def parse_browser_storage_state(
     return cookies, local_storage, canaries
 
 
-def extract_profile_cookies_and_storage(
-    profile_dir: Path | str,
-) -> tuple[dict[str, str], dict[str, str], list[str]]:
-    """Extract cookies, localStorage, and identifier canaries from a Chromium profile directory.
+def _extract_storage_auth(
+    local_storage: dict[str, str],
+    headers: dict[str, str],
+    canaries: list[str],
+) -> tuple[str | None, str | None, str | None]:
+    """Scan localStorage items for tokens, csrf, tenant_id, and username."""
+    csrf_token: str | None = None
+    tenant_id: str | None = None
+    username: str | None = None
+
+    for k, v in local_storage.items():
+        k_lower = k.lower()
+        if "token" in k_lower or "jwt" in k_lower or "auth" in k_lower:
+            if "authorization" not in (h.lower() for h in headers) and (
+                v.startswith("ey") or (len(v) > 20 and not v.startswith("{"))
+            ):
+                headers["Authorization"] = f"Bearer {v}"
+            if v.startswith("ey") and "." in v:
+                claims, jwt_can = extract_jwt_claims_and_canaries(v)
+                for c in jwt_can:
+                    if c not in canaries:
+                        canaries.append(c)
+                tenant_id = tenant_id or (
+                    str(claims["tenant_id"]) if "tenant_id" in claims else None
+                )
+                tenant_id = tenant_id or (str(claims["org_id"]) if "org_id" in claims else None)
+                username = username or (str(claims["email"]) if "email" in claims else None)
+                username = username or (str(claims["sub"]) if "sub" in claims else None)
+        if ("csrf" in k_lower or "xsrf" in k_lower) and not csrf_token:
+            csrf_token = v
+
+    return csrf_token, tenant_id, username
+
+
+def extract_profile_session(
+    profile_dir_or_name: Path | str,
+) -> dict[str, Any]:
+    """Extract cookies, auth_headers, localStorage, canaries, and origin for a principal.
 
     Checks:
-    1. state.json exported by agent-browser or manual session save.
-    2. Chromium SQLite Cookies database (Default/Network/Cookies, Default/Cookies, etc.).
+    1. Consolidated session file /workspace/.metis/sessions.json (keyed by principal name).
+    2. Principal-specific JSON files (/workspace/.metis/profiles/<name>/session.json, etc.).
+    3. state.json exported by Playwright storage state.
+    4. Chromium SQLite Cookies database (Default/Network/Cookies, Default/Cookies, etc.).
     """
-    path = Path(profile_dir)
-    if not path.exists():
-        return {}, {}, []
-
-    # 1. Check for state.json
-    state_file = path / "state.json"
-    if state_file.exists():
-        try:
-            return parse_browser_storage_state(state_file.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError):
-            logger.debug("Failed reading state.json in %s", path)
+    p_str = str(profile_dir_or_name).strip()
+    p_name = Path(p_str).name.lower()
+    if p_name.endswith(".json"):
+        p_name = p_name[:-5]
 
     cookies: dict[str, str] = {}
+    auth_headers: dict[str, str] = {}
     local_storage: dict[str, str] = {}
     canaries: list[str] = []
+    origin: str | None = None
 
-    # 2. Check for Chromium SQLite Cookies database
+    # 1. Consolidated session file: /workspace/.metis/sessions.json
+    consolidated_path = Path("/workspace/.metis/sessions.json")
+    if consolidated_path.exists():
+        try:
+            cons_data = json.loads(consolidated_path.read_text(encoding="utf-8"))
+            if isinstance(cons_data, dict):
+                origin = cons_data.get("origin")
+                if p_name in cons_data and isinstance(cons_data[p_name], dict):
+                    user_block = cons_data[p_name]
+                    cookies.update(user_block.get("cookies") or {})
+                    auth_headers.update(
+                        user_block.get("auth_headers") or user_block.get("headers") or {}
+                    )
+                    local_storage.update(
+                        user_block.get("local_storage") or user_block.get("storage") or {}
+                    )
+                    if user_block.get("canaries"):
+                        canaries.extend(user_block["canaries"])
+                    if user_block.get("origin"):
+                        origin = user_block["origin"]
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Failed reading consolidated sessions %s: %s", consolidated_path, exc)
+
+    # 2. Principal-specific JSON files
+    path = Path(profile_dir_or_name)
+    candidates = [
+        path / "session.json",
+        path / "auth.json",
+        path.with_suffix(".json"),
+        Path("/workspace/.metis/profiles") / f"{p_name}.json",
+        Path("/workspace/.metis/profiles") / p_name / "session.json",
+    ]
+    for candidate in candidates:
+        if candidate.exists() and candidate.is_file():
+            try:
+                data = json.loads(candidate.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    target_block = data.get(p_name, data) if p_name in data else data
+                    if isinstance(target_block, dict):
+                        if target_block.get("cookies"):
+                            raw_c = target_block["cookies"]
+                            if isinstance(raw_c, list):
+                                cookies.update(_parse_cookies_list(raw_c))
+                            elif isinstance(raw_c, dict):
+                                cookies.update(raw_c)
+                        if target_block.get("auth_headers") or target_block.get("headers"):
+                            auth_headers.update(
+                                target_block.get("auth_headers") or target_block.get("headers") or {}
+                            )
+                        if target_block.get("local_storage") or target_block.get("storage"):
+                            local_storage.update(
+                                target_block.get("local_storage") or target_block.get("storage") or {}
+                            )
+                        if target_block.get("canaries"):
+                            for can in target_block["canaries"]:
+                                if can not in canaries:
+                                    canaries.append(can)
+                        if target_block.get("origin") and not origin:
+                            origin = target_block["origin"]
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Failed reading candidate JSON %s: %s", candidate, exc)
+
+    # 3. Check for state.json (Playwright storage state format)
+    state_candidates = [
+        path / "state.json",
+        Path("/workspace/.metis/profiles") / p_name / "state.json",
+    ]
+    for state_file in state_candidates:
+        if state_file.exists():
+            try:
+                st_cookies, st_storage, st_canaries = parse_browser_storage_state(
+                    state_file.read_text(encoding="utf-8")
+                )
+                cookies.update(st_cookies)
+                local_storage.update(st_storage)
+                for c in st_canaries:
+                    if c not in canaries:
+                        canaries.append(c)
+                break
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Failed reading state.json in %s: %s", state_file, exc)
+
+    # 4. Check for Chromium SQLite Cookies database
     cookie_candidates = [
         path / "Default" / "Network" / "Cookies",
         path / "Default" / "Cookies",
@@ -252,41 +365,24 @@ def extract_profile_cookies_and_storage(
                 with contextlib.suppress(OSError):
                     tmp_path.unlink()
 
-    return cookies, local_storage, canaries
+    # Scan local_storage for Authorization headers and canaries
+    _extract_storage_auth(local_storage, auth_headers, canaries)
+
+    return {
+        "cookies": cookies,
+        "auth_headers": auth_headers,
+        "local_storage": local_storage,
+        "canaries": canaries,
+        "origin": origin,
+    }
 
 
-def _extract_storage_auth(
-    local_storage: dict[str, str],
-    headers: dict[str, str],
-    canaries: list[str],
-) -> tuple[str | None, str | None, str | None]:
-    """Scan localStorage items for tokens, csrf, tenant_id, and username."""
-    csrf_token: str | None = None
-    tenant_id: str | None = None
-    username: str | None = None
-
-    for k, v in local_storage.items():
-        k_lower = k.lower()
-        if "token" in k_lower or "jwt" in k_lower or "auth" in k_lower:
-            if "authorization" not in (h.lower() for h in headers) and (
-                v.startswith("ey") or (len(v) > 20 and not v.startswith("{"))
-            ):
-                headers["Authorization"] = f"Bearer {v}"
-            if v.startswith("ey") and "." in v:
-                claims, jwt_can = extract_jwt_claims_and_canaries(v)
-                for c in jwt_can:
-                    if c not in canaries:
-                        canaries.append(c)
-                tenant_id = tenant_id or (
-                    str(claims["tenant_id"]) if "tenant_id" in claims else None
-                )
-                tenant_id = tenant_id or (str(claims["org_id"]) if "org_id" in claims else None)
-                username = username or (str(claims["email"]) if "email" in claims else None)
-                username = username or (str(claims["sub"]) if "sub" in claims else None)
-        if ("csrf" in k_lower or "xsrf" in k_lower) and not csrf_token:
-            csrf_token = v
-
-    return csrf_token, tenant_id, username
+def extract_profile_cookies_and_storage(
+    profile_dir: Path | str,
+) -> tuple[dict[str, str], dict[str, str], list[str]]:
+    """Extract cookies, localStorage, and identifier canaries from a Chromium profile directory."""
+    sess = extract_profile_session(profile_dir)
+    return sess["cookies"], sess["local_storage"], sess["canaries"]
 
 
 def harvest_session_from_dict(
@@ -345,14 +441,16 @@ def harvest_session_from_dict(
 def register_tri_profiles(
     session_a: HarvestedSession,
     session_b: HarvestedSession,
+    session_c: HarvestedSession | None = None,
     *,
     origin: str | None = None,
 ) -> dict[str, Any]:
-    """Register User A (Owner), User B (Attacker), and Unauthenticated baseline principals.
+    """Register User A (Owner), User B (Attacker), User C (ATO Testbed), and Unauthenticated baseline principals.
 
     Args:
         session_a: Harvested session for Primary User (Owner / High-privilege / Tenant A).
         session_b: Harvested session for Secondary User (Attacker / Lower-privilege / Tenant B).
+        session_c: Optional harvested session for User C (Dedicated ATO testbed / Tenant C).
         origin: Optional common target origin URL to bind sessions to.
 
     Returns:
@@ -361,11 +459,15 @@ def register_tri_profiles(
     if origin:
         session_a.origin = session_a.origin or origin
         session_b.origin = session_b.origin or origin
+        if session_c:
+            session_c.origin = session_c.origin or origin
 
     from metis.tools.principals.tools import add_principal  # noqa: PLC0415
 
     add_principal(**session_a.to_principal_args())
     add_principal(**session_b.to_principal_args())
+    if session_c:
+        add_principal(**session_c.to_principal_args())
     add_principal(
         name="unauth",
         role="anonymous",
@@ -375,14 +477,20 @@ def register_tri_profiles(
         notes="Unauthenticated baseline principal for public-endpoint validation",
     )
 
+    c_msg = f", User C ({session_c.name})" if session_c else ""
     logger.info(
-        "Successfully registered tri-profiles: User A (%s), User B (%s), Unauth",
+        "Successfully registered profiles: User A (%s), User B (%s)%s, Unauth",
         session_a.name,
         session_b.name,
+        c_msg,
     )
 
     has_auth = bool(
-        session_a.cookies or session_a.auth_headers or session_b.cookies or session_b.auth_headers
+        session_a.cookies
+        or session_a.auth_headers
+        or session_b.cookies
+        or session_b.auth_headers
+        or (session_c and (session_c.cookies or session_c.auth_headers))
     )
     if origin and has_auth:
         keepalive = SessionKeepAliveManager(target_origin=origin)
@@ -390,31 +498,45 @@ def register_tri_profiles(
         KeepAliveRegistry.set(keepalive)
         logger.info("Session Keep-Alive loop activated for origin: %s", origin)
 
-    return {
-        "success": True,
-        "principals": {
-            "user_a": {
-                "name": session_a.name,
-                "role": session_a.role,
-                "cookies_count": len(session_a.cookies),
-                "headers_count": len(session_a.auth_headers),
-                "canaries": session_a.owned_canaries,
-                "tenant_id": session_a.tenant_id,
-            },
-            "user_b": {
-                "name": session_b.name,
-                "role": session_b.role,
-                "cookies_count": len(session_b.cookies),
-                "headers_count": len(session_b.auth_headers),
-                "canaries": session_b.owned_canaries,
-                "tenant_id": session_b.tenant_id,
-            },
-            "unauth": {
-                "name": "unauth",
-                "role": "anonymous",
-            },
+    principals_info: dict[str, Any] = {
+        "user_a": {
+            "name": session_a.name,
+            "role": session_a.role,
+            "cookies_count": len(session_a.cookies),
+            "headers_count": len(session_a.auth_headers),
+            "canaries": session_a.owned_canaries,
+            "tenant_id": session_a.tenant_id,
+        },
+        "user_b": {
+            "name": session_b.name,
+            "role": session_b.role,
+            "cookies_count": len(session_b.cookies),
+            "headers_count": len(session_b.auth_headers),
+            "canaries": session_b.owned_canaries,
+            "tenant_id": session_b.tenant_id,
+        },
+        "unauth": {
+            "name": "unauth",
+            "role": "anonymous",
         },
     }
+    if session_c:
+        principals_info["user_c"] = {
+            "name": session_c.name,
+            "role": session_c.role,
+            "cookies_count": len(session_c.cookies),
+            "headers_count": len(session_c.auth_headers),
+            "canaries": session_c.owned_canaries,
+            "tenant_id": session_c.tenant_id,
+        }
+
+    return {
+        "success": True,
+        "principals": principals_info,
+    }
+
+
+register_quad_profiles = register_tri_profiles
 
 
 def generate_vnc_startup_script(

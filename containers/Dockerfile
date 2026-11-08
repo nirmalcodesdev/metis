@@ -59,7 +59,8 @@ RUN apt-get update && \
     gdb \
     libnss3-tools \
     chromium fonts-liberation \
-    xvfb x11vnc fluxbox novnc websockify
+    xvfb x11vnc fluxbox novnc websockify \
+    ffmpeg
 
 
 RUN setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip $(which nmap)
@@ -244,7 +245,9 @@ USER pentester
 RUN python3 -m venv /app/.venv && \
     /app/.venv/bin/pip install --no-cache-dir caido-sdk-client && \
     /app/.venv/bin/pip install --no-cache-dir \
-        requests httpx beautifulsoup4 lxml pyjwt cryptography && \
+        requests httpx beautifulsoup4 lxml pyjwt cryptography \
+        pypasser pydub speechrecognition playwright numpy pillow && \
+    /app/.venv/bin/playwright install chromium && \
     /app/.venv/bin/pip install --no-cache-dir -r /home/pentester/tools/jwt_tool/requirements.txt && \
     printf '%s\n' \
         '#!/bin/bash' \

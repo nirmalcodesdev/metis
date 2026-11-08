@@ -238,6 +238,70 @@ class CallbackSettings(BaseSettings):
     )
 
 
+class MailboxSettings(BaseSettings):
+    model_config = _BASE_CONFIG
+
+    # Default IMAP connection parameters
+    imap_host: str = Field(default="imap.gmail.com", validation_alias="METIS_IMAP_HOST")
+    imap_port: int = Field(default=993, validation_alias="METIS_IMAP_PORT")
+    poll_timeout: int = Field(default=60, validation_alias="METIS_MAIL_POLL_TIMEOUT")
+
+    # Account A (User A)
+    user_a_email: str | None = Field(default=None, validation_alias="METIS_MAIL_USER_A_EMAIL")
+    user_a_password: str | None = Field(
+        default=None, validation_alias="METIS_MAIL_USER_A_PASSWORD", repr=False
+    )
+    user_a_host: str | None = Field(default=None, validation_alias="METIS_MAIL_USER_A_HOST")
+    user_a_port: int | None = Field(default=None, validation_alias="METIS_MAIL_USER_A_PORT")
+
+    # Account B (User B)
+    user_b_email: str | None = Field(default=None, validation_alias="METIS_MAIL_USER_B_EMAIL")
+    user_b_password: str | None = Field(
+        default=None, validation_alias="METIS_MAIL_USER_B_PASSWORD", repr=False
+    )
+    user_b_host: str | None = Field(default=None, validation_alias="METIS_MAIL_USER_B_HOST")
+    user_b_port: int | None = Field(default=None, validation_alias="METIS_MAIL_USER_B_PORT")
+
+    # Account C (User C - dedicated testbed for ATO testing)
+    user_c_email: str | None = Field(default=None, validation_alias="METIS_MAIL_USER_C_EMAIL")
+    user_c_password: str | None = Field(
+        default=None, validation_alias="METIS_MAIL_USER_C_PASSWORD", repr=False
+    )
+    user_c_host: str | None = Field(default=None, validation_alias="METIS_MAIL_USER_C_HOST")
+    user_c_port: int | None = Field(default=None, validation_alias="METIS_MAIL_USER_C_PORT")
+
+    # Generic fallback IMAP credentials (e.g. single mailbox with +alias)
+    imap_user: str | None = Field(default=None, validation_alias="METIS_IMAP_USER")
+    imap_password: str | None = Field(
+        default=None, validation_alias="METIS_IMAP_PASSWORD", repr=False
+    )
+
+
+class ProxySettings(BaseSettings):
+    model_config = _BASE_CONFIG
+
+    enabled: bool = Field(default=False, validation_alias="METIS_PROXY_ENABLED")
+    provider: str = Field(default="webshare", validation_alias="METIS_PROXY_PROVIDER")
+    server: str = Field(
+        default="http://p.webshare.io:80", validation_alias="METIS_PROXY_SERVER"
+    )
+    username: str | None = Field(
+        default=None, validation_alias="METIS_PROXY_USERNAME"
+    )
+    password: str | None = Field(
+        default=None, validation_alias="METIS_PROXY_PASSWORD", repr=False
+    )
+    api_key: str | None = Field(
+        default=None, validation_alias="METIS_WEBSHARE_API_KEY", repr=False
+    )
+    residential: bool = Field(
+        default=False, validation_alias="METIS_PROXY_RESIDENTIAL"
+    )
+    rotate_on_ip_block: bool = Field(
+        default=True, validation_alias="METIS_PROXY_ROTATE_ON_IP_BLOCK"
+    )
+
+
 class Settings(BaseSettings):
     model_config = _BASE_CONFIG
 
@@ -249,3 +313,5 @@ class Settings(BaseSettings):
     integrations: IntegrationSettings = Field(default_factory=IntegrationSettings)
     viewer: ViewerSettings = Field(default_factory=ViewerSettings)
     callback: CallbackSettings = Field(default_factory=CallbackSettings)
+    mailbox: MailboxSettings = Field(default_factory=MailboxSettings)
+    proxy: ProxySettings = Field(default_factory=ProxySettings)

@@ -75,6 +75,9 @@ from metis.tools.principals import (
     map_entity_relationship,
     record_principal_entity,
 )
+from metis.tools.captcha.tools import solve_captcha
+from metis.tools.email.tools import check_mailbox
+from metis.tools.proxy_manager.tools import manage_proxy
 from metis.tools.principals.tools import (
     audit_access_matrix,
     evaluate_differential_access,
@@ -84,7 +87,6 @@ from metis.tools.principals.tools import (
     list_principals,
     refresh_principal_session,
     register_principal,
-    register_tri_profile_sessions,
     replay_across_principals,
     seed_principal_workflow_traffic,
     test_relational_idor,
@@ -805,7 +807,9 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     list_hypotheses,
     register_principal,
     launch_interactive_browser_gateway,
-    register_tri_profile_sessions,
+    check_mailbox,
+    solve_captcha,
+    manage_proxy,
     list_principals,
     generate_totp_code,
     evaluate_differential_access,

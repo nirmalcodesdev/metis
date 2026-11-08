@@ -9,6 +9,7 @@ filtering out public-endpoint and empty-collection false positives.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import hashlib
@@ -1021,8 +1022,7 @@ def register_principal(
     )
 
 
-@function_tool(strict_mode=False)
-def register_tri_profile_sessions(
+def _register_profile_sessions_impl(
     user_a_cookies: dict[str, str] | None = None,
     user_a_auth_headers: dict[str, str] | None = None,
     user_a_storage: dict[str, str] | None = None,
@@ -1031,22 +1031,12 @@ def register_tri_profile_sessions(
     user_b_auth_headers: dict[str, str] | None = None,
     user_b_storage: dict[str, str] | None = None,
     user_b_canaries: list[str] | None = None,
+    user_c_cookies: dict[str, str] | None = None,
+    user_c_auth_headers: dict[str, str] | None = None,
+    user_c_storage: dict[str, str] | None = None,
+    user_c_canaries: list[str] | None = None,
     origin: str | None = None,
 ) -> str:
-    """Register tri-profile sessions (User A, User B, Unauth) for differential testing.
-
-    Args:
-        user_a_cookies: Optional cookies dictionary for User A (Owner / High privilege).
-        user_a_auth_headers: Optional HTTP auth headers for User A (e.g. Bearer token).
-        user_a_storage: Optional localStorage key-value dictionary for User A.
-        user_a_canaries: Optional private object IDs or canaries owned by User A.
-        user_b_cookies: Optional cookies dictionary for User B (Attacker / Tenant 2).
-        user_b_auth_headers: Optional HTTP auth headers for User B (e.g. Bearer token).
-        user_b_storage: Optional localStorage key-value dictionary for User B.
-        user_b_canaries: Optional private object IDs or canaries owned by User B.
-        origin: Optional common target origin URL to scope sessions to.
-    """
-
     if user_a_cookies is None and user_a_storage is None and user_a_auth_headers is None:
         c_a, s_a, can_a = extract_profile_cookies_and_storage("/workspace/.metis/profiles/user_a")
         if c_a or s_a:
@@ -1063,6 +1053,15 @@ def register_tri_profile_sessions(
             if can_b and not user_b_canaries:
                 user_b_canaries = can_b
 
+    sess_c: HarvestedSession | None = None
+    if user_c_cookies is None and user_c_storage is None and user_c_auth_headers is None:
+        c_c, s_c, can_c = extract_profile_cookies_and_storage("/workspace/.metis/profiles/user_c")
+        if c_c or s_c:
+            user_c_cookies = c_c or None
+            user_c_storage = s_c or None
+            if can_c and not user_c_canaries:
+                user_c_canaries = can_c
+
     sess_a = harvest_session_from_dict(
         name="user_a",
         role="owner",
@@ -1071,7 +1070,7 @@ def register_tri_profile_sessions(
         captured_headers=user_a_auth_headers,
         origin=origin,
         extra_canaries=user_a_canaries,
-        notes="Tri-profile session registered for User A (Owner)",
+        notes="Session registered for User A (Owner - Protected from ATO)",
     )
     sess_b = harvest_session_from_dict(
         name="user_b",
@@ -1081,11 +1080,90 @@ def register_tri_profile_sessions(
         captured_headers=user_b_auth_headers,
         origin=origin,
         extra_canaries=user_b_canaries,
-        notes="Tri-profile session registered for User B (Attacker)",
+        notes="Session registered for User B (Attacker - Protected from ATO)",
+    )
+    if user_c_cookies or user_c_auth_headers or user_c_storage:
+        sess_c = harvest_session_from_dict(
+            name="user_c",
+            role="ato_target",
+            cookies=user_c_cookies,
+            local_storage=user_c_storage,
+            captured_headers=user_c_auth_headers,
+            origin=origin,
+            extra_canaries=user_c_canaries,
+            notes="Session registered for User C (Dedicated ATO / Auth testing target)",
+        )
+
+    result = register_tri_profiles(sess_a, sess_b, sess_c, origin=origin)
+    return json.dumps(result)
+
+
+@function_tool(strict_mode=False)
+def register_tri_profile_sessions(
+    user_a_cookies: dict[str, str] | None = None,
+    user_a_auth_headers: dict[str, str] | None = None,
+    user_a_storage: dict[str, str] | None = None,
+    user_a_canaries: list[str] | None = None,
+    user_b_cookies: dict[str, str] | None = None,
+    user_b_auth_headers: dict[str, str] | None = None,
+    user_b_storage: dict[str, str] | None = None,
+    user_b_canaries: list[str] | None = None,
+    user_c_cookies: dict[str, str] | None = None,
+    user_c_auth_headers: dict[str, str] | None = None,
+    user_c_storage: dict[str, str] | None = None,
+    user_c_canaries: list[str] | None = None,
+    origin: str | None = None,
+) -> str:
+    """Register tri- or quad-profile sessions (User A, User B, User C, Unauth) for differential and ATO testing."""
+    return _register_profile_sessions_impl(
+        user_a_cookies=user_a_cookies,
+        user_a_auth_headers=user_a_auth_headers,
+        user_a_storage=user_a_storage,
+        user_a_canaries=user_a_canaries,
+        user_b_cookies=user_b_cookies,
+        user_b_auth_headers=user_b_auth_headers,
+        user_b_storage=user_b_storage,
+        user_b_canaries=user_b_canaries,
+        user_c_cookies=user_c_cookies,
+        user_c_auth_headers=user_c_auth_headers,
+        user_c_storage=user_c_storage,
+        user_c_canaries=user_c_canaries,
+        origin=origin,
     )
 
-    result = register_tri_profiles(sess_a, sess_b, origin=origin)
-    return json.dumps(result)
+
+@function_tool(strict_mode=False)
+def register_quad_profile_sessions(
+    user_a_cookies: dict[str, str] | None = None,
+    user_a_auth_headers: dict[str, str] | None = None,
+    user_a_storage: dict[str, str] | None = None,
+    user_a_canaries: list[str] | None = None,
+    user_b_cookies: dict[str, str] | None = None,
+    user_b_auth_headers: dict[str, str] | None = None,
+    user_b_storage: dict[str, str] | None = None,
+    user_b_canaries: list[str] | None = None,
+    user_c_cookies: dict[str, str] | None = None,
+    user_c_auth_headers: dict[str, str] | None = None,
+    user_c_storage: dict[str, str] | None = None,
+    user_c_canaries: list[str] | None = None,
+    origin: str | None = None,
+) -> str:
+    """Register quad-profile sessions (User A Owner, User B Attacker, User C ATO Target, Unauth) for differential and ATO testing."""
+    return _register_profile_sessions_impl(
+        user_a_cookies=user_a_cookies,
+        user_a_auth_headers=user_a_auth_headers,
+        user_a_storage=user_a_storage,
+        user_a_canaries=user_a_canaries,
+        user_b_cookies=user_b_cookies,
+        user_b_auth_headers=user_b_auth_headers,
+        user_b_storage=user_b_storage,
+        user_b_canaries=user_b_canaries,
+        user_c_cookies=user_c_cookies,
+        user_c_auth_headers=user_c_auth_headers,
+        user_c_storage=user_c_storage,
+        user_c_canaries=user_c_canaries,
+        origin=origin,
+    )
 
 
 @function_tool(strict_mode=False)
@@ -2477,9 +2555,37 @@ async def _try_auto_refresh_principal(
     login_url: str = "",
     refresh_request_id: str = "",
 ) -> dict[str, Any] | None:
-    """Attempt to refresh an expired principal session via login replay or Caido traffic."""
+    """Attempt to refresh an expired principal session via auth_refresh script, login replay or Caido traffic."""
     p_name = str(principal_rec.get("name") or "")
     req_id = refresh_request_id.strip() or str(principal_rec.get("refresh_request_id") or "").strip()
+
+    # 0. Check for deterministic auth_refresh.py generated by the Authentication Specialist
+    refresh_script = Path("/workspace/.metis/auth_refresh.py")
+    if refresh_script.exists():
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "python3",
+                str(refresh_script),
+                "--principal",
+                p_name,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, _ = await proc.communicate()
+            if proc.returncode == 0 and stdout:
+                try:
+                    payload = json.loads(stdout.decode("utf-8"))
+                    if isinstance(payload, dict):
+                        nh = payload.get("auth_headers") or payload.get("headers") or {}
+                        nc = payload.get("cookies") or {}
+                        if nh or nc:
+                            return _apply_principal_session_update(
+                                p_name, nh, nc, target_url or payload.get("origin") or ""
+                            )
+                except Exception:
+                    pass
+        except Exception as exc:
+            logger.debug("Execution of %s failed: %s", refresh_script, exc)
 
     # 1. Replay explicit refresh_request_id if available
     if req_id:
