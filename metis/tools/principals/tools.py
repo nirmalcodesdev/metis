@@ -39,11 +39,6 @@ from metis.tools.principals.erg import (
     register_canary_callback,
     substitute_omni_zone_ids,
 )
-from metis.tools.principals.gateway import (
-    extract_profile_cookies_and_storage,
-    harvest_session_from_dict,
-    register_tri_profiles,
-)
 from metis.tools.proxy import caido_api
 from metis.tools.proxy.tools import _call as _caido_call
 from metis.tools.proxy.tools import _ctx_client
@@ -1022,150 +1017,6 @@ def register_principal(
     )
 
 
-def _register_profile_sessions_impl(
-    user_a_cookies: dict[str, str] | None = None,
-    user_a_auth_headers: dict[str, str] | None = None,
-    user_a_storage: dict[str, str] | None = None,
-    user_a_canaries: list[str] | None = None,
-    user_b_cookies: dict[str, str] | None = None,
-    user_b_auth_headers: dict[str, str] | None = None,
-    user_b_storage: dict[str, str] | None = None,
-    user_b_canaries: list[str] | None = None,
-    user_c_cookies: dict[str, str] | None = None,
-    user_c_auth_headers: dict[str, str] | None = None,
-    user_c_storage: dict[str, str] | None = None,
-    user_c_canaries: list[str] | None = None,
-    origin: str | None = None,
-) -> str:
-    if user_a_cookies is None and user_a_storage is None and user_a_auth_headers is None:
-        c_a, s_a, can_a = extract_profile_cookies_and_storage("/workspace/.metis/profiles/user_a")
-        if c_a or s_a:
-            user_a_cookies = c_a or None
-            user_a_storage = s_a or None
-            if can_a and not user_a_canaries:
-                user_a_canaries = can_a
-
-    if user_b_cookies is None and user_b_storage is None and user_b_auth_headers is None:
-        c_b, s_b, can_b = extract_profile_cookies_and_storage("/workspace/.metis/profiles/user_b")
-        if c_b or s_b:
-            user_b_cookies = c_b or None
-            user_b_storage = s_b or None
-            if can_b and not user_b_canaries:
-                user_b_canaries = can_b
-
-    sess_c: HarvestedSession | None = None
-    if user_c_cookies is None and user_c_storage is None and user_c_auth_headers is None:
-        c_c, s_c, can_c = extract_profile_cookies_and_storage("/workspace/.metis/profiles/user_c")
-        if c_c or s_c:
-            user_c_cookies = c_c or None
-            user_c_storage = s_c or None
-            if can_c and not user_c_canaries:
-                user_c_canaries = can_c
-
-    sess_a = harvest_session_from_dict(
-        name="user_a",
-        role="owner",
-        cookies=user_a_cookies,
-        local_storage=user_a_storage,
-        captured_headers=user_a_auth_headers,
-        origin=origin,
-        extra_canaries=user_a_canaries,
-        notes="Session registered for User A (Owner - Protected from ATO)",
-    )
-    sess_b = harvest_session_from_dict(
-        name="user_b",
-        role="attacker",
-        cookies=user_b_cookies,
-        local_storage=user_b_storage,
-        captured_headers=user_b_auth_headers,
-        origin=origin,
-        extra_canaries=user_b_canaries,
-        notes="Session registered for User B (Attacker - Protected from ATO)",
-    )
-    if user_c_cookies or user_c_auth_headers or user_c_storage:
-        sess_c = harvest_session_from_dict(
-            name="user_c",
-            role="ato_target",
-            cookies=user_c_cookies,
-            local_storage=user_c_storage,
-            captured_headers=user_c_auth_headers,
-            origin=origin,
-            extra_canaries=user_c_canaries,
-            notes="Session registered for User C (Dedicated ATO / Auth testing target)",
-        )
-
-    result = register_tri_profiles(sess_a, sess_b, sess_c, origin=origin)
-    return json.dumps(result)
-
-
-@function_tool(strict_mode=False)
-def register_tri_profile_sessions(
-    user_a_cookies: dict[str, str] | None = None,
-    user_a_auth_headers: dict[str, str] | None = None,
-    user_a_storage: dict[str, str] | None = None,
-    user_a_canaries: list[str] | None = None,
-    user_b_cookies: dict[str, str] | None = None,
-    user_b_auth_headers: dict[str, str] | None = None,
-    user_b_storage: dict[str, str] | None = None,
-    user_b_canaries: list[str] | None = None,
-    user_c_cookies: dict[str, str] | None = None,
-    user_c_auth_headers: dict[str, str] | None = None,
-    user_c_storage: dict[str, str] | None = None,
-    user_c_canaries: list[str] | None = None,
-    origin: str | None = None,
-) -> str:
-    """Register tri- or quad-profile sessions (User A, User B, User C, Unauth) for differential and ATO testing."""
-    return _register_profile_sessions_impl(
-        user_a_cookies=user_a_cookies,
-        user_a_auth_headers=user_a_auth_headers,
-        user_a_storage=user_a_storage,
-        user_a_canaries=user_a_canaries,
-        user_b_cookies=user_b_cookies,
-        user_b_auth_headers=user_b_auth_headers,
-        user_b_storage=user_b_storage,
-        user_b_canaries=user_b_canaries,
-        user_c_cookies=user_c_cookies,
-        user_c_auth_headers=user_c_auth_headers,
-        user_c_storage=user_c_storage,
-        user_c_canaries=user_c_canaries,
-        origin=origin,
-    )
-
-
-@function_tool(strict_mode=False)
-def register_quad_profile_sessions(
-    user_a_cookies: dict[str, str] | None = None,
-    user_a_auth_headers: dict[str, str] | None = None,
-    user_a_storage: dict[str, str] | None = None,
-    user_a_canaries: list[str] | None = None,
-    user_b_cookies: dict[str, str] | None = None,
-    user_b_auth_headers: dict[str, str] | None = None,
-    user_b_storage: dict[str, str] | None = None,
-    user_b_canaries: list[str] | None = None,
-    user_c_cookies: dict[str, str] | None = None,
-    user_c_auth_headers: dict[str, str] | None = None,
-    user_c_storage: dict[str, str] | None = None,
-    user_c_canaries: list[str] | None = None,
-    origin: str | None = None,
-) -> str:
-    """Register quad-profile sessions (User A Owner, User B Attacker, User C ATO Target, Unauth) for differential and ATO testing."""
-    return _register_profile_sessions_impl(
-        user_a_cookies=user_a_cookies,
-        user_a_auth_headers=user_a_auth_headers,
-        user_a_storage=user_a_storage,
-        user_a_canaries=user_a_canaries,
-        user_b_cookies=user_b_cookies,
-        user_b_auth_headers=user_b_auth_headers,
-        user_b_storage=user_b_storage,
-        user_b_canaries=user_b_canaries,
-        user_c_cookies=user_c_cookies,
-        user_c_auth_headers=user_c_auth_headers,
-        user_c_storage=user_c_storage,
-        user_c_canaries=user_c_canaries,
-        origin=origin,
-    )
-
-
 @function_tool(strict_mode=False)
 async def launch_interactive_browser_gateway(
     ctx: RunContextWrapper,
@@ -1174,8 +1025,8 @@ async def launch_interactive_browser_gateway(
 ) -> str:
     """Launch the interactive tri-profile noVNC web browser gateway for manual authentication.
 
-    Spawns the virtual desktop (Xvfb + fluxbox + x11vnc + websockify) and opens two Chromium
-    windows (User A and User B) on the target login page. Returns the clickable noVNC URL
+    Spawns the virtual desktop (Xvfb + fluxbox + x11vnc + websockify) and opens three Chromium
+    windows (User A, User B, and User C) on the target login page. Returns the clickable noVNC URL
     so the human operator can open it in their browser and log in directly.
 
     Args:
@@ -1193,6 +1044,7 @@ async def launch_interactive_browser_gateway(
             }
         )
 
+    from metis.config import load_settings  # noqa: PLC0415
     from metis.tools.principals.gateway import launch_interactive_vnc_gateway  # noqa: PLC0415
 
     try:
@@ -1201,16 +1053,65 @@ async def launch_interactive_browser_gateway(
             target_url=target_url,
             login_url=login_url,
         )
+
+        # Dynamically resolve configured mailbox emails (production mode, no hardcoding)
+        mbox = getattr(load_settings(), "mailbox", None)
+        email_a = (getattr(mbox, "user_a_email", None) or getattr(mbox, "imap_user", None)) if mbox else None
+        email_b = (getattr(mbox, "user_b_email", None) or getattr(mbox, "imap_user", None)) if mbox else None
+        email_c = (getattr(mbox, "user_c_email", None) or getattr(mbox, "imap_user", None)) if mbox else None
+
+        profiles_info = {
+            "user_a": {
+                "window": "Left Window",
+                "role": "Owner / Primary Tenant",
+                "profile_dir": "/workspace/.metis/profiles/user_a",
+                "email": email_a or "Not configured (set METIS_MAIL_USER_A_EMAIL)",
+                "mailbox_accessible": bool(email_a),
+            },
+            "user_b": {
+                "window": "Center Window",
+                "role": "Attacker / Secondary Tenant",
+                "profile_dir": "/workspace/.metis/profiles/user_b",
+                "email": email_b or "Not configured (set METIS_MAIL_USER_B_EMAIL)",
+                "mailbox_accessible": bool(email_b),
+            },
+            "user_c": {
+                "window": "Right Window",
+                "role": "ATO Testbed / Dedicated Target",
+                "profile_dir": "/workspace/.metis/profiles/user_c",
+                "email": email_c or "Not configured (set METIS_MAIL_USER_C_EMAIL)",
+                "mailbox_accessible": bool(email_c),
+            },
+        }
+
+        email_hints = [
+            f"  - Left Window: User A (Owner) -> Log in/register with: {email_a or 'Primary account email'}",
+            f"  - Center Window: User B (Attacker) -> Log in/register with: {email_b or 'Secondary account email'}",
+            f"  - Right Window: User C (ATO Testbed) -> Log in/register with: {email_c or 'Dedicated ATO test account email'}",
+        ]
+        emails_block = "\n".join(email_hints)
+
+        message = (
+            f"Interactive Tri-Profile Browser Gateway launched at {vnc_url}. "
+            "Three browser windows are open for User A (Owner), User B (Attacker), and User C (ATO Testbed).\n\n"
+            "Configured Mailbox Accounts:\n"
+            f"{emails_block}\n\n"
+            "Workflow Instructions:\n"
+            "1. Open the noVNC URL in your browser.\n"
+            "2. Complete registration or login across the three windows using the designated mailbox email addresses.\n"
+            "3. If any account requires email verification links or OTP/PIN codes, the agent can automatically "
+            "fetch them from the mailbox via check_mailbox(principal='user_a'|'user_b'|'user_c').\n"
+            "4. Reply in chat when authentication in all windows is complete so the agent can programmatically extract session tokens via script and register them into the vault using register_principal."
+        )
+
         return json.dumps(
             {
                 "success": True,
                 "vnc_url": vnc_url,
-                "message": (
-                    f"Interactive Tri-Profile Browser Gateway launched at {vnc_url}. "
-                    "Two browser windows are open for User A and User B. Please log in and "
-                    "reply when done."
-                ),
-            }
+                "profiles": profiles_info,
+                "message": message,
+            },
+            indent=2,
         )
     except Exception as exc:  # noqa: BLE001
         return json.dumps(

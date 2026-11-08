@@ -1,18 +1,16 @@
-"""Tests for Autonomous Authentication, PyPasser CAPTCHA solving, Mailbox access, and Quad-Principal Vault."""
+"""Tests for Autonomous Authentication, Mailbox access, and Quad-Principal Vault."""
 
 from __future__ import annotations
 
 import json
-from unittest.mock import AsyncMock, MagicMock, patch
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from agents.tool_context import ToolContext
 
-import metis.config.loader as loader
-from metis.config import load_settings
+from metis.config import load_settings, loader
 from metis.config.settings import MailboxSettings
-from metis.tools.captcha.tools import solve_captcha
 from metis.tools.email.tools import (
     _find_confirmation_url,
     _find_otp_code,
@@ -28,8 +26,7 @@ from metis.tools.principals.tools import (
     clear_principals,
     get_principal_record,
     refresh_principal_session,
-    register_quad_profile_sessions,
-    register_tri_profile_sessions,
+    register_principal,
 )
 
 
@@ -75,7 +72,8 @@ def test_find_confirmation_url() -> None:
 
 def test_find_otp_code() -> None:
     # 1. Subject extraction
-    assert _find_otp_code("Your account is ready", subject="Your verification code: 849201") == "849201"
+    subj = "Your verification code: 849201"
+    assert _find_otp_code("Your account is ready", subject=subj) == "849201"
 
     # 2. Contextual extraction in body
     assert _find_otp_code("Enter the following OTP code: 593021 to proceed.") == "593021"
@@ -117,7 +115,10 @@ def test_resolve_credentials_per_principal(monkeypatch: pytest.MonkeyPatch) -> N
 
 @pytest.mark.asyncio
 async def test_check_mailbox_no_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("metis.tools.email.tools._resolve_credentials", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        "metis.tools.email.tools._resolve_credentials",
+        lambda *args, **kwargs: None,  # noqa: ARG005
+    )
     args = {"principal": "user_a", "recipient_email": "", "timeout_seconds": 5}
     tctx: ToolContext[Any] = ToolContext(
         context={},
@@ -129,21 +130,6 @@ async def test_check_mailbox_no_credentials(monkeypatch: pytest.MonkeyPatch) -> 
     res = json.loads(res_raw)
     assert res["success"] is False
     assert "No mailbox credentials configured for user_a" in res["error"]
-
-
-@pytest.mark.asyncio
-async def test_solve_captcha_v3_validation() -> None:
-    args = {"target_url": "https://target.com/login", "captcha_type": "recaptcha_v3"}
-    tctx: ToolContext[Any] = ToolContext(
-        context={},
-        tool_name="solve_captcha",
-        tool_call_id="call-solve-captcha",
-        tool_arguments=json.dumps(args),
-    )
-    res_raw = await solve_captcha.on_invoke_tool(tctx, json.dumps(args))
-    res = json.loads(res_raw)
-    assert res["success"] is False
-    assert "requires either 'anchor_url'" in res["error"]
 
 
 def test_register_quad_profiles_in_vault() -> None:
@@ -190,40 +176,53 @@ def test_register_quad_profiles_in_vault() -> None:
 
 
 @pytest.mark.asyncio
-async def test_register_quad_profile_sessions_tool() -> None:
-    args = {
-        "user_a_cookies": {"c_a": "1"},
-        "user_a_auth_headers": {"Authorization": "Bearer tok_a"},
-        "user_b_cookies": {"c_b": "2"},
-        "user_c_cookies": {"c_c": "3"},
-        "user_c_auth_headers": {"Authorization": "Bearer tok_c"},
-        "origin": "https://app.target.com",
-    }
-    tctx: ToolContext[Any] = ToolContext(
-        context={},
-        tool_name="register_quad_profile_sessions",
-        tool_call_id="call-quad-profile",
-        tool_arguments=json.dumps(args),
-    )
-    raw_res = await register_quad_profile_sessions.on_invoke_tool(tctx, json.dumps(args))
-    res = json.loads(raw_res)
-    assert res["success"] is True
-    assert "user_c" in res["principals"]
+async def test_programmatic_principal_registration_across_profiles() -> None:
+    for name, role, cookies, headers in [
+        ("user_a", "owner", {"c_a": "1"}, {"Authorization": "Bearer tok_a"}),
+        ("user_b", "attacker", {"c_b": "2"}, {"Authorization": "Bearer tok_b"}),
+        ("user_c", "ato_target", {"c_c": "3"}, {"Authorization": "Bearer tok_c"}),
+    ]:
+        args = {
+            "name": name,
+            "role": role,
+            "cookies": cookies,
+            "auth_headers": headers,
+            "origin": "https://app.target.com",
+        }
+        tctx: ToolContext[Any] = ToolContext(
+            context={},
+            tool_name="register_principal",
+            tool_call_id=f"call-reg-{name}",
+            tool_arguments=json.dumps(args),
+        )
+        raw_res = await register_principal.on_invoke_tool(tctx, json.dumps(args))
+        res = json.loads(raw_res)
+        assert res["success"] is True
+
     rec_c = get_principal_record("user_c")
     assert rec_c is not None
     assert rec_c["cookies"] == {"c_c": "3"}
 
 
 @pytest.mark.asyncio
-async def test_refresh_principal_session_script_execution(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_refresh_principal_session_script_execution(tmp_path: Any) -> None:
     # 1. Register user_a
-    sess_a = HarvestedSession(name="user_a", role="owner", cookies={"c": "old"}, auth_headers={"Authorization": "Bearer old"})
+    sess_a = HarvestedSession(
+        name="user_a",
+        role="owner",
+        cookies={"c": "old"},
+        auth_headers={"Authorization": "Bearer old"},
+    )
     sess_b = HarvestedSession(name="user_b", role="attacker")
     register_tri_profiles(sess_a, sess_b)
 
     # 2. Mock auth_refresh.py script
     fake_script = tmp_path / "auth_refresh.py"
-    fake_script.write_text('{"success": true, "auth_headers": {"Authorization": "Bearer new_tok"}, "cookies": {"c": "new"}}')
+    refresh_json = (
+        '{"success": true, "auth_headers": {"Authorization": "Bearer new_tok"}, '
+        '"cookies": {"c": "new"}}'
+    )
+    fake_script.write_text(refresh_json)
 
     # Patch Path to point to fake_script
     with patch("metis.tools.principals.tools.Path") as mock_path:
@@ -232,12 +231,15 @@ async def test_refresh_principal_session_script_execution(tmp_path: Any, monkeyp
         mock_instance.__str__.return_value = str(fake_script)
         mock_path.return_value = mock_instance
 
-        with patch("metis.tools.principals.tools._ctx_client", new_callable=AsyncMock) as mock_ctx_client:
+        with patch(
+            "metis.tools.principals.tools._ctx_client",
+            new_callable=AsyncMock,
+        ) as mock_ctx_client:
             mock_ctx_client.return_value = MagicMock()
             with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_exec:
                 proc_mock = MagicMock()
                 proc_mock.returncode = 0
-                proc_mock.communicate = AsyncMock(return_value=(b'{"success": true, "auth_headers": {"Authorization": "Bearer new_tok"}, "cookies": {"c": "new"}}', b""))
+                proc_mock.communicate = AsyncMock(return_value=(refresh_json.encode(), b""))
                 mock_exec.return_value = proc_mock
 
                 args = {"principal_name": "user_a"}

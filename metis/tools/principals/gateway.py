@@ -1,8 +1,8 @@
 """Interactive Tri-Profile Browser Gateway, Harvester, and Session Keep-Alive.
 
 Provides multi-profile browser management for differential authorization testing
-(Owner User A, Attacker User B, and Unauthenticated Baseline). Supports:
-1. Isolated browser profile directories (/workspace/.metis/profiles/{user_a,user_b,unauth}).
+(Owner User A, Attacker User B, ATO Testbed User C, and Unauthenticated Baseline). Supports:
+1. Isolated browser profile directories (/workspace/.metis/profiles/{user_a,user_b,user_c,unauth}).
 2. Automated harvesting of HttpOnly cookies, localStorage/sessionStorage JWTs,
    anti-CSRF tokens, and identity canaries (UUIDs, user IDs, emails, org IDs).
 3. Registration of harvested principals into Metis's Principal Registry.
@@ -549,7 +549,7 @@ def generate_vnc_startup_script(
     """Generate shell startup script for containerized Xvfb + noVNC desktop.
 
     Spawns Xvfb virtual framebuffer, fluxbox window manager, x11vnc,
-    websockify (noVNC), and opens two Chromium windows side-by-side for User A and User B.
+    websockify (noVNC), and opens three Chromium windows side-by-side for User A, User B, and User C.
     """
     effective_login = login_url or target_url
     return f"""#!/bin/bash
@@ -583,15 +583,18 @@ DISP_ID="${{DISPLAY_NUM#:}}"
 rm -f "/tmp/.X${{DISP_ID}}-lock" "/tmp/.X11-unix/X${{DISP_ID}}" 2>/dev/null || true
 rm -f /workspace/.metis/profiles/user_a/Singleton* 2>/dev/null || true
 rm -f /workspace/.metis/profiles/user_b/Singleton* 2>/dev/null || true
+rm -f /workspace/.metis/profiles/user_c/Singleton* 2>/dev/null || true
 rm -f /workspace/.metis/profiles/unauth/Singleton* 2>/dev/null || true
 
 # Kill any stale/frozen Chromium instances holding the profiles
 pkill -9 -f "user_a" 2>/dev/null || true
 pkill -9 -f "user_b" 2>/dev/null || true
+pkill -9 -f "user_c" 2>/dev/null || true
 
 # Ensure profile directories exist with permissive permissions
 mkdir -p /workspace/.metis/profiles/user_a \
          /workspace/.metis/profiles/user_b \
+         /workspace/.metis/profiles/user_c \
          /workspace/.metis/profiles/unauth
 if command -v sudo >/dev/null 2>&1; then
     sudo chown -R "$(id -u):$(id -g)" /workspace/.metis 2>/dev/null || true
@@ -673,7 +676,7 @@ CHROMIUM_FLAGS=(
     --disable-default-apps
     --disable-extensions
     --disable-sync
-    --window-size=950,1020
+    --window-size=630,1020
 )
 
 TARGET_URL="${{TARGET_LOGIN}}"
@@ -691,18 +694,29 @@ nohup "$CHROMIUM_BIN" \
 
 sleep 1
 
-# 7. Launch Chromium for User B (Right Window)
-echo "Launching Chromium User B (Right Window)..."
+# 7. Launch Chromium for User B (Center Window)
+echo "Launching Chromium User B (Center Window)..."
 nohup "$CHROMIUM_BIN" \
     --user-data-dir=/workspace/.metis/profiles/user_b \
-    --window-position=965,5 \
+    --window-position=645,5 \
     "${{CHROMIUM_FLAGS[@]}}" \
     "$TARGET_URL" > /tmp/chromium_user_b.log 2>&1 &
 
-# 8. Verify Chromium launched and stayed active
+sleep 1
+
+# 8. Launch Chromium for User C (Right Window)
+echo "Launching Chromium User C (Right Window)..."
+nohup "$CHROMIUM_BIN" \
+    --user-data-dir=/workspace/.metis/profiles/user_c \
+    --window-position=1285,5 \
+    "${{CHROMIUM_FLAGS[@]}}" \
+    "$TARGET_URL" > /tmp/chromium_user_c.log 2>&1 &
+
+# 9. Verify Chromium launched and stayed active
 sleep 2
 USER_A_OK=false
 USER_B_OK=false
+USER_C_OK=false
 
 for i in $(seq 1 6); do
     if pgrep -f "[u]ser-data-dir=/workspace/.metis/profiles/user_a" >/dev/null 2>&1; then
@@ -720,6 +734,14 @@ for i in $(seq 1 6); do
     sleep 0.5
 done
 
+for i in $(seq 1 6); do
+    if pgrep -f "[u]ser-data-dir=/workspace/.metis/profiles/user_c" >/dev/null 2>&1; then
+        USER_C_OK=true
+        break
+    fi
+    sleep 0.5
+done
+
 if [ "$USER_A_OK" = true ]; then
     echo "✅ Chromium User A (Left Window) is running"
 else
@@ -728,13 +750,20 @@ else
 fi
 
 if [ "$USER_B_OK" = true ]; then
-    echo "✅ Chromium User B (Right Window) is running"
+    echo "✅ Chromium User B (Center Window) is running"
 else
     echo "⚠️ Chromium User B failed to start. Last log lines:"
     tail -n 25 /tmp/chromium_user_b.log 2>/dev/null || true
 fi
 
-# 9. Wait for websockify / noVNC to be actively listening
+if [ "$USER_C_OK" = true ]; then
+    echo "✅ Chromium User C (Right Window) is running"
+else
+    echo "⚠️ Chromium User C failed to start. Last log lines:"
+    tail -n 25 /tmp/chromium_user_c.log 2>/dev/null || true
+fi
+
+# 10. Wait for websockify / noVNC to be actively listening
 for i in $(seq 1 30); do
     if (command -v nc >/dev/null 2>&1 && nc -z 127.0.0.1 "$NOVNC_PORT") || \
        (command -v curl >/dev/null 2>&1 && \
@@ -799,6 +828,7 @@ class SessionKeepAliveManager:
                     break
                 await self._ping_principal("user_a")
                 await self._ping_principal("user_b")
+                await self._ping_principal("user_c")
             except asyncio.CancelledError:
                 break
             except (RuntimeError, ValueError) as exc:

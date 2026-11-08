@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from agents.tool_context import ToolContext
 
+import metis.config.loader as cfg_loader
 from metis.runtime.session_manager import resolve_novnc_url
 from metis.tools.principals.gateway import (
     HarvestedSession,
@@ -34,7 +35,7 @@ from metis.tools.principals.tools import (
     get_principal_record,
     has_authenticated_principals,
     launch_interactive_browser_gateway,
-    register_tri_profile_sessions,
+    register_principal,
 )
 
 
@@ -175,29 +176,43 @@ def test_register_tri_profiles_and_auth_gate_pass() -> None:
 
 
 @pytest.mark.asyncio
-async def test_register_tri_profile_sessions_tool() -> None:
-    args = {
-        "user_a_cookies": {"sess": "a1"},
-        "user_a_auth_headers": {"Authorization": "Bearer tokA"},
-        "user_a_canaries": ["canary_a"],
-        "user_b_cookies": {"sess": "b2"},
-        "user_b_auth_headers": {"Authorization": "Bearer tokB"},
-        "user_b_canaries": ["canary_b"],
-        "origin": "https://saas.app",
-    }
-    tctx: ToolContext[Any] = ToolContext(
-        context={},
-        tool_name="register_tri_profile_sessions",
-        tool_call_id="call-tri-profile",
-        tool_arguments=json.dumps(args),
-    )
-    raw_res = await register_tri_profile_sessions.on_invoke_tool(tctx, json.dumps(args))
+async def test_programmatic_tri_profile_session_registration() -> None:
+    # Programmatic registration via register_principal tool following interactive gateway
+    for name, role, cookies, headers, _canaries in [
+        ("user_a", "owner", {"sess": "a1"}, {"Authorization": "Bearer tokA"}, ["canary_a"]),
+        ("user_b", "attacker", {"sess": "b2"}, {"Authorization": "Bearer tokB"}, ["canary_b"]),
+        ("unauth", "anonymous", {}, {}, []),
+    ]:
+        args = {
+            "name": name,
+            "role": role,
+            "cookies": cookies,
+            "auth_headers": headers,
+            "origin": "https://saas.app",
+        }
+        tctx: ToolContext[Any] = ToolContext(
+            context={},
+            tool_name="register_principal",
+            tool_call_id=f"call-reg-{name}",
+            tool_arguments=json.dumps(args),
+        )
+        raw_res = await register_principal.on_invoke_tool(tctx, json.dumps(args))
+        parsed = json.loads(raw_res)
+        assert parsed["success"] is True
 
-    parsed = json.loads(raw_res)
-    assert parsed["success"] is True
-    assert parsed["principals"]["user_a"]["name"] == "user_a"
-    assert parsed["principals"]["user_b"]["name"] == "user_b"
-    assert parsed["principals"]["unauth"]["name"] == "unauth"
+    rec_a = get_principal_record("user_a")
+    assert rec_a is not None
+    assert rec_a["name"] == "user_a"
+    assert rec_a["role"] == "owner"
+
+    rec_b = get_principal_record("user_b")
+    assert rec_b is not None
+    assert rec_b["name"] == "user_b"
+    assert rec_b["role"] == "attacker"
+
+    rec_unauth = get_principal_record("unauth")
+    assert rec_unauth is not None
+    assert rec_unauth["role"] == "anonymous"
 
 
 def test_generate_vnc_startup_script() -> None:
@@ -211,11 +226,13 @@ def test_generate_vnc_startup_script() -> None:
     assert "https://app.target.com/login" in script
     assert "user_a" in script
     assert "user_b" in script
+    assert "user_c" in script
     assert "--password-store=basic" in script
     assert "--ozone-platform=x11" in script
     assert "--test-type" in script
     assert "Singleton*" in script
     assert "xsetroot" in script
+
 
 
 @pytest.mark.asyncio
@@ -233,6 +250,8 @@ async def test_session_keepalive_manager_lifecycle() -> None:
 
         # Let the loop run briefly
         await mgr._ping_principal("user_a")
+        await mgr._ping_principal("user_b")
+        await mgr._ping_principal("user_c")
 
         mgr.stop()
         assert mgr.is_running is False
@@ -287,6 +306,55 @@ async def test_launch_interactive_browser_gateway_tool() -> None:
     parsed = json.loads(raw_res)
     assert parsed["success"] is True
     assert "http://localhost:6080/vnc.html" in parsed["vnc_url"]
+    msg = (
+        "Three browser windows are open for User A (Owner), "
+        "User B (Attacker), and User C (ATO Testbed)"
+    )
+    assert msg in parsed["message"]
+    assert "profiles" in parsed
+    assert parsed["profiles"]["user_a"]["role"] == "Owner / Primary Tenant"
+    assert parsed["profiles"]["user_b"]["role"] == "Attacker / Secondary Tenant"
+    assert parsed["profiles"]["user_c"]["role"] == "ATO Testbed / Dedicated Target"
+
+
+@pytest.mark.asyncio
+async def test_launch_interactive_browser_gateway_tool_dynamic_mailbox_emails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("METIS_MAIL_USER_A_EMAIL", "alice.owner@target.test")
+    monkeypatch.setenv("METIS_MAIL_USER_B_EMAIL", "bob.attacker@target.test")
+    monkeypatch.setenv("METIS_MAIL_USER_C_EMAIL", "charlie.ato@target.test")
+
+    cfg_loader._cached = None
+
+    mock_session = AsyncMock()
+    mock_exec_res = MagicMock()
+    mock_exec_res.ok.return_value = True
+    mock_session.exec.return_value = mock_exec_res
+
+    mock_endpoint = AsyncMock()
+    mock_endpoint.host = "127.0.0.1"
+    mock_endpoint.port = 6080
+    mock_endpoint.tls = False
+    mock_session.resolve_exposed_port.return_value = mock_endpoint
+
+    args = {"target_url": "https://target.test"}
+    tctx: ToolContext[Any] = ToolContext(
+        context={"sandbox_session": mock_session},
+        tool_name="launch_interactive_browser_gateway",
+        tool_call_id="call-vnc-emails",
+        tool_arguments=json.dumps(args),
+    )
+
+    raw_res = await launch_interactive_browser_gateway.on_invoke_tool(tctx, json.dumps(args))
+    parsed = json.loads(raw_res)
+    assert parsed["success"] is True
+    assert parsed["profiles"]["user_a"]["email"] == "alice.owner@target.test"
+    assert parsed["profiles"]["user_b"]["email"] == "bob.attacker@target.test"
+    assert parsed["profiles"]["user_c"]["email"] == "charlie.ato@target.test"
+    assert "alice.owner@target.test" in parsed["message"]
+    assert "bob.attacker@target.test" in parsed["message"]
+    assert "charlie.ato@target.test" in parsed["message"]
 
 
 @pytest.mark.asyncio

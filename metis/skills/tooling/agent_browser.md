@@ -388,11 +388,11 @@ agent-browser --session user_b open https://app.example.com
 agent-browser --session user_b state save /workspace/.metis/profiles/user_b/state.json
 ```
 
-Once saved, call the `register_tri_profile_sessions` tool to register both accounts and the unauthenticated
-baseline into Metis's Principal Registry. You can then run `replay_across_principals` or `audit_access_matrix`
+Once saved, register accounts and the unauthenticated
+baseline into Metis's Principal Registry via `register_principal`. You can then run `replay_across_principals` or `audit_access_matrix`
 to systematically test all endpoints for unauthorized access.
 
-**Note on Operator Logins:** If automated authentication or credentials are not available, do NOT run headless `agent-browser` commands for human interactive logins (the operator cannot see or interact with headless Chromium inside Docker). Instead, invoke the `launch_interactive_browser_gateway(target_url=...)` tool to launch the visual noVNC desktop gateway and provide the URL (`http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=scale`) to the operator (remind them to open in Incognito if browser VPN extensions interfere). Once logged in, call `register_tri_profile_sessions` to automatically harvest credentials and activate keep-alive.
+**Note on Operator Logins:** If automated authentication or credentials are not available, do NOT run headless `agent-browser` commands for human interactive logins (the operator cannot see or interact with headless Chromium inside Docker). Instead, invoke the `launch_interactive_browser_gateway(target_url=...)` tool to launch the visual noVNC desktop gateway and provide the URL (`http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=scale`) to the operator (remind them to open in Incognito if browser VPN extensions interfere). Once logged in, programmatically extract credentials via script and register them via `register_principal`.
 
 ### Mock network requests
 

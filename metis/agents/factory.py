@@ -75,7 +75,6 @@ from metis.tools.principals import (
     map_entity_relationship,
     record_principal_entity,
 )
-from metis.tools.captcha.tools import solve_captcha
 from metis.tools.email.tools import check_mailbox
 from metis.tools.proxy_manager.tools import manage_proxy
 from metis.tools.principals.tools import (
@@ -808,7 +807,6 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     register_principal,
     launch_interactive_browser_gateway,
     check_mailbox,
-    solve_captcha,
     manage_proxy,
     list_principals,
     generate_totp_code,
