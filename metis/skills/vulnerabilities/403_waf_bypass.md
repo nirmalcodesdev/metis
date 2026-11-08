@@ -78,14 +78,15 @@ Access control rules are frequently bound exclusively to specific HTTP verbs (e.
 
 When any endpoint or request ID yields `403 Forbidden`:
 
-1. **Execute Autonomous Mutation Suite:**
-   ```python
-   # Invoke test_403_bypass across all 4 quadrants
-   test_403_bypass(request_id="req_123", probe_depth="deep")
-   ```
+1. **Execute Custom 4-Quadrant Bypass Script:**
+   Write a tailored Python script in `/workspace` (using `httpx` or `requests`) or use `repeat_request` to test:
+   - Path normalization desyncs: `/.;`, `//`, `/%2e/`, `/%20admin`, `/admin.json`
+   - Reverse proxy headers: `X-Original-URL: /admin`, `X-Rewrite-URL`, `X-Forwarded-For: 127.0.0.1`
+   - HTTP verb tampering: `POST`, `PUT`, `OPTIONS`, `HEAD`, `PATCH`
+   - Client context simulation: `X-Custom-IP-Authorization`, `Host: internal.target.com`
 2. **Evaluate Status Transitions:**
-   - The tool automatically evaluates 35+ mutations and reports any transition from `403 -> 200/201/204/302`.
-   - Discovered bypasses are automatically recorded to the primitives blackboard (`acl_path_bypass`).
+   - Evaluate responses for any transition from `403 -> 200/201/204/302` with non-identical body.
+   - Record discovered bypasses via `record_primitive(primitive_type="acl_path_bypass", ...)`.
 3. **Exploit Behind the Bypassed Gate:**
    - Once a bypass vector is confirmed (e.g. `X-Original-URL: /admin` or `/admin;`), replay subsequent requests (such as BOLA/IDOR or Mass Assignment) using that working bypass prefix.
 
@@ -123,7 +124,7 @@ When commercial WAFs (Cloudflare 1020, Akamai Kona Reference blocks, AWS WAF 403
    - Replay via Caido with `repeat_request(request_id, modifications={"transmute_zone": "multipart"})`.
    - Streaming multipart parsers in backend frameworks (Django, Spring, Rails) parse parameters without triggering edge query-string regex rules.
 2. **Payload Fragmentation & Comment Slicing:**
-   - Invoke `generate_waf_evasion_variants(payload, vulnerability_type)` to obtain inline comment slicing (`UNION/**/SELECT`), double URL encoding (`%2527`), or hex literals (`0x61646d696e`).
+   - Craft evasion variants in your custom scripts: inline comment slicing (`UNION/**/SELECT`), double URL encoding (`%2527`), or hex literals (`0x61646d696e`).
 3. **Origin IP Direct Probing:**
    - Invoke `discover_origin_ip(target_domain)` to uncover origin IP addresses via Certificate Transparency logs. Probing the origin IP directly with `Host: <target_domain>` bypasses CDN WAF rules entirely.
 

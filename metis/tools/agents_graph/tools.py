@@ -17,7 +17,7 @@ from metis.core.agents import ACTIVE_STATUSES, AgentCoordinator, Status, coordin
 from metis.core.execution import notify_parent_on_terminal
 from metis.core.hooks import LLM_TURN_KEY
 from metis.report.state import get_global_report_state
-from metis.skills import validate_requested_skills
+from metis.skills import infer_skills_from_context, normalize_skill_name, resolve_related_skills, validate_requested_skills
 from metis.tools.principals.tools import count_authenticated_principals
 
 
@@ -663,6 +663,14 @@ async def create_agent(
         )
 
     skill_list = list(skills or [])
+    if not skill_list:
+        skill_list = infer_skills_from_context(name=name, task=task)
+        if skill_list:
+            logger.info("create_agent: auto-inferred skills %s for subagent '%s'", skill_list, name)
+    else:
+        skill_list = [normalize_skill_name(s) or s for s in skill_list]
+        skill_list = resolve_related_skills(skill_list, max_skills=3)
+
     skill_error = validate_requested_skills(skill_list)
     if skill_error:
         return json.dumps(

@@ -69,28 +69,12 @@ Modern frameworks handle parameter binding with unique vulnerabilities:
    - Inspect unpacked TypeScript interfaces (e.g. `interface UserProfile { id: string; role: 'user'|'admin'; isVerified: boolean; tenantId: string; }`).
 2. Run `discover_api_surface()` to extract all mutation endpoints and sensitive parameters captured in proxy history.
 
-### Step 2: Automated Mass Assignment Probing via `test_mass_assignment`
-Use the dedicated Metis semantic mutation engine to inject administrative attributes into captured requests:
-1. Call `test_mass_assignment` with automated privilege elevation:
-   ```python
-   test_mass_assignment(
-       request_id="<caido_request_id>",
-       auto_elevate=True
-   )
-   ```
-   - Automatically injects: `{"role": "admin", "isAdmin": true, "tier": "enterprise", "verified": true, "permissions": ["*"]}`.
-   - Compares baseline vs mutated response, checks for reflection or persistence, and auto-records confirmed vectors to exploit primitives.
+### Step 2: Mass Assignment Probing via Custom Scripts
+Write a custom Python script in `/workspace` or use `repeat_request` to inject administrative attributes:
+1. Inject common privilege escalation attributes:
+   `{"role": "admin", "isAdmin": true, "tier": "enterprise", "verified": true, "permissions": ["*"]}`
 2. For domain-specific business fields (e.g. credits, tenant ID):
-   ```python
-   test_mass_assignment(
-       request_id="<caido_request_id>",
-       custom_fields={
-           "tenant_id": "target_tenant_uuid",
-           "plan": "unlimited",
-           "seat_count": 999
-       }
-   )
-   ```
+   `{"tenant_id": "target_tenant_uuid", "plan": "unlimited", "seat_count": 999}`
 
 ### Step 3: Nested & Bracket Notation Probing
 If top-level JSON fields are rejected or filtered:
@@ -110,9 +94,9 @@ If top-level JSON fields are rejected or filtered:
 
 ### Step 4: JSON Schema Tampering & Type Juggling
 Many API controllers validate types loosely:
-1. Array-wrapping: Call `test_json_schema_tampering(request_id="...", target_parameter="role", mutation_type="array_wrap")` to send `{"role": ["admin"]}`.
-2. Null injection: Call `test_json_schema_tampering(request_id="...", target_parameter="status", mutation_type="null_injection")` to reset locks or bypass checks.
-3. HTTP Parameter Pollution: Call `test_http_parameter_pollution(request_id="...", parameter="role", probe_value="admin")` to exploit query vs body parameter precedence in API gateways.
+1. Array-wrapping: Send `{"role": ["admin"]}` via custom script or `repeat_request`.
+2. Null injection: Send `{"status": null}` to reset locks or bypass checks.
+3. HTTP Parameter Pollution: Send duplicate parameters (`?role=user&role=admin`) to exploit parameter precedence in API gateways.
 
 ### Step 5: Verification of Persisted State
 1. Execute a subsequent `GET` request as the modified user (e.g. `GET /api/v1/users/me` or view settings page).

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from agents import RunContextWrapper, function_tool
 
-from metis.skills import load_skills, validate_requested_skills
+from metis.skills import load_skills, normalize_skill_name, resolve_related_skills, validate_requested_skills
 
 
 @function_tool(timeout=10)
@@ -28,8 +28,10 @@ async def load_skill(ctx: RunContextWrapper, skills: list[str]) -> str:
     err = validate_requested_skills(requested)
     if err:
         return f"load_skill: {err}"
+    normalized = [normalize_skill_name(s) or s for s in requested]
+    expanded = resolve_related_skills(normalized, max_skills=3)
     context = ctx.context if isinstance(ctx.context, dict) else {}
-    contents = load_skills(requested, supports_images=context.get("supports_images", True))
+    contents = load_skills(expanded, supports_images=context.get("supports_images", True))
     if not contents:
         return "load_skill: no content loaded for requested skills."
     coordinator = context.get("coordinator")

@@ -102,12 +102,12 @@ Where state invariants rely on "check-then-act" sequences (e.g. checking coupon 
 
 ### Step 5: Mass Assignment & Feature Flag Inversion
 Modern web frameworks often bind JSON request bodies directly to internal database models:
-1. Call `test_mass_assignment(request_id="...", auto_elevate=True)` on profile updates, signup, and checkout endpoints.
+1. Inject privileged parameters on profile updates, signup, and checkout endpoints via custom scripts or `repeat_request`.
 2. Inject domain-specific business flags:
    - `{"tier": "enterprise", "plan": "unlimited", "is_trial": false}`
    - `{"discount_percent": 100, "status": "approved", "verified": true}`
    - `{"credits": 999999, "max_seats": 500}`
-3. Use `test_json_schema_tampering(request_id="...", target_parameter="quantity", mutation_type="array_wrap")` or `null_injection` to bypass sanity validation.
+3. Use JSON schema tampering (array-wrap `{"quantity": [1]}`, `null`, or NoSQL operators) via custom scripts or `repeat_request` to bypass validation.
 
 ### Step 6: Multi-Tenant Workspace & Role Bleed
 Test whether business actions can be executed across organization boundaries:
@@ -125,7 +125,7 @@ When API gateways or WAFs reject tampered business payloads:
 2. **HTTP Verb Tunneling**:
    - If `PUT /api/orders/101` is blocked, test `POST /api/orders/101` with header `X-HTTP-Method-Override: PUT` or `?_method=PUT`.
 3. **HTTP Parameter Pollution (HPP)**:
-   - Call `test_http_parameter_pollution(request_id=..., parameter="price", probe_value="0.00")` to test whether backend ORM binders take the attacker's value over sanitized gateway values.
+   - Test HTTP parameter pollution via custom scripts or `repeat_request` to test whether backend ORM binders take the attacker's value over sanitized gateway values.
 4. **Schema Oracle Auto-Repair**:
    - When receiving `400 Bad Request` or `422 Unprocessable Entity` on custom/tampered requests, invoke `adapt_400_request(request_id)` to auto-parse backend validation errors and repair required fields.
 

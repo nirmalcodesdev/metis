@@ -77,6 +77,7 @@ def build_leaf_worker_brief(
     endpoint_surface: str | None = None,
     http_method: str | None = None,
     sample_request_ids: list[str] | None = None,
+    skills: list[str] | None = None,
 ) -> str:
     """Build a compact, clean-slate structured briefing for an endpoint Leaf Worker."""
     lines = [
@@ -91,6 +92,8 @@ def build_leaf_worker_brief(
         lines.append(f"HTTP Method: {http_method}")
     if sample_request_ids:
         lines.append(f"Sample Caido Request IDs: {', '.join(sample_request_ids)}")
+    if skills:
+        lines.append(f"Loaded Specialist Skills: {', '.join(skills)}")
 
     try:
         from metis.tools.principals.tools import list_principals  # noqa: PLC0415
@@ -621,6 +624,7 @@ def child_initial_input(
     parent_id: str,
     task: str,
     parent_history: list[Any],
+    skills: list[str] | None = None,
     max_inherited_chars: int = DEFAULT_MAX_INHERITED_CONTEXT_CHARS,
 ) -> list[dict[str, Any]]:
     """Build the initial input for a child agent as a single user message.
@@ -645,8 +649,23 @@ def child_initial_input(
         )
     else:
         # Clean-slate execution: synthesize targeted leaf worker brief
-        brief = build_leaf_worker_brief(task=task, name=name)
+        brief = build_leaf_worker_brief(task=task, name=name, skills=skills)
         parts.append(brief)
+
+    if skills:
+        skill_bullets = "\n".join(f"- {s}" for s in skills)
+        parts.append(
+            "== Assigned Specialist Skills ==\n"
+            "Your specialized domain knowledge is ACTIVE and preloaded in your system prompt:\n"
+            f"{skill_bullets}\n"
+            "You must strictly follow the offensive methodology, payloads, edge cases, and verification rules defined in your loaded skills.\n"
+            "If your mission requires guidance for any additional vulnerability class, protocol, or framework, invoke `load_skill(skills=['<skill_name>'])` as your first step before sending requests."
+        )
+    else:
+        parts.append(
+            "== Specialist Skills ==\n"
+            "No specific vulnerability skills were preloaded. If your assigned task targets a specific vulnerability class, protocol, or framework, invoke `load_skill(skills=['<skill_name>'])` on your very first turn before proceeding."
+        )
 
     parts.append(
         f"You are agent {name} ({child_id}); your parent is {parent_id}. "

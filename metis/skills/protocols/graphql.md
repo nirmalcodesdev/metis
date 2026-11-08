@@ -315,14 +315,9 @@ When field-level authorization returns `null` with dedicated errors (e.g. `UNREA
 - Check whether mutation return payloads return the unredacted object (e.g., `updateProfile(input: {...}) { user { email phone } }`).
 - Check audit logs, activity feeds, or notifications that echo user activity.
 
-### 5. Automated Harness Tool: `audit_graphql_surface`
-When assessing GraphQL endpoints, always execute the built-in powerhouse tool `audit_graphql_surface`:
-```python
-await audit_graphql_surface(
-    endpoint_url="https://app.target.com/graphql",
-    request_id="<optional_caido_req_id>",
-    test_alias_multiplexing=True,
-    test_batching=True,
-)
-```
-This runs in a single turn, checks introspection & suggestions, audits 13 standard unbound roots outside tenant chokepoints, tests alias multiplexing (10 aliases), and probes JSON array batching, returning high-signal findings indicators and candidate routes.
+### 5. GraphQL Attack Automation via Custom Scripts
+When assessing GraphQL endpoints, write a custom Python script in `/workspace` (using `httpx` or `requests`):
+- Send `{ __schema { types { name } } }` to check introspection.
+- Test candidate unbound root fields (`me`, `viewer`, `users`, `invitations`, `organizations`).
+- Test alias multiplexing (e.g. 10 aliased mutations in a single query).
+- Probe JSON array query batching (`[{"query": "..."}, {"query": "..."}]`).

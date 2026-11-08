@@ -35,7 +35,6 @@ evidence, and document horizontal, vertical, and cross-tenant IDOR vulnerabiliti
 4. **Use Built-In Metis Principal Vault & ERG Tools**:
    - Query `list_principals()` to retrieve stored credentials across personas.
    - Populate the **Entity Relationship Graph (ERG)**: Call `record_principal_entity(principal_name="user_b", entity_type="invoice", entity_id="inv_123")` for owner resources, and for attacker resources. This automatically registers private IDs as canaries and maps cross-tenant entity pairs.
-   - Use `audit_access_matrix(request_ids=[...], owner_principal="user_b", attacker_principal="user_a", substitute_entities=True)`: Audits candidate endpoints in batch across authenticated sessions. Setting `substitute_entities=True` automatically executes omni-zone ID substitution across URL paths, queries, custom headers, and JSON bodies.
    - Use `replay_across_principals(request_id=..., owner_principal="user_b", attacker_principal="user_a", substitute_entities=True)` for detailed single-request deep dives with automatic anti-CSRF token synchronization and canary leak detection.
    - Capture Caido `http_exchange_ids` for owner baseline and attacker probes to attach to `create_vulnerability_report`.
 
@@ -125,7 +124,7 @@ references:
 
 ### Step 5: GraphQL BOLA & Unbound Root Auditing
 GraphQL applications frequently enforce authorization on top-level REST routes while resolvers in GraphQL accept arbitrary IDs:
-1. **Audit GraphQL Surface**: Call `audit_graphql_surface(endpoint_url="https://target.com/graphql", request_id="...")` to detect introspection, field suggestions, and accessible unbound root queries (`viewer`, `user(id: ...)`, `invoice(id: ...)`).
+1. **Test GraphQL Surface**: Test introspection queries or candidate root fields in custom scripts or via `repeat_request` to detect field suggestions and accessible unbound root queries (`viewer`, `user(id: ...)`, `invoice(id: ...)`).
 2. **GraphQL IDOR Queries**: Replay queries supplying `user_a`'s entity ID using `user_b`'s authentication token:
    ```graphql
    query {
@@ -169,8 +168,8 @@ When naive object-level authorization checks block direct replacement, test comm
 - **Source Map Route Mining**: Call `harvest_source_maps(script_url=...)` on client `.js` bundles to unpack original TypeScript sources, exposing unlinked IDOR routes (`/api/v1/workspaces/{id}/audit_logs`), hidden parameter keys, and UUID schemas that standard crawlers miss.
 
 ### 3. Automated Semantic Mutation & Array Smuggling
-- **Automated HTTP Parameter Pollution**: Use `test_http_parameter_pollution(request_id=..., parameter="id", probe_value="1001")` to test query vs body parameter precedence and bypass authorization gateways.
-- **JSON Schema Tampering & Array Wrapping**: Use `test_json_schema_tampering(request_id=..., target_parameter="id", mutation_type="array_wrap")` to send `{"id": [1001]}`. Many frameworks bypass authorization middleware when receiving an array while the database query executes `WHERE id IN (...)`.
+- **HTTP Parameter Pollution**: Test query vs body parameter precedence (`?id=1002&id=1001`) via custom script or `repeat_request` to bypass authorization gateways.
+- **JSON Schema Tampering & Array Wrapping**: Send `{"id": [1001]}` via custom script or `repeat_request`. Many frameworks bypass authorization middleware when receiving an array while the database query executes `WHERE id IN (...)`.
 - **Batch & Bulk Endpoints**: Test `{"ids": [1002, 1001]}` where authorization middleware only checks ownership of the first element (`1002`) while the worker processes all entries.
 
 ### 4. Case Variation & Composite Keys

@@ -232,7 +232,7 @@ rules apply to every class:
   differential between the attack request and a control request. A 200 with
   a byte-identical body to baseline is a non-event; an initial 403 on an attack
   confirms a restricted route exists. However, an endpoint cannot be marked
-  `ruled_out` on a single 403 until the 4-quadrant bypass suite (`test_403_bypass`)
+  `ruled_out` on a single 403 until custom 4-quadrant bypass scripts
   has tested path normalization desyncs (`;`, `//`, `/%2e/`), proxy trust headers
   (`X-Original-URL`, `X-Forwarded-For`), verb tampering, and client context.
 - **Statistics for timing claims.** A timing oracle needs interleaved

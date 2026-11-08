@@ -119,29 +119,16 @@ Never review minified frontend JavaScript bundles manually line by line:
    - Extracts all `dom_xss_sinks` (e.g. `innerHTML`, `dangerouslySetInnerHTML`, `eval`) and `postmessage_handlers` with code snippets.
 3. Call `harvest_source_maps(script_url=...)` to unpack original TypeScript sources, exposing unminified component code and route handlers that process URL search params.
 
-### Step 2: High-Signal Parameter Fuzzing via `fuzz_parameter`
-Use Metis's automated differential fuzzing tool to test input parameters across query, body, or JSON:
-1. Call `fuzz_parameter`:
-   ```python
-   fuzz_parameter(
-       request_id="<caido_request_id>",
-       parameter_name="query",
-       parameter_location="query",
-       vulnerability_classes=["xss", "prototype_pollution"]
-   )
-   ```
-2. The tool fires context-breaking tags, attribute breakouts, and prototype pollution probes (`__proto__[metis_polluted]`), automatically detecting unencoded reflections and WAF blockage.
+### Step 2: High-Signal Parameter Probing via Custom Scripts
+Write a tailored Python script in `/workspace` (using `httpx` or `requests`) to test input parameters across query, body, or JSON:
+1. Precision probes:
+   - Inject benign context-breaking tags and attribute breakouts (`"`, `'`, `<`, `>`, `{{`, `${{`).
+   - Probe prototype pollution (`__proto__[metis_polluted]`).
+   - Check unencoded reflections and context escapes with minimal WAF friction.
 
 ### Step 3: WAF Evasion & Payload Mutation
-If `repeat_request` returns `blocked_by_waf: true` or a `403 Forbidden` response:
-1. Call `generate_waf_evasion_variants`:
-   ```python
-   generate_waf_evasion_variants(
-       payload="<svg onload=document.title='METIS_XSS_VERIFIED'>",
-       vulnerability_type="xss",
-       target_waf="Cloudflare"  # or AWS WAF / Akamai if detected
-   )
-   ```
+If a WAF returns `blocked_by_waf: true` or a `403 Forbidden` response:
+1. Craft context-specific evasion variants in your custom scripts (HTML entities, event handlers `onloadstart`, string decoding `String.fromCharCode`).
 2. Replay variants using:
    - **Alternative Delimiters**: `<svg/onload=...>`, `<svg	onload=...>`
    - **Entity / Unicode Encoding in Attributes**: `" onfocus="&#x64;&#x6f;&#x63;&#x75;&#x6d;&#x65;&#x6e;&#x74;...`

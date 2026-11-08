@@ -48,19 +48,10 @@ As an autonomous penetration testing agent, your objective is to discover, safel
 
 ## 2. Autonomous Testing Methodology & Tool Orchestration
 
-### Step 1: Automated Differential Fuzzing via `fuzz_parameter`
-Never fire generic payloads manually across dozens of parameters:
-1. Call `fuzz_parameter` on candidate parameters:
-   ```python
-   fuzz_parameter(
-       request_id="<caido_request_id>",
-       parameter_name="host",
-       parameter_location="query",
-       vulnerability_classes=["cmd_injection", "ssti", "argument_injection"]
-   )
-   ```
-2. **What `fuzz_parameter` Executes**:
-   - Shell Delimiters: `;`, `|`, `&&`, `$()`, ```` ` ```` with canary probes.
+### Step 1: Targeted Differential Fuzzing via Custom Scripts
+Never fire generic scanner payloads across parameters. Write a custom Python script in `/workspace` (using `httpx` or `requests`) to test candidate parameters with full control:
+1. Precision probes:
+   - Shell Delimiters: `;`, `|`, `&&`, `$()`, ```` ` ```` with unique canary echoes.
    - Subshell Arithmetic: `$(echo $((7919*8191)))` checking for `64864529`.
    - SSTI Math Probes: `{{77*88}}`, `${77*88}`, `#{77*88}`, `<%= 77*88 %>` checking for `6776` or `49`.
    - CLI Flags: `--help`, `--version` checking for command usage output.
@@ -143,8 +134,8 @@ In Node.js applications that merge user-supplied JSON:
 ## 3. Defense Evasion & WAF Bypasses
 
 When edge WAFs (Cloudflare, AWS WAF, Akamai) detect command strings:
-1. **WAF Mutation Engine**:
-   Call `generate_waf_evasion_variants(payload="; echo 64864529 ;", vulnerability_type="rce")`.
+1. **WAF Mutation & Evasion**:
+   Craft evasion variants in your custom scripts (e.g. quote insertion `e'c'ho`, wildcard execution `/???/c?t`, concatenation).
 2. **Whitespace Evasion**:
    - Use `${IFS}`: `echo${IFS}$((7919*8191))`
    - Use Bash Brace Expansion: `{echo,64864529}`

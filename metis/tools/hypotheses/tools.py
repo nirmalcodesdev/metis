@@ -273,7 +273,7 @@ def _validate_ruled_out_evidence(
         "audit_",
         "canned tool returned false",
         "is_vulnerable: false",
-        "fuzz_parameter returned no anomalies",
+        "shallow test returned no anomalies",
         "tool found nothing",
         "scan showed clean",
     )

@@ -27,7 +27,6 @@ from metis.tools.principals.gateway import (
 )
 from metis.tools.principals.tools import (
     analyze_differential_responses,
-    audit_access_matrix,
     classify_waf_or_session_expiry,
     clear_principals,
     compute_totp,
@@ -46,7 +45,6 @@ from metis.tools.principals.tools import (
     resolve_session_for_origin,
     restore_principals_snapshot,
     seed_principal_workflow_traffic,
-    test_relational_idor,
 )
 
 
@@ -56,7 +54,6 @@ __all__ = [
     "SessionKeepAliveManager",
     "add_entity",
     "analyze_differential_responses",
-    "audit_access_matrix",
     "build_encoded_id_variants",
     "classify_waf_or_session_expiry",
     "clear_erg",
@@ -92,5 +89,4 @@ __all__ = [
     "restore_principals_snapshot",
     "seed_principal_workflow_traffic",
     "substitute_omni_zone_ids",
-    "test_relational_idor",
 ]

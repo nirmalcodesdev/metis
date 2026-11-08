@@ -205,7 +205,7 @@ Enterprise WAFs (AWS WAF, Cloudflare) scan for the literal string `<!DOCTYPE` or
   )
   ```
   Most XML parsers automatically decode UTF-16, UTF-16BE, or EBCDIC based on byte order marks (BOM), while edge WAFs failing to decode the multi-byte stream pass the payload uninspected.
-- Call `generate_waf_evasion_variants(payload=raw_xml, vulnerability_type="xxe")` to test parameter entity indirection and parameter wrappers.
+- Test parameter entity indirection, UTF-16 encodings, and external DTD wrappers in your custom Python scripts in `/workspace`.
 
 ### 3. Deterministic File Extraction Verification
 - When extracting local system files via reflected XML endpoints:

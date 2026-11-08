@@ -649,7 +649,7 @@ def detect_waf_block(
                 "2) Call harvest_browser_telemetry_cookies to solve cf_clearance challenge, "
                 "3) If Turnstile is present call wait_for_user, "
                 "4) Use repeat_request(transmute_zone='multipart') or "
-                "generate_waf_evasion_variants."
+                "custom evasion mutations in your test scripts."
             )
     # AWS WAF
     if not waf_name and (
@@ -682,7 +682,7 @@ def detect_waf_block(
             "2) Call harvest_browser_telemetry_cookies to solve _abck sensor token, "
             "3) If CAPTCHA is present call wait_for_user, "
             "4) Use repeat_request(transmute_zone='multipart') or "
-            "generate_waf_evasion_variants."
+            "custom evasion mutations in your test scripts."
         )
     # Imperva / Incapsula
     if not waf_name and (
@@ -721,11 +721,11 @@ def detect_waf_block(
             actions = [
                 "discover_origin_ip",
                 "harvest_browser_telemetry_cookies",
-                "generate_waf_evasion_variants",
+                "custom_script_evasion",
             ]
         elif "AWS" in waf_name or "Imperva" in waf_name or "F5" in waf_name:
             actions = [
-                "generate_waf_evasion_variants",
+                "custom_script_evasion",
                 "repeat_request(transmute_zone='multipart')",
             ]
         return {

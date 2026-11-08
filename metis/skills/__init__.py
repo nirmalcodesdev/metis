@@ -221,6 +221,208 @@ def get_available_skills() -> dict[str, list[dict[str, str]]]:
     return grouped
 
 
+_SKILL_ALIASES: dict[str, str] = {
+    "sqli": "sql_injection",
+    "sql": "sql_injection",
+    "jwt": "authentication_jwt",
+    "auth": "authentication_jwt",
+    "login": "authentication_jwt",
+    "session": "authentication_jwt",
+    "mfa": "mfa_bypass",
+    "2fa": "mfa_bypass",
+    "otp": "mfa_bypass",
+    "totp": "mfa_bypass",
+    "oauth": "oauth",
+    "sso": "oauth",
+    "lfi": "path_traversal_lfi_rfi",
+    "rfi": "path_traversal_lfi_rfi",
+    "traversal": "path_traversal_lfi_rfi",
+    "path_traversal": "path_traversal_lfi_rfi",
+    "race": "race_conditions",
+    "concurrency": "race_conditions",
+    "race_condition": "race_conditions",
+    "bola": "idor",
+    "bfla": "broken_function_level_authorization",
+    "access_control": "idor",
+    "authz": "idor",
+    "cmdi": "rce",
+    "command_injection": "rce",
+    "code_execution": "rce",
+    "file_upload": "insecure_file_uploads",
+    "upload": "insecure_file_uploads",
+    "deserialization": "insecure_deserialization",
+    "proto": "prototype_pollution",
+    "proto_pollution": "prototype_pollution",
+    "redirect": "open_redirect",
+    "smuggling": "http_request_smuggling",
+    "timing": "crypto_timing_oracles",
+    "timing_attack": "crypto_timing_oracles",
+    "recon": "asset_discovery",
+    "discovery": "asset_discovery",
+    "chain": "attack_chaining",
+    "chaining": "attack_chaining",
+    "api": "api_spec_testing",
+    "api_spec": "api_spec_testing",
+    "graphql": "graphql",
+    "gql": "graphql",
+    "waf": "403_waf_bypass",
+    "403": "403_waf_bypass",
+    "waf_bypass": "403_waf_bypass",
+    "cors": "cors_misconfiguration",
+    "csrf": "csrf",
+    "xsrf": "csrf",
+    "mass_assign": "mass_assignment",
+    "subdomain": "subdomain_takeover",
+}
+
+_SKILL_KEYWORD_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(idor|bola|horizontal privilege escalation|broken object|object level auth|access control|authz)\b", re.I), "idor"),
+    (re.compile(r"\b(bfla|vertical privilege escalation|broken function level|function level auth)\b", re.I), "broken_function_level_authorization"),
+    (re.compile(r"\b(sqli|sql injection|blind sql|union based sql|time based sql|sql)\b", re.I), "sql_injection"),
+    (re.compile(r"\b(xss|cross site scripting|stored xss|reflected xss|dom xss)\b", re.I), "xss"),
+    (re.compile(r"\b(jwt|json web token|bearer token|auth|authentication|login|signup|credential|session token|password reset|account takeover|ato)\b", re.I), "authentication_jwt"),
+    (re.compile(r"\b(mfa|2fa|otp|totp|multi factor|two factor|authenticator)\b", re.I), "mfa_bypass"),
+    (re.compile(r"\b(oauth|sso|single sign on|openid|oidc)\b", re.I), "oauth"),
+    (re.compile(r"\b(ssrf|server side request forgery|internal metadata|instance metadata)\b", re.I), "ssrf"),
+    (re.compile(r"\b(rce|remote code execution|command injection|shell injection|code injection|cmdi)\b", re.I), "rce"),
+    (re.compile(r"\b(business logic|workflow bypass|price tampering|currency tampering|negative amount)\b", re.I), "business_logic"),
+    (re.compile(r"\b(race condition|race burst|concurrency|limit exhaustion|double spend)\b", re.I), "race_conditions"),
+    (re.compile(r"\b(mass assignment|parameter injection|over posting|attribute tampering)\b", re.I), "mass_assignment"),
+    (re.compile(r"\b(path traversal|directory traversal|lfi|rfi|local file inclusion|file download|traversal)\b", re.I), "path_traversal_lfi_rfi"),
+    (re.compile(r"\b(file upload|arbitrary upload|upload bypass|insecure upload|avatar upload|upload)\b", re.I), "insecure_file_uploads"),
+    (re.compile(r"\b(graphql|gql|introspection query|graphql injection)\b", re.I), "graphql"),
+    (re.compile(r"\b(403 bypass|waf bypass|forbidden bypass|header spoofing|waf)\b", re.I), "403_waf_bypass"),
+    (re.compile(r"\b(cors|cross origin resource sharing|origin reflection)\b", re.I), "cors_misconfiguration"),
+    (re.compile(r"\b(csrf|xsrf|cross site request forgery)\b", re.I), "csrf"),
+    (re.compile(r"\b(open redirect|unvalidated redirect|url redirect|redirect)\b", re.I), "open_redirect"),
+    (re.compile(r"\b(nosql|nosql injection|mongodb|couchdb)\b", re.I), "nosql_injection"),
+    (re.compile(r"\b(ssti|server side template injection|template injection|jinja|mako|freemarker)\b", re.I), "ssti"),
+    (re.compile(r"\b(xxe|xml external entity|xml entity injection)\b", re.I), "xxe"),
+    (re.compile(r"\b(prototype pollution|proto pollution|object prototype)\b", re.I), "prototype_pollution"),
+    (re.compile(r"\b(request smuggling|http smuggling|desync|cl te|te cl)\b", re.I), "http_request_smuggling"),
+    (re.compile(r"\b(cache poisoning|web cache poisoning|cache deception)\b", re.I), "cache_poisoning"),
+    (re.compile(r"\b(subdomain takeover|cname takeover|dangling dns)\b", re.I), "subdomain_takeover"),
+    (re.compile(r"\b(deserialization|insecure deserialization|pickle|marshaling)\b", re.I), "insecure_deserialization"),
+    (re.compile(r"\b(timing oracle|crypto timing|timing attack)\b", re.I), "crypto_timing_oracles"),
+    (re.compile(r"\b(api spec|openapi|swagger|api testing|api endpoints)\b", re.I), "api_spec_testing"),
+    (re.compile(r"\b(chain|chaining|attack chain|exploit chain)\b", re.I), "attack_chaining"),
+    (re.compile(r"\b(recon|discovery|scout|subdomain|crawl|spider|fingerprint)\b", re.I), "asset_discovery"),
+    (re.compile(r"\b(header injection|crlf injection|host header)\b", re.I), "header_injection"),
+    (re.compile(r"\b(info disclosure|information disclosure|data leak|sensitive data)\b", re.I), "information_disclosure"),
+)
+
+
+def normalize_skill_name(skill_name: str) -> str | None:
+    """Normalize a skill name, resolving known aliases to canonical skill names."""
+    if not isinstance(skill_name, str):
+        return None
+    cleaned = skill_name.strip().lower()
+    if not cleaned:
+        return None
+    available = get_all_skill_names()
+    available_keys = _get_all_skill_keys()
+    if cleaned in available or cleaned in available_keys:
+        return cleaned
+    bare = cleaned.split("/")[-1]
+    if bare in _SKILL_ALIASES:
+        canonical = _SKILL_ALIASES[bare]
+        if canonical in available or canonical in available_keys:
+            return canonical
+    return None
+
+
+RELATED_SKILLS_MAP: dict[str, list[str]] = {
+    # Access Control & Authorization
+    "idor": ["broken_function_level_authorization", "mass_assignment"],
+    "broken_function_level_authorization": ["idor", "mass_assignment"],
+    "mass_assignment": ["idor", "business_logic"],
+
+    # Authentication & Session
+    "authentication_jwt": ["mfa_bypass", "oauth", "account_takeover"],
+    "account_takeover": ["authentication_jwt", "mfa_bypass", "oauth"],
+    "mfa_bypass": ["authentication_jwt", "race_conditions"],
+    "oauth": ["authentication_jwt", "open_redirect"],
+
+    # Injection & RCE
+    "sql_injection": ["nosql_injection"],
+    "nosql_injection": ["sql_injection"],
+    "rce": ["argument_injection", "ssrf"],
+    "argument_injection": ["rce"],
+    "ssti": ["rce"],
+    "xxe": ["ssrf", "path_traversal_lfi_rfi"],
+
+    # Client-Side & DOM
+    "xss": ["cors_misconfiguration", "browser_security"],
+    "cors_misconfiguration": ["xss", "csrf"],
+    "csrf": ["cors_misconfiguration"],
+    "prototype_pollution": ["xss", "rce"],
+    "browser_security": ["xss", "cors_misconfiguration"],
+
+    # SSRF & Networking
+    "ssrf": ["open_redirect", "403_waf_bypass"],
+    "open_redirect": ["ssrf", "oauth"],
+    "403_waf_bypass": ["header_injection"],
+    "http_request_smuggling": ["403_waf_bypass", "cache_poisoning"],
+    "cache_poisoning": ["http_request_smuggling", "header_injection"],
+
+    # Business Logic & Concurrency
+    "business_logic": ["race_conditions", "mass_assignment"],
+    "race_conditions": ["business_logic", "mfa_bypass"],
+
+    # Files & Storage
+    "path_traversal_lfi_rfi": ["insecure_file_uploads"],
+    "insecure_file_uploads": ["path_traversal_lfi_rfi", "rce"],
+
+    # APIs & Specs
+    "api_spec_testing": ["shadow_api", "mass_assignment"],
+    "shadow_api": ["api_spec_testing", "asset_discovery"],
+    "graphql": ["asset_discovery", "nosql_injection"],
+
+    # Chaining & Recon
+    "attack_chaining": ["ssrf", "open_redirect", "idor"],
+    "asset_discovery": ["subdomain_takeover", "api_spec_testing"],
+}
+
+
+def resolve_related_skills(skills: list[str], max_skills: int = 3) -> list[str]:
+    """Expand skills with closely related, synergistic skills (two or more, up to max_skills)."""
+    expanded: list[str] = []
+    seen: set[str] = set()
+
+    for s in skills:
+        norm = normalize_skill_name(s) or s
+        if norm not in seen:
+            expanded.append(norm)
+            seen.add(norm)
+            if len(expanded) >= max_skills:
+                return expanded
+
+    for s in list(expanded):
+        for rel in RELATED_SKILLS_MAP.get(s, []):
+            if rel not in seen:
+                expanded.append(rel)
+                seen.add(rel)
+                if len(expanded) >= max_skills:
+                    return expanded
+
+    return expanded
+
+
+def infer_skills_from_context(name: str, task: str, max_skills: int = 3) -> list[str]:
+    """Infer the most relevant specialist skills and their related synergistic skills from context."""
+    combined = f"{name or ''} {task or ''}".strip()
+    if not combined:
+        return []
+    matched: list[str] = []
+    available = get_all_skill_names()
+    for pattern, skill in _SKILL_KEYWORD_PATTERNS:
+        if skill in available and pattern.search(combined) and skill not in matched:
+            matched.append(skill)
+            if len(matched) >= max_skills:
+                break
+    return resolve_related_skills(matched, max_skills=max_skills)
+
+
 def validate_requested_skills(skill_list: list[str], max_skills: int = 5) -> str | None:
     """Validate a list of user-passed skill names.
 
@@ -236,9 +438,13 @@ def validate_requested_skills(skill_list: list[str], max_skills: int = 5) -> str
         return None
     available = get_all_skill_names()
     available_keys = _get_all_skill_keys()
-    invalid = sorted({s for s in skill_list if s not in available and s not in available_keys})
+    invalid: list[str] = []
+    for s in skill_list:
+        normalized = normalize_skill_name(s)
+        if normalized is None and s not in available and s not in available_keys:
+            invalid.append(s)
     if invalid:
-        return f"Invalid skill name(s): {invalid}. Available skills: {sorted(available)}"
+        return f"Invalid skill name(s): {sorted(set(invalid))}. Available skills: {sorted(available)}"
     ambiguous = sorted({s for s in skill_list if "/" not in s} & _get_ambiguous_skill_names())
     if ambiguous:
         return (
@@ -283,7 +489,8 @@ def load_skills(skill_names: list[str], *, supports_images: bool = True) -> dict
         return {}
 
     skill_content: dict[str, str] = {}
-    for skill_name in skill_names:
+    for raw_skill_name in skill_names:
+        skill_name = normalize_skill_name(raw_skill_name) or raw_skill_name
         candidates = _candidate_skill_files(skill_name)
         if not candidates:
             logger.warning("Skill not found: %s", skill_name)

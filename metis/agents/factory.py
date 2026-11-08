@@ -18,6 +18,7 @@ from agents.tool import CustomTool, FunctionTool, Tool
 from pydantic import ValidationError
 
 from metis.agents.prompt import render_system_prompt
+from metis.skills import infer_skills_from_context, normalize_skill_name, resolve_related_skills
 from metis.config import load_settings
 from metis.config.tool_call_arguments import describe_malformed_arguments
 from metis.core.stall_detector import get_global_stall_tracker
@@ -29,13 +30,6 @@ from metis.tools.agents_graph.tools import (
     view_agent_graph,
     wait_for_agents,
     configure_hunt_clock,
-)
-from metis.tools.ato.tools import (
-    audit_cors_surface,
-    audit_jwt_attacks,
-    audit_mfa_flow,
-    audit_oauth_sso_flow,
-    audit_password_reset_flow,
 )
 from metis.tools.callbacks.tools import check_callback_hits, configure_callback_endpoint
 from metis.tools.coverage.tools import list_coverage, record_coverage, update_coverage
@@ -78,7 +72,6 @@ from metis.tools.principals import (
 from metis.tools.email.tools import check_mailbox
 from metis.tools.proxy_manager.tools import manage_proxy
 from metis.tools.principals.tools import (
-    audit_access_matrix,
     evaluate_differential_access,
     generate_totp_code,
     harvest_erg_from_traffic,
@@ -88,31 +81,16 @@ from metis.tools.principals.tools import (
     register_principal,
     replay_across_principals,
     seed_principal_workflow_traffic,
-    test_relational_idor,
 )
-from metis.tools.proxy.bypass_403 import test_403_bypass
 from metis.tools.proxy.origin_discovery import (
     discover_origin_ip,
     harvest_browser_telemetry_cookies,
 )
-from metis.tools.proxy.rce_sspp import (
-    audit_renderer_and_upload_sinks,
-    audit_sspp_surface,
-)
 from metis.tools.proxy.schema_oracle import adapt_400_request
-from metis.tools.proxy.semantic_mutations import (
-    test_http_parameter_pollution,
-    test_json_schema_tampering,
-    test_mass_assignment,
-)
 from metis.tools.proxy.source_maps import harvest_source_maps
 from metis.tools.proxy.tools import (
-    audit_graphql_surface,
-    audit_ssrf_boundary,
     discover_api_surface,
     extract_endpoints_from_js,
-    fuzz_parameter,
-    generate_waf_evasion_variants,
     list_requests,
     list_sitemap,
     repeat_request,
@@ -121,7 +99,6 @@ from metis.tools.proxy.tools import (
     view_sitemap_entry,
 )
 from metis.tools.race.tools import (
-    audit_business_logic_invariants,
     send_race_burst,
 )
 from metis.tools.reporting.tool import (
@@ -153,10 +130,6 @@ from metis.tools.validators.tools import (
 )
 from metis.tools.wait_for_user.tool import wait_for_user
 from metis.tools.web_search.tool import web_get_contents, web_search
-from metis.tools.xss.tools import (
-    audit_stored_and_blind_xss,
-    trace_dom_xss_sinks,
-)
 
 
 if TYPE_CHECKING:
@@ -389,26 +362,8 @@ def _function_tool_with_error_result(tool: FunctionTool) -> FunctionTool:
 _OFFENSIVE_STALL_GUARDED_TOOLS: frozenset[str] = frozenset(
     {
         "repeat_request",
-        "fuzz_parameter",
-        "test_mass_assignment",
-        "test_json_schema_tampering",
-        "test_http_parameter_pollution",
-        "test_403_bypass",
-        "test_relational_idor",
         "replay_across_principals",
         "send_race_burst",
-        "audit_access_matrix",
-        "audit_ssrf_boundary",
-        "audit_oauth_sso_flow",
-        "audit_password_reset_flow",
-        "audit_cors_surface",
-        "audit_jwt_attacks",
-        "audit_mfa_flow",
-        "trace_dom_xss_sinks",
-        "audit_stored_and_blind_xss",
-        "audit_sspp_surface",
-        "audit_renderer_and_upload_sinks",
-        "audit_business_logic_invariants",
     }
 )
 
@@ -812,7 +767,6 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     generate_totp_code,
     evaluate_differential_access,
     replay_across_principals,
-    audit_access_matrix,
     record_principal_entity,
     list_principal_entities,
     map_entity_relationship,
@@ -842,34 +796,15 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     list_requests,
     view_request,
     repeat_request,
-    fuzz_parameter,
-    test_mass_assignment,
-    test_json_schema_tampering,
-    test_http_parameter_pollution,
-    test_403_bypass,
     adapt_400_request,
     discover_api_surface,
-    audit_graphql_surface,
-    audit_ssrf_boundary,
     extract_endpoints_from_js,
     harvest_source_maps,
-    generate_waf_evasion_variants,
     discover_origin_ip,
     harvest_browser_telemetry_cookies,
     harvest_erg_from_traffic,
     seed_principal_workflow_traffic,
     refresh_principal_session,
-    test_relational_idor,
-    audit_oauth_sso_flow,
-    audit_password_reset_flow,
-    audit_cors_surface,
-    audit_jwt_attacks,
-    audit_mfa_flow,
-    trace_dom_xss_sinks,
-    audit_stored_and_blind_xss,
-    audit_sspp_surface,
-    audit_renderer_and_upload_sinks,
-    audit_business_logic_invariants,
     list_sitemap,
     view_sitemap_entry,
     scope_rules,
@@ -945,25 +880,8 @@ _COORDINATOR_EXCLUDED_TOOLS: frozenset[str] = frozenset(
         "update_vulnerability_report",
         "delete_vulnerability_report",
         "repeat_request",
-        "fuzz_parameter",
-        "test_mass_assignment",
-        "test_json_schema_tampering",
-        "test_http_parameter_pollution",
-        "test_403_bypass",
         "adapt_400_request",
         "replay_across_principals",
-        "audit_access_matrix",
-        "test_relational_idor",
-        "audit_oauth_sso_flow",
-        "audit_password_reset_flow",
-        "audit_cors_surface",
-        "audit_jwt_attacks",
-        "audit_mfa_flow",
-        "trace_dom_xss_sinks",
-        "audit_stored_and_blind_xss",
-        "audit_sspp_surface",
-        "audit_renderer_and_upload_sinks",
-        "audit_business_logic_invariants",
         "send_race_burst",
     }
 )
@@ -1082,11 +1000,17 @@ def build_metis_agent(
             ``validation``, ``reporting``, ``general``, or ``auto``).
     """
     resolved_role = infer_agent_role(name, explicit_role=role)
+    resolved_skills = list(skills) if skills is not None else []
+    if not is_root and not resolved_skills:
+        resolved_skills = infer_skills_from_context(name=name, task="")
+    resolved_skills = [normalize_skill_name(s) or s for s in resolved_skills]
+    resolved_skills = resolve_related_skills(resolved_skills, max_skills=3)
+
     if instructions_override is not None:
         instructions = instructions_override
     else:
         instructions = render_system_prompt(
-            skills=skills,
+            skills=resolved_skills,
             scan_mode=scan_mode,
             is_whitebox=is_whitebox,
             is_root=is_root,
@@ -1131,7 +1055,7 @@ def build_metis_agent(
         "root" if is_root else "child",
         name,
         resolved_role or "default",
-        len(skills or []),
+        len(resolved_skills),
         len(tools),
         scan_mode,
         is_whitebox,

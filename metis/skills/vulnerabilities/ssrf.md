@@ -105,14 +105,8 @@ If the underlying HTTP client supports alternate protocols:
 In enterprise cloud environments, egress proxies and WAFs inspect hostnames and IP blocks. Autonomous agents must systematically apply mutation engines, zonal transmutation, and OAST verification.
 
 ### 1. Autonomous WAF Evasion Engine
-When `repeat_request` returns `blocked_by_waf: true` or an edge filter blocks an IP address:
-- Immediately invoke `generate_waf_evasion_variants`:
-  ```json
-  generate_waf_evasion_variants(
-    payload="http://127.0.0.1:80",
-    vulnerability_type="ssrf"
-  )
-  ```
+When a filter blocks standard IP addresses:
+- Craft alternative IP representations in custom scripts (decimal `http://2130706433/`, hex `http://0x7f000001/`, octal, or DNS rebinding).
 - Replay the generated evasion variants:
   - **Decimal Notation**: `http://2130706433/` (`127.0.0.1`) or `http://2852039166/` (`169.254.169.254`)
   - **Hexadecimal Notation**: `http://0x7f000001/` or `http://0xa9fea9fe/`
@@ -171,7 +165,7 @@ Differentials between the validation library and the backend HTTP client:
   2. Request metadata: `GET http://169.254.169.254/latest/meta-data/` with header `X-aws-ec2-metadata-token: <TOKEN>`.
 
 > [!TIP]
-> **Automated Parameter Fuzzing**: Call `fuzz_parameter(request_id="...", parameter_name="...", vulnerability_classes=["ssrf"])` to test IMDSv1, loopback variations, `0.0.0.0`, short IP `127.1`, IPv6 `[::1]`, and open redirects sequentially. The tool automatically correlates cloud metadata responses and anomalous internal reflections.
+> **Targeted SSRF Probing**: Write a custom Python script in `/workspace` (using `httpx` or `requests`) to test IMDSv1, loopback variations (`127.0.0.1`, `0.0.0.0`, `127.1`, `[::1]`), DNS rebinding, and open redirects sequentially.
 
 ---
 
@@ -214,16 +208,11 @@ When asset-creation events are disabled or restricted by account tier (e.g. unli
      ```json
      wait_for_user(prompt="Webhook destination validator accepted loopback/internal IP addresses (SSRF filter bypass confirmed). However, this free-tier account cannot trigger asset scan events. Please trigger an event from a licensed tenant or supply an active webhook event.")
      ```
-3. **Automated SSRF Boundary Auditing (`audit_ssrf_boundary`)**:
-   For any request parameter that accepts URLs or webhooks (e.g. `webhook_url`, `url`, `target`), call:
-   ```python
-   await audit_ssrf_boundary(
-       request_id="<caido_req_id>",
-       url_parameter_name="webhook_url",
-       parameter_location="auto",
-   )
-   ```
-   This automatically configures local OOB listeners, tests direct callback reachability, tests HTTP 302 redirect following to `http://169.254.169.254/latest/meta-data/`, and evaluates alternative IP notations (`2130706433`, `0x7f000001`, `127.0.0.1.nip.io`).
+3. **SSRF Boundary Testing via Custom Scripts**:
+   For any request parameter that accepts URLs or webhooks (e.g. `webhook_url`, `url`, `target`):
+   - Use `configure_callback_endpoint` to obtain an OOB collaborator listener.
+   - Write a custom Python script in `/workspace` to probe alternative IP notations (`2130706433`, `0x7f000001`, `127.0.0.1.nip.io`), HTTP 302 redirect following to internal metadata, and local listener URLs.
+   - Poll interactions with `check_callback_hits`.
 
 4. **Calibrated Reporting**:
    If event delivery remains blocked by licensing or environment restrictions:

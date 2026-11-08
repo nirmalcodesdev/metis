@@ -19,8 +19,8 @@ As an autonomous penetration testing agent, your objective is to discover, valid
    - **Statistical Timing Delays**: Latency $\ge \mu + 4.5\text{s}$ on sleep probes reverting to baseline on 0s control probes via `verify_timing_differential`.
    - **Database Error Sinks**: Explicit database error strings (e.g. `pg_query(): Query failed: syntax error at or near...`, `ORA-00933`).
    - **Extracted Metadata**: Database banner (`version()`, `current_user`).
-2. **Automate High-Signal Probing with `fuzz_parameter`**:
-   Call `fuzz_parameter(request_id="...", parameter_name="...", vulnerability_classes=["sqli"])`. It runs syntax probes, numeric and string boolean conditions, and union tests in parallel, scanning for database syntax errors across PostgreSQL, MySQL, SQLite, MSSQL, Oracle, and MongoDB.
+2. **Targeted Probing via Custom Scripts**:
+   Write a tailored Python script in `/workspace` (using `httpx` or `requests`) to send syntax probes, numeric and string boolean conditions, and union tests, scanning for database syntax errors across PostgreSQL, MySQL, SQLite, MSSQL, Oracle, and MongoDB.
 3. **Capture Exact HTTP Exchange IDs**:
    Always record Caido request IDs for baseline, true probe, and false probe in `http_exchange_ids` when filing `create_vulnerability_report`.
 
@@ -121,14 +121,10 @@ When query results are reflected on the page:
 
 ### 1. Autonomous WAF Evasion Engine
 When `repeat_request` reports `blocked_by_waf: true` or a `403 Forbidden` response:
-1. Call `generate_waf_evasion_variants`:
-   ```python
-   generate_waf_evasion_variants(
-       payload="' UNION SELECT 1,version()-- -",
-       vulnerability_type="sql_injection",
-       target_waf="Cloudflare"  # or AWS WAF / Akamai if detected
-   )
-   ```
+1. Craft evasion variants in your custom scripts:
+   - Comment slicing: `'/**/UNION/**/SELECT/**/1,version()-- -`
+   - Case variation: `' uNiOn SeLeCt 1,version()-- -`
+   - Double URL-encoding: `%2527%2520UNION%2520SELECT`
 2. Replay variants using:
    - **Inline Comment Slicing**: `UNION/**/SELECT` or `/*!50000SELECT*/`
    - **Hex String Literals**: `0x61646d696e` instead of `'admin'`

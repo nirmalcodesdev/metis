@@ -28,7 +28,7 @@ Account Takeover (ATO) encompasses vulnerabilities that allow an attacker to gai
 ### Methodology
 1. **Password Reset Surface Mapping**:
    - Identify the forgot-password endpoint (`/forgot-password`, `/auth/reset-password`, API mutations).
-   - Use `audit_password_reset_flow(reset_url=..., email=...)` targeting `user_c`.
+   - Test password reset flow with custom scripts or `repeat_request` targeting `user_c`.
 2. **Host Header Poisoning**:
    - Send password reset requests with manipulated host headers:
      ```http
@@ -55,7 +55,7 @@ Account Takeover (ATO) encompasses vulnerabilities that allow an attacker to gai
 
 ### Methodology
 1. **OAuth Flow Audit**:
-   - Use `audit_oauth_sso_flow(initiate_url=..., callback_url=...)`.
+   - Test OAuth/SSO flows with custom scripts or `repeat_request`.
 2. **State Parameter Integrity (OAuth CSRF)**:
    - Verify whether the authorization request includes a cryptographically random, unpredictable `state` parameter:
      `GET /oauth/authorize?client_id=...&redirect_uri=...&state=<random>`
@@ -74,7 +74,7 @@ Account Takeover (ATO) encompasses vulnerabilities that allow an attacker to gai
 
 ### Methodology
 1. **MFA Flow Audit**:
-   - Use `audit_mfa_flow(login_url=..., mfa_url=..., username=..., password=...)`.
+   - Test MFA enforcement and step-skipping with custom scripts or `repeat_request`.
 2. **Forced Browsing / Stage Skipping**:
    - Complete Step 1 (username + password). Note the intermediate session cookie or pre-MFA token.
    - Without submitting the MFA code, attempt directly accessing protected post-login endpoints (`/dashboard`, `/api/user/profile`, `/api/settings`).

@@ -89,7 +89,7 @@ Real-world high-impact vulnerabilities rarely present as standalone, unauthentic
 ### 12. HTTP Zonal Transmutation -> WAF Inspection Bypass -> Parser Execution (Critical)
 - **Component A**: High-impact injection payload (SQLi, Command Injection, LFI, SSTI) blocked by edge WAF on JSON or query string parameters.
 - **Component B**: Backend application framework supporting multiple body parsers (multipart, urlencoded, JSON).
-- **Chain Mechanic**: Mutate payload with `generate_waf_evasion_variants` and transmute request zone using `repeat_request(request_id, modifications={"transmute_zone": "multipart"})`.
+- **Chain Mechanic**: Mutate payload with custom evasion encoding and transmute request zone using `repeat_request(request_id, modifications={"transmute_zone": "multipart"})`.
 - **Impact**: Complete bypass of perimeter WAF rules and direct execution of injection payloads against backend data stores.
 
 ---

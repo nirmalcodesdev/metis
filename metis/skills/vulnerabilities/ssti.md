@@ -50,7 +50,7 @@ SSTI happens when user input reaches a template engine as syntax instead of as d
 ### Engine Fingerprinting
 
 > [!TIP]
-> **Use Automated Parameter Fuzzing**: Call `fuzz_parameter(request_id="...", parameter_name="...", vulnerability_classes=["ssti"])`. It fires `{{77*88}}`, `${77*88}`, `#{77*88}`, `<%= 77*88 %>` in parallel and automatically flags math evaluation to `6776`.
+> **Targeted Parameter Probing**: Write a custom Python script in `/workspace` (using `httpx` or `requests`) to send `{{77*88}}`, `${77*88}`, `#{77*88}`, `<%= 77*88 %>` and check for math evaluation to `6776`.
 > For deterministic reporting, verify the result using `verify_canary_or_math(probe_request_id="...", baseline_request_id="...", operand_a=77, operand_b=88)`.
 
 The classic differential probe — most engines evaluate exactly one of these, identifying themselves:
@@ -243,14 +243,8 @@ To guarantee zero false positives from coincidental number reflections:
 - The tool confirms arithmetic execution on the backend, ruling out static string reflection.
 
 ### 2. Autonomous WAF Evasion Engine
-When `repeat_request` reports `blocked_by_waf: true` on template delimiters:
-- Call `generate_waf_evasion_variants`:
-  ```json
-  generate_waf_evasion_variants(
-    payload="{{7*7}}",
-    vulnerability_type="ssti"
-  )
-  ```
+When a WAF blocks standard template delimiters:
+- Craft evasion variants in your custom scripts (e.g. `{{request['application']}}`, attribute access via `attr()`, hex/string concatenation).
 - Replay evasion variants utilizing:
   - String concatenation filters: `{{'a'.__class__}}` $\rightarrow$ `{{''['\x5f\x5fclass\x5f\x5f']}}`
   - Jinja attr filters: `{{request|attr('application')}}`

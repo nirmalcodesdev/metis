@@ -29,6 +29,7 @@ from metis.core.hooks import (
     SubagentBudgetReservedError,
 )
 from metis.core.inputs import child_initial_input
+from metis.skills import infer_skills_from_context, normalize_skill_name, resolve_related_skills
 from metis.core.sessions import (
     enforce_image_budget,
     open_agent_session,
@@ -406,20 +407,24 @@ async def spawn_child_agent(
     if not isinstance(parent_id, str):
         raise TypeError("Parent agent_id missing from context")
 
+    resolved_skills = list(skills) if skills else infer_skills_from_context(name=name, task=task)
+    resolved_skills = [normalize_skill_name(s) or s for s in resolved_skills]
+    resolved_skills = resolve_related_skills(resolved_skills, max_skills=3)
+
     child_id = uuid.uuid4().hex[:8]
     if role is not None:
         try:
-            child_agent = factory(name=name, skills=skills, role=role)
+            child_agent = factory(name=name, skills=resolved_skills, role=role)
         except TypeError:
-            child_agent = factory(name=name, skills=skills)
+            child_agent = factory(name=name, skills=resolved_skills)
     else:
-        child_agent = factory(name=name, skills=skills)
+        child_agent = factory(name=name, skills=resolved_skills)
     await coordinator.register(
         child_id,
         name,
         parent_id,
         task=task,
-        skills=skills,
+        skills=resolved_skills,
         role=role,
         inject_hunt_clock=inject_hunt_clock,
     )
@@ -443,6 +448,7 @@ async def spawn_child_agent(
             parent_id=parent_id,
             task=task,
             parent_history=parent_history,
+            skills=resolved_skills,
         ),
         event_sink=event_sink,
         hooks=hooks,
@@ -506,6 +512,9 @@ async def respawn_subagents(
                 )
 
             child_skills = list(md.get("skills") or [])
+            if not child_skills:
+                child_skills = infer_skills_from_context(name=name, task=str(md.get("task") or ""))
+            child_skills = [normalize_skill_name(s) or s for s in child_skills]
             child_role = md.get("role")
             if isinstance(child_role, str) and child_role:
                 try:

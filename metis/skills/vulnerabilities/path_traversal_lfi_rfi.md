@@ -27,7 +27,7 @@ Improper file path handling and dynamic inclusion enable sensitive file disclosu
 - OS-specific paths: Windows separators, device names, UNC, NT paths, alternate data streams
 
 > [!TIP]
-> **Use Automated Parameter Fuzzing**: Call `fuzz_parameter(request_id="...", parameter_name="...", vulnerability_classes=["lfi"])` to test Unix `/etc/passwd`, Windows `win.ini`, and nested bypasses in parallel. It automatically detects `/etc/passwd` root entries and `win.ini` signatures.
+> **Targeted Traversal Probing**: Write a custom Python script in `/workspace` (using `httpx` or `requests`) to test Unix `/etc/passwd`, Windows `win.ini`, and nested bypasses in parallel. Check for `/etc/passwd` root entries (`root:x:0:0`) and `win.ini` signatures (`[extensions]`).
 > For deterministic reporting, verify the result using `verify_canary_or_math(probe_request_id="...", baseline_request_id="...", signature_type="etc_passwd")` or `signature_type="win_ini"`.
 
 ## High-Value Targets
@@ -98,15 +98,12 @@ Improper file path handling and dynamic inclusion enable sensitive file disclosu
 - Nested strip bypass: `....//` and `....\/` (recursive stripping of `../` leaves `../` intact).
 - Trailing dots and spaces on Windows: `..\..\boot.ini.` or `win.ini::$DATA`.
 
-**WAF Evasion & Tool Automation**
-- When edge firewalls block traversal sequences:
-  ```json
-  generate_waf_evasion_variants(
-    payload="../../etc/passwd",
-    vulnerability_type="path_traversal"
-  )
-  ```
-- Use `fuzz_parameter(request_id="...", parameter_name="...", vulnerability_classes=["lfi"])` to evaluate baseline differentials across all traversal variants automatically.
+**WAF Evasion via Custom Scripts**
+- When edge firewalls block traversal sequences, craft evasion mutations in your `/workspace` scripts:
+  - Overlong UTF-8 encodings (`..%c0%af..%c0%afetc/passwd`)
+  - Double URL encoding (`%252e%252e%252f`)
+  - Path truncation and nested traversal (`....//....//etc/passwd`)
+- Evaluate baseline differentials across all traversal variants in custom Python scripts.
 
 **Absolute Path Injection**
 - Bypass joins by supplying a rooted path
@@ -196,14 +193,8 @@ Test search order with candidate marker files or filesystem traces. Trigger the 
 In mature programs with edge WAFs (Cloudflare, AWS WAF, Akamai), naive `../../etc/passwd` probes are blocked at the edge. Autonomous agents must pivot to mutation, transmutation, and deterministic signature checks.
 
 ### 1. Autonomous WAF Evasion Engine
-When `repeat_request` returns `blocked_by_waf: true` or a `403 Forbidden` response from an edge firewall:
-- Immediately invoke `generate_waf_evasion_variants`:
-  ```json
-  generate_waf_evasion_variants(
-    payload="../../etc/passwd",
-    vulnerability_type="path_traversal"
-  )
-  ```
+When a WAF returns `403 Forbidden` or blocks traversal sequences:
+- Craft evasion mutations in custom scripts (e.g. `..%c0%af..%c0%af`, `%252e%252e%252f`, path truncation).
 - Replay the returned variants via `repeat_request`:
   - **Double URL Encoding**: `%252e%252e%252f` (decodes once at WAF, once at backend)
   - **Overlong UTF-8 Encoding**: `%c0%ae%c0%ae%c0%af`
