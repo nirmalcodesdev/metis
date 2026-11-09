@@ -176,6 +176,24 @@ An attacker-controlled feed is not automatically native code execution if indepe
 - Keep credentials and encryption keys outside renderer reach.
 - Authenticate update metadata and artifacts, enforce rollback policy, and pin publishers.
 
+## Electron Fuses, Custom Protocol Arguments & Preload Isolation (2026)
+
+- **Electron Fuses (`@electron/fuses`) Verification**:
+  Inspect packaged binaries (`npx @electron/fuses read --app <path>`) to verify whether security-critical fuses are hardened: `RunAsNode`, `EnableNodeOptionsEnvironmentVariable`, `EnableNodeCliInspectArguments`, `OnlyLoadAppFromAsar`, and `EnableEmbeddedAsarIntegrityValidation`.
+- **Custom Protocol (`myapp://`) CLI Argument Handling**:
+  When an application registers a custom URL scheme handler on Windows/Linux, verify that the OS command registration separates Chromium/Electron flags from the untrusted URI argument (using `--`) and parses deep-link URLs strictly before routing them to IPC or navigation handlers.
+- **Preload Context Isolation & `shell.openExternal` Validation**:
+  Verify that `contextIsolation: true` and `sandbox: true` are enforced on all `BrowserWindow` / `WebContentsView` instances so renderer prototype modifications cannot intercept preload references, and ensure `shell.openExternal` restricts schemes to an explicit `https:`/`mailto:` allowlist rather than permitting `file:`, UNC, or custom desktop protocol URIs.
+
+## Electron Fuses, Custom Protocol Arguments & Preload Isolation (2026)
+
+- **Electron Fuses (`@electron/fuses`) Verification**:
+  Inspect packaged binaries (`npx @electron/fuses read --app <path>`) to verify whether security-critical fuses are hardened: `RunAsNode`, `EnableNodeOptionsEnvironmentVariable`, `EnableNodeCliInspectArguments`, `OnlyLoadAppFromAsar`, and `EnableEmbeddedAsarIntegrityValidation`.
+- **Custom Protocol (`myapp://`) CLI Argument Handling**:
+  When an application registers a custom URL scheme handler on Windows/Linux, verify that the OS command registration separates Chromium/Electron flags from the untrusted URI argument (using `--`) and parses deep-link URLs strictly before routing them to IPC or navigation handlers.
+- **Preload Context Isolation & `shell.openExternal` Validation**:
+  Verify that `contextIsolation: true` and `sandbox: true` are enforced on all `BrowserWindow` / `WebContentsView` instances so renderer prototype modifications cannot intercept preload references, and ensure `shell.openExternal` restricts schemes to an explicit `https:`/`mailto:` allowlist rather than permitting `file:`, UNC, or custom desktop protocol URIs.
+
 ## Summary
 
 Electron security depends on which document and frame can reach which native capability. Map navigation, preload exports, IPC sender checks, permissions, storage, protocols, and updates as one authority graph, then validate the entire path to the privileged operation.

@@ -108,7 +108,7 @@ In mature JavaScript environments, prototype pollution is audited across fronten
 ### 3. Verification & Primitive Recording
 - Client-side: In `agent-browser`, evaluate `window.Object.prototype.pollutionCanary === "yes"`.
 - Server-side: Verify differential behavior on clean requests or verify math/timing execution if an RCE gadget chain was triggered.
-- Record the primitive via `record_primitive(primitive_type="prototype_pollution", endpoint=path, details={...})`.
+- Record the primitive via `record_primitive(primitive_type="prototype_pollution", value=polluted_property, source_surface=path, description="Prototype pollution confirmed via non-destructive property reflection")`.
 
 ## Validation
 

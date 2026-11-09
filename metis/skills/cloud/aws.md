@@ -228,6 +228,24 @@ Prefer credential-light, install-once CLIs. The sandbox has `awscli`/`python`/`p
 - **CloudFox** (BishopFox) — single Go binary for fast post-compromise inventory and "what can I do from here" surfacing: `cloudfox aws --profile <profile> all-checks`
 - **Pacu** (Rhino Security Labs) — the standard AWS exploitation framework; heavier, but its `iam__privesc_scan` module automates the escalation table above. Use for a full exploitation session (`run iam__enum_permissions`, then `run iam__privesc_scan`).
 
+## Modern Cloud Identity & Container Pivots (2026)
+
+- **Cognito User Pools vs Identity Pools**:
+  Distinguish between Cognito User Pools (`cognito-idp`, where writable `custom:*` attributes or unverified email linking may affect downstream authorization claims) and Cognito Identity Pools (`cognito-identity` `us-east-1:<uuid>`, where unauthenticated or basic authenticated identities may exchange tokens for IAM STS credentials with over-permissive role policies).
+- **Container Runtime Credentials & OIDC Federation (`AssumeRoleWithWebIdentity`)**:
+  Beyond EC2 IMDS (`169.254.169.254`), assess ECS Task Role metadata (`169.254.170.2`), EKS Pod Identity (`169.254.170.23`), and EKS IRSA projected service account tokens. In whitebox/IaC reviews, audit IAM OIDC trust policies (`token.actions.githubusercontent.com`) for missing `sub` condition constraints or overly broad repository wildcards.
+- **Managed AI & Compute Execution Planes**:
+  Include non-IAM-write administration paths in policy reviews, such as `ssm:SendCommand`, `ssm:StartSession`, `codebuild:StartBuild`, and Amazon Bedrock (`bedrock:InvokeModel` and Knowledge Base data source permissions).
+
+## Modern Cloud Identity & Container Pivots (2026)
+
+- **Cognito User Pools vs Identity Pools**:
+  Distinguish between Cognito User Pools (`cognito-idp`, where writable `custom:*` attributes or unverified email linking may affect downstream authorization claims) and Cognito Identity Pools (`cognito-identity` `us-east-1:<uuid>`, where unauthenticated or basic authenticated identities may exchange tokens for IAM STS credentials with over-permissive role policies).
+- **Container Runtime Credentials & OIDC Federation (`AssumeRoleWithWebIdentity`)**:
+  Beyond EC2 IMDS (`169.254.169.254`), assess ECS Task Role metadata (`169.254.170.2`), EKS Pod Identity (`169.254.170.23`), and EKS IRSA projected service account tokens. In whitebox/IaC reviews, audit IAM OIDC trust policies (`token.actions.githubusercontent.com`) for missing `sub` condition constraints or overly broad repository wildcards.
+- **Managed AI & Compute Execution Planes**:
+  Include non-IAM-write administration paths in policy reviews, such as `ssm:SendCommand`, `ssm:StartSession`, `codebuild:StartBuild`, and Amazon Bedrock (`bedrock:InvokeModel` and Knowledge Base data source permissions).
+
 ## Summary
 
 AWS security requires least-privilege IAM, blocked public data paths, IMDSv2 with hop limits, and tight resource policies. Enumerate from any credential found — even limited read access often reveals escalation chains.

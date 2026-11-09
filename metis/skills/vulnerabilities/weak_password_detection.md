@@ -183,7 +183,7 @@ Many enterprise identity systems enforce lockout rules (e.g. lock account for 30
     headers={"Authorization": "Bearer ..."}
   )
   ```
-- Record the finding primitive: `record_primitive(primitive_type="compromised_credential", endpoint="/login", details={"username": "admin"})`.
+- Record the finding primitive: `record_primitive(primitive_type="compromised_credential", value="admin", source_surface="/login", description="Default or weak administrative credential accepted")`.
 - Invoke `synthesize_attack_chains()` to chain newly acquired credentials into administrative function exploitation.
 
 ## Validation

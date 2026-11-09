@@ -97,11 +97,13 @@ Many API controllers validate types loosely:
 1. Array-wrapping: Send `{"role": ["admin"]}` via custom script or `repeat_request`.
 2. Null injection: Send `{"status": null}` to reset locks or bypass checks.
 3. HTTP Parameter Pollution: Send duplicate parameters (`?role=user&role=admin`) to exploit parameter precedence in API gateways.
+4. **ORM Connect & Relational Over-Posting**: In modern Prisma/TypeORM backends, probe relational binding fields such as `{"organization": {"connect": {"id": "target_org_id"}}}` or `{"tenant": {"id": "target_tenant"}}` during profile updates or entity creation.
+5. **NoSQL Model Injection**: In MongoDB/Mongoose apps, probe `$set`, `$rename`, or `$unset` operators: `{"$set": {"role": "admin"}}`.
 
 ### Step 5: Verification of Persisted State
 1. Execute a subsequent `GET` request as the modified user (e.g. `GET /api/v1/users/me` or view settings page).
 2. Confirm that the injected attribute value is returned in the response or that administrative features/routes become accessible.
-3. Record the confirmed primitive using `record_primitive(primitive_type="mass_assignment_field", ...)`.
+3. Record the confirmed primitive using `record_primitive(primitive_type="mass_assignment_field", value=field_name, source_surface=route, description="Unprotected model attribute persisted via write endpoint")`.
 
 ---
 

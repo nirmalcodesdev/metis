@@ -24,19 +24,24 @@ In enterprise architectures, MFA bypasses occur through subtle state gaps, unval
 - Record the initial credential validation step:
   ```json
   record_workflow_state(
-    workflow_id="login_mfa_flow",
+    workflow_name="login_mfa_flow",
+    step_index=1,
     step_name="password_authenticated",
-    request_id=12,
-    parameters={"pre_auth_token": "ey..."}
+    endpoint="/api/login",
+    method="POST",
+    required_params={"username": "user_a"},
+    state_token="ey..."
   )
   ```
 - Record the second factor challenge prompt:
   ```json
   record_workflow_state(
-    workflow_id="login_mfa_flow",
+    workflow_name="login_mfa_flow",
+    step_index=2,
     step_name="mfa_challenge_prompted",
-    request_id=13,
-    parameters={"challenge_id": "ch_987"}
+    endpoint="/api/mfa/verify",
+    method="POST",
+    required_params={"challenge_id": "ch_987"}
   )
   ```
 - Invoke `synthesize_attack_chains()`: Metis will automatically formulate step-skip attack candidates, taking the pre-auth cookies/headers directly to sensitive endpoints (`/api/me`, `/dashboard`, `/settings`) without completing the challenge step.
@@ -55,7 +60,7 @@ If `/mfa/verify` enforces rate limits or strict schema checks on JSON:
 
 ### 4. Deterministic Prefix Oracle Evaluation
 When testing digit-by-digit prefix oracles:
-- Use `evaluate_boolean_differential(truthy_id=known_prefix_req_id, falsy_id=wrong_prefix_req_id, candidate_id=probe_req_id)`.
+- Use `verify_boolean_differential(baseline_request_id=known_prefix_req_id, true_request_id=probe_req_id, false_request_id=wrong_prefix_req_id)`.
 - Metis normalizes dynamic tokens and computes the differential similarity to confirm whether the server accepted the prefix chunk.
 
 ## Techniques

@@ -131,8 +131,9 @@ In mature bug bounty and enterprise programs, open redirects submitted in isolat
     ```json
     record_primitive(
       primitive_type="open_redirect",
-      endpoint="/oauth/callback",
-      details={"parameter": "return_to", "payload": "//attacker.example"}
+      value="/oauth/callback?return_to=",
+      source_surface="/oauth/callback",
+      description="Unvalidated redirect parameter accepts external destination"
     )
     ```
 
@@ -144,8 +145,8 @@ In mature bug bounty and enterprise programs, open redirects submitted in isolat
     The IdP delivers the secret `code=` to the trusted redirector, which forwards the code in query params or fragment to the attacker.
 
 ### 3. Out-of-Band Callback Verification
-- Set up an OAST listener via `configure_callback_endpoint(protocol="http")`.
-- Route the chained redirect through the listener and verify receipt of incoming parameters via `check_callback_hits(token)`.
+- Set up an OAST listener via `configure_callback_endpoint(path="/redirect-check")`.
+- Route the test redirect to the listener and verify receipt via `check_callback_hits(token_filter=correlation_token)`.
 
 ## Testing Methodology
 

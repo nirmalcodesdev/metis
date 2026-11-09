@@ -78,8 +78,10 @@ com.app://callback  (mobile custom scheme)
 ### State and Nonce
 
 - Missing, predictable, or reusable `state` → test CSRF on OAuth login (session fixation, account linking); RFC 9700 also permits correctly bound PKCE, or OIDC `nonce`, to provide CSRF protection, so establish whether that protection survives a cross-session callback
+- **Subdomain Cookie Tossing**: Exploit sibling subdomains (`*.domain.com`) to set root-domain scoped cookies (`Domain=domain.com`), overwriting victim state or session cookies.
 - Missing `nonce` in OIDC → ID token injection/replay
 - `state` not bound to client session or PKCE verifier
+- **Pre-Account Takeover via Unverified IdP Emails**: If an application automatically links incoming OAuth profiles by matching the `email` claim without verifying that the IdP has validated the email (`email_verified: true`), an attacker can register an unverified account on the IdP using the victim's email and hijack the victim's account.
 
 ### PKCE Bypass
 

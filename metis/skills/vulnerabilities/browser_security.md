@@ -168,8 +168,9 @@ Browser internals and client-side flaws require rigorous script analysis and hea
     ```json
     record_primitive(
       primitive_type="cspt_sink",
-      endpoint="https://target.com/profile#..%2f..%2fapi%2fsettings",
-      details={"sink": "fetch", "parameter": "hash"}
+      value="fetch('/api/user/' + id)",
+      source_surface="https://target.com/profile",
+      description="Client-side path traversal in hash/query parameter routed into authenticated fetch()"
     )
     ```
 - Invoke `synthesize_attack_chains()`:

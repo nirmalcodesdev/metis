@@ -333,6 +333,18 @@ pattern is usually dangerous" claim, or a finding where you never
 identified the attacker-controlled input. Those are not proof gaps, they
 are non-findings.
 
+### Rule 6 — Distinguish Edge WAF Blocks from Application-Layer Controls
+
+When a probe returns `403 Forbidden`, `406 Not Acceptable`, or `429 Too Many Requests`, inspect the response headers and body (`Server: cloudflare`, `cf-ray`, `AkamaiGHost`, `x-amzn-RequestId`, AWS WAF / DataDome / Imperva signatures) before interpreting the status code:
+- An edge WAF block means the **transport/filter layer** rejected the request signature; it does not prove that the backend application lacks or enforces authorization or input parameterization.
+- Conversely, bypassing a WAF block to receive a `200 OK` SPA catch-all shell or a standard login redirect is **not** a vulnerability unless the backend actually executes the unauthorized action or returns protected data verified against a 404/unauthenticated baseline.
+
+### Rule 6 — Distinguish Edge WAF Blocks from Application-Layer Controls
+
+When a probe returns `403 Forbidden`, `406 Not Acceptable`, or `429 Too Many Requests`, inspect the response headers and body (`Server: cloudflare`, `cf-ray`, `AkamaiGHost`, `x-amzn-RequestId`, AWS WAF / DataDome / Imperva signatures) before interpreting the status code:
+- An edge WAF block means the **transport/filter layer** rejected the request signature; it does not prove that the backend application lacks or enforces authorization or input parameterization.
+- Conversely, bypassing a WAF block to receive a `200 OK` SPA catch-all shell or a standard login redirect is **not** a vulnerability unless the backend actually executes the unauthorized action or returns protected data verified against a 404/unauthenticated baseline.
+
 If you are unsure whether a candidate clears this bar: it clears it if
 you can name the input, the path, the missing or broken control, and the
 effect. It does not if any one of those is a guess.

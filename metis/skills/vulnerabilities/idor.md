@@ -24,7 +24,7 @@ evidence, and document horizontal, vertical, and cross-tenant IDOR vulnerabiliti
    target identifier:
    - **Sequential / Enumerable IDs**: Integers (`101`, `102`), incrementing counters.
    - **Leaked Opaque IDs**: UUIDs or hashes leaked through public user directories, comments,
-     exports, search APIs, or blackboard primitives (`record_primitive(type="leaked_uuid")`).
+     exports, search APIs, or blackboard primitives (`list_primitives(primitive_type="leaked_uuid")` / `record_primitive(primitive_type="leaked_uuid", value=uuid_val, source_surface=endpoint, description="Leaked object identifier")`).
    - If a resource uses random high-entropy UUIDv4 identifiers with zero leak or enumeration path,
      the barrier must be explicitly noted.
 3. **Verify State Changes from the Victim's Perspective (Write/Delete IDOR)**:
@@ -176,6 +176,37 @@ When naive object-level authorization checks block direct replacement, test comm
 - Parameter casing: `userId`, `userid`, `USER_ID`, `user_id`.
 - Tenant / Org scoping headers: Add `X-Tenant-ID`, `X-Organization-Id`, or `X-Workspace-Id` to
   test if cross-tenant scoping can be manipulated.
+
+### 5. Modern ORM Type-Safety Fallacies & Relational BOLA
+Modern cloud applications heavily utilize Object-Relational Mappers (Prisma, TypeORM, Drizzle, SQLAlchemy, Hibernate). Developers frequently assume TypeScript compilation or ORM schema constraints guarantee access control:
+- **Unscoped Primary Key Lookups**: Endpoints frequently query `prisma.document.findUnique({ where: { id } })` without adding the session tenant filter (`where: { id, tenantId: session.tenantId }`). An attacker simply swaps the UUID/ID.
+- **Relational Parent-Child Disconnection (Foreign Key Tampering)**:
+  Nested endpoints such as `/api/workspaces/{workspace_id}/projects/{project_id}` often validate that the authenticated user has access to `{workspace_id}` (attacker's workspace), but the backend ORM query mutates `{project_id}` directly (`Project.update({ where: { id: project_id }, data: ... })`) without verifying that `project.workspace_id == workspace_id`.
+  - **Attack Probe**: Send `PUT /api/workspaces/<attacker_workspace_id>/projects/<victim_project_id>` with attacker credentials. If the victim project mutates, relational BOLA is confirmed.
+- **Nested Relation & ORM Connect Injection**:
+  Modern ORMs allow nested relational updates in JSON request bodies (e.g. Prisma's `connect` syntax). During creation or update requests, inject relational connect objects:
+  ```json
+  {
+    "name": "Audit Report",
+    "organization": {
+      "connect": { "id": "<victim_org_id>" }
+    },
+    "ownerId": "<victim_user_id>"
+  }
+  ```
+  If the backend binds the entity to the victim's tenant or reassigns ownership, cross-tenant data hijacking is achieved.
+
+### 6. Global Object ID (Relay / Base64 Encodings) Dissection
+Enterprise GraphQL and modern REST APIs frequently expose opaque strings intended to obscure direct object references (e.g., `gid://shopify/Customer/12345` or `VXNlcjoxMDQy`):
+- Inspect all opaque identifiers for Base64, Hex, or UUID encoding.
+- Decode Base64 identifiers (e.g. `echo -n "VXNlcjoxMDQy" | base64 -d` -> `User:1042`).
+- Tamper with the internal type name or numeric identifier (`User:1041` -> `VXNlcjoxMDQx`), and replay across principals.
+- Probe cross-type substitution: replace an `Invoice:999` ID with `User:999` or `Organization:999`.
+
+### 7. Second-Order IDOR in Async Tasks, Webhooks & Exports
+In mature SaaS applications, immediate synchronous endpoints may enforce authorization, but asynchronous background task systems (Celery, BullMQ, Sidekiq, Temporal) run with ambient system authority:
+- **Webhook Subscriptions**: Subscribe an attacker-controlled endpoint to events while passing victim entity filters (`"filters": {"project_id": "<victim_project_id>"}`). If the webhook worker emits event notifications containing victim data, second-order IDOR is verified.
+- **Asynchronous Data Exports & Reports**: Initiate a bulk export request (`POST /api/export/csv`) supplying victim resource IDs (`{"export_scope": {"workspace_id": "<victim_workspace_id>"}}`). Retrieve the resulting download link when processing completes.
 
 ---
 

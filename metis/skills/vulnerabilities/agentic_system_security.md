@@ -161,9 +161,10 @@ Auditing agentic systems and MCP-based runtimes requires testing tool selection 
 - Record confirmed unauthorized agent actions:
   ```json
   record_primitive(
-    primitive_type="agentic_tool_abuse",
-    endpoint="/api/tools/execute",
-    details={"tool": "bash_exec", "violation": "missing_authorization"}
+    primitive_type="prompt_injection_sink",
+    value="tool:bash_exec",
+    source_surface="/api/tools/execute",
+    description="Consequential agent tool callable without target-side authorization check"
   )
   ```
 - Call `synthesize_attack_chains()` to chain prompt injection into agent tool invocation and target RCE.

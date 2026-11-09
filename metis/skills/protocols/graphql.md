@@ -315,9 +315,16 @@ When field-level authorization returns `null` with dedicated errors (e.g. `UNREA
 - Check whether mutation return payloads return the unredacted object (e.g., `updateProfile(input: {...}) { user { email phone } }`).
 - Check audit logs, activity feeds, or notifications that echo user activity.
 
-### 5. GraphQL Attack Automation via Custom Scripts
+### 5. Persisted Queries (`doc_id` / APQ), Federation `@requires`, & DataLoader Scoping
+- **Persisted Query (`doc_id` / `sha256Hash`) Manifest Analysis**:
+  Enterprise GraphQL deployments often disable arbitrary query strings in favor of Persisted Queries (`doc_id`, `operationId`, or `extensions.persistedQuery.sha256Hash`). Extract operation maps from client JS bundles and sourcemaps (`harvest_source_maps` / `extract_endpoints_from_js`) to inventory administrative or unreleased operations and verify server-side role enforcement when invoked with low-privilege sessions.
+- **Apollo Federation Representation & `@external` / `@requires` Boundaries**:
+  In federated graphs, check whether `apollo-federation-include-trace: ftv1` exposes internal subgraph topology, and verify that `_entities(representations: [...])` resolvers enforce authorization and do not blindly trust caller-supplied `@external` or `@requires` fields without authoritative validation.
+- **DataLoader Cache-Key Scoping**:
+  Verify that per-request `DataLoader` instances key cached records by both `(tenant_id, object_id)` rather than `object_id` alone, and are never registered as cross-request singletons.
+
+### 6. GraphQL Assessment Automation via Custom Scripts
 When assessing GraphQL endpoints, write a custom Python script in `/workspace` (using `httpx` or `requests`):
 - Send `{ __schema { types { name } } }` to check introspection.
 - Test candidate unbound root fields (`me`, `viewer`, `users`, `invitations`, `organizations`).
-- Test alias multiplexing (e.g. 10 aliased mutations in a single query).
-- Probe JSON array query batching (`[{"query": "..."}, {"query": "..."}]`).
+- Test alias multiplexing and verify rate-limit / authorization parity across batched queries.

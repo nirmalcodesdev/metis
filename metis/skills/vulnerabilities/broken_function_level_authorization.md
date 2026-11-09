@@ -113,6 +113,19 @@ mutation Promote($id:ID!){
 
 - Cached authorization decisions at edge leading to cross-user reuse; test with Vary and session swaps
 
+### API Version Discrepancies & Route Shadowing
+
+- **Legacy Route Parity**: Deployments often harden `/api/v2/*` with granular RBAC middleware while leaving legacy `/api/v1/*` or `/api/v0/*` routes operational with deprecated, perimeter-only auth checks.
+- **Microservice Path Desync**: Reverse proxies frequently enforce auth on public prefixes (`/api/users`), but allow direct access to administrative microservice routes (`/admin/users`, `/internal/v1/users`, `/service/users`) if path rewriting is misconfigured.
+
+### HTTP Verb Switching & Method Tunneling
+
+- Changing `POST` to `PUT`, `PATCH`, or `DELETE`, and header overrides (`X-HTTP-Method-Override: PUT`, `X-Method-Override`, `?_method=PUT`) to execute administrative state changes on endpoints where only `POST` is filtered by middleware.
+
+### Undocumented Administrative Action Parameters
+
+- Probing parameters like `action=impersonate`, `role=admin`, `sudo=true`, `as_tenant=...`, `override_permissions=true` on standard member endpoints to trigger internal administrative branches.
+
 ## Autonomous Metis Tool Orchestration for BFLA
 
 In mature architectures, administrative and privileged endpoints are hidden behind single-page applications, microservices, and edge gateways. Autonomous BFLA testing requires proactive surface mapping and dual-session replay.
@@ -144,8 +157,8 @@ If an administrative endpoint returns `403 Forbidden` on standard JSON:
 - Test zonal transmutation with `repeat_request(request_id, modifications={"transmute_zone": "multipart"})` or `{"transmute_zone": "form"}`. Legacy middleware filters often inspect only JSON payloads, leaving multipart requests unguarded at the action handler.
 
 ### 4. Differential Oracle & Primitive Recording
-- Use `evaluate_boolean_differential(truthy_id=admin_req_id, falsy_id=unauth_req_id, candidate_id=member_replayed_req_id)` to prove successful execution.
-- Record any privileged access via `record_primitive(primitive_type="bfla_endpoint", endpoint=route, details={...})` to enable chaining with privilege escalation and account takeover.
+- Use `verify_boolean_differential(baseline_request_id=admin_req_id, true_request_id=member_replayed_req_id, false_request_id=unauth_req_id)` (or `evaluate_differential_access`) to prove that the low-privileged response matches the authorized admin baseline rather than the unauthorized rejection.
+- Record any privileged access via `record_primitive(primitive_type="bfla_endpoint", value=route, source_surface=route, description="Administrative endpoint accessible to standard member principal")` to enable chaining with privilege escalation and account takeover.
 
 ## Testing Methodology
 

@@ -60,7 +60,7 @@ Improper file path handling and dynamic inclusion enable sensitive file disclosu
 - Normalization tests: `..../`, `..\\`, `././`, trailing dot/double dot segments; repeated decoding
 - Absolute path acceptance: `/etc/passwd`, `C:\Windows\System32\drivers\etc\hosts`
 - Server mismatch: `/static/..;/../etc/passwd` ("..;"), encoded slashes (`%2F`), double-decoding via upstream
-- **Client Normalization Caution**: Standard HTTP clients (`curl`, browsers, `requests`) collapse `../` segments in URL paths before sending the request. Always pass `--path-as-is` when testing URL-path traversal with `curl` (e.g. `curl --path-as-is "https://target/static/../../etc/passwd"`), or use Caido `repeat_request` / `verify_canary_or_math(expected_file_signature="etc_passwd", ...)` which transmits raw request paths without client-side dot-segment normalization.
+- **Client Normalization Caution**: Standard HTTP clients (`curl`, browsers, `requests`) collapse `../` segments in URL paths before sending the request. Always pass `--path-as-is` when testing URL-path traversal with `curl` (e.g. `curl --path-as-is "https://target/static/../../etc/passwd"`), or use Caido `repeat_request` followed by `verify_canary_or_math(probe_request_id="...", baseline_request_id="...", signature_type="etc_passwd")` which transmits raw request paths without client-side dot-segment normalization.
 
 ## Detection Channels
 
@@ -208,13 +208,13 @@ When a WAF returns `403 Forbidden` or blocks traversal sequences:
 
 ### 3. Deterministic File Signature Verification
 Never report a path traversal based solely on status codes:
-- Validate Unix target files: Call `verify_canary_or_math(response_body=resp, expected_file_signature="etc_passwd")`.
-- Validate Windows target files: Call `verify_canary_or_math(response_body=resp, expected_file_signature="win_ini")`.
-- For blind path traversal (e.g. download endpoints returning 200 vs 404), use `evaluate_boolean_differential(truthy_id, falsy_id, candidate_id)`.
+- Validate Unix target files: Call `verify_canary_or_math(probe_request_id=probe_id, baseline_request_id=base_id, signature_type="etc_passwd")` (or pass `probe_body=resp, signature_type="etc_passwd"`).
+- Validate Windows target files: Call `verify_canary_or_math(probe_request_id=probe_id, baseline_request_id=base_id, signature_type="win_ini")`.
+- For blind path resolution differentials (e.g. existing vs non-existing relative paths), use `verify_boolean_differential(baseline_request_id=valid_id, true_request_id=traversal_valid_id, false_request_id=traversal_invalid_id)`.
 
 ### 4. Primitive Recording for Exploit Chaining
-- When a sensitive file or source code file is read:
-  - Invoke `record_primitive(primitive_type="lfi_readable_file", endpoint=path, details={"file": "/etc/passwd"})`.
+- When a file-read primitive is confirmed:
+  - Invoke `record_primitive(primitive_type="lfi_readable_file", value=file_path, source_surface=path, description="Arbitrary file read confirmed via path traversal")`.
   - Call `synthesize_attack_chains()` to chain LFI with log poisoning, session file execution, or source credential extraction into RCE.
 
 ## Testing Methodology

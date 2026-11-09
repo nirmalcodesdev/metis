@@ -189,6 +189,34 @@ curl -H "Metadata-Flavor: Google" \
 4. Combine with `kubernetes` skill when target runs on GKE
 5. Firebase-hosted apps often use GCP project underneath — pivot from web to GCP project ID in configs
 
+## Extended Metadata, Cloud Build & Workload Identity Assessment (2026)
+
+- **Metadata Attributes & Service-to-Service OIDC Identity Tokens**:
+  In addition to `/computeMetadata/v1/instance/service-accounts/default/token`, assess whether recursive instance/project attributes (`?recursive=true`, such as `startup-script` or GKE `kube-env`) or OIDC identity endpoints (`/service-accounts/default/identity?audience=...` used to authenticate to internal Cloud Run, Cloud Functions, or IAP services) are reachable via SSRF when `Metadata-Flavor: Google` headers can be supplied.
+- **CI/CD & Artifact Supply-Chain Permissions**:
+  In IAM policy reviews, evaluate `iam.serviceAccounts.getAccessToken`, `iam.serviceAccounts.signBlob`, `iam.serviceAccounts.signJwt`, `cloudbuild.builds.create` (which executes builds under the Cloud Build service account), `artifactregistry.repositories.uploadArtifacts`, and `compute.instances.setMetadata`.
+- **Workload Identity Federation (WIF) Attribute Conditions**:
+  Audit `iam.workloadIdentityPools` providers to ensure external OIDC assertions enforce strict `attribute-condition` bindings on repository, organization, and workflow refs.
+
+## Tooling
+
+- **gcloud**: Standard CLI for IAM policy inspection (`gcloud projects get-iam-policy`), Storage, and Run/Functions configuration review.
+- **Prowler**: `prowler gcp` for automated GCP configuration and IAM posture auditing.
+
+## Extended Metadata, Cloud Build & Workload Identity Assessment (2026)
+
+- **Metadata Attributes & Service-to-Service OIDC Identity Tokens**:
+  In addition to `/computeMetadata/v1/instance/service-accounts/default/token`, assess whether recursive instance/project attributes (`?recursive=true`, such as `startup-script` or GKE `kube-env`) or OIDC identity endpoints (`/service-accounts/default/identity?audience=...` used to authenticate to internal Cloud Run, Cloud Functions, or IAP services) are reachable via SSRF when `Metadata-Flavor: Google` headers can be supplied.
+- **CI/CD & Artifact Supply-Chain Permissions**:
+  In IAM policy reviews, evaluate `iam.serviceAccounts.getAccessToken`, `iam.serviceAccounts.signBlob`, `iam.serviceAccounts.signJwt`, `cloudbuild.builds.create` (which executes builds under the Cloud Build service account), `artifactregistry.repositories.uploadArtifacts`, and `compute.instances.setMetadata`.
+- **Workload Identity Federation (WIF) Attribute Conditions**:
+  Audit `iam.workloadIdentityPools` providers to ensure external OIDC assertions enforce strict `attribute-condition` bindings on repository, organization, and workflow refs.
+
+## Tooling
+
+- **gcloud**: Standard CLI for IAM policy inspection (`gcloud projects get-iam-policy`), Storage, and Run/Functions configuration review.
+- **Prowler**: `prowler gcp` for automated GCP configuration and IAM posture auditing.
+
 ## Summary
 
 GCP security requires least-privilege IAM, no public data paths, tight metadata/scopes on compute, and protected service account keys. Enumerate from any credential or shell — even read-only GCS access often reveals escalation artifacts.

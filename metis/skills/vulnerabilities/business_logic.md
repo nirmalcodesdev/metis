@@ -80,9 +80,13 @@ On all endpoints handling prices, quantities, balances, discounts, or limits:
    - Test zero values: `{"amount": 0.00}`, `{"price": 0}`, `{"tax": 0}`.
 2. **Floating-Point Rounding & Division Arbitrage**:
    - Send micro-transactions (e.g. `$0.001` or fractional shares) to test whether round-down truncations yield free credits or zero-fee transfers.
+   - Test high-precision floating point edge cases: e.g. amounts exceeding JavaScript `Number.MAX_SAFE_INTEGER` (`9007199254740991`) causing integer truncation or sign reversal.
 3. **Cross-Currency Arbitrage & Currency Switching**:
    - Initialize order in low-value currency (e.g. JPY, IDR), capture quote, and switch currency parameter to USD/EUR during payment submission.
    - Test refunding multi-item orders in alternate currencies where exchange rate differences generate positive arbitrage.
+4. **Discount & Coupon Stacking / Limit Resets**:
+   - Apply multiple distinct coupons sequentially or concurrently (`send_race_burst`).
+   - Remove items after discount calculation to keep flat discount amount applied to lower cart subtotal.
 
 ### Step 4: Concurrency & TOCTOU Race Condition Bursts
 Where state invariants rely on "check-then-act" sequences (e.g. checking coupon validity, checking balance, checking promo quota):

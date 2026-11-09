@@ -63,7 +63,7 @@ Never fire generic scanner payloads across parameters. Write a custom Python scr
    - Unix: `; echo $((7919*8191)) ;` or `| echo $((7919*8191))` or `$(echo $((7919*8191)))`
    - Inlined without spaces: `|echo$((7919*8191))` or `;id;`
    - Windows CMD: `& set /a 7919*8191 &`
-2. Verify that `64864529` appears in the response body using `verify_canary_or_math(probe_request_id="...", baseline_request_id="...", expr="7919*8191", expected_result="64864529")`.
+2. Verify that `64864529` appears in the response body (and was absent from the baseline) using `verify_canary_or_math(probe_request_id="...", baseline_request_id="...", operand_a=7919, operand_b=8191)`.
 
 #### Scenario B: Blind Execution (Statistical Timing Protocol)
 When command output is not returned in the HTTP response:

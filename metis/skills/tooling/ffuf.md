@@ -53,8 +53,9 @@ Critical correctness rules:
 - Save structured output with `-of json -o <file>` for deterministic parsing.
 
 Usage rules:
+- **Mandatory auto-calibration (`-ac`) on SPAs and modern APIs**: Modern web apps frequently return catch-all `200 OK` HTML shells or uniform JSON error wrappers for unknown routes. Always pass `-ac` (or calibrate `-fs`/`-fw` against a random nonexistent path first) so catch-all responses are never mistaken for discovered endpoints.
 - Prefer explicit matcher/filter strategy (`-mc`/`-fc`/`-fs`) over default-only output.
-- Start conservative (`-rate`, `-t`) and scale only if target tolerance is known.
+- Start conservative (`-rate 20`, `-t 10`) on WAF-protected targets and scale only if target tolerance is known.
 - Do not use `-h`/`--help` during normal execution unless absolutely necessary.
 
 Failure recovery:

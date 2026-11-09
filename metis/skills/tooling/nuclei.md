@@ -54,7 +54,9 @@ Critical correctness rules:
 - Use structured output (`-j -o <file>`) for automation.
 
 Usage rules:
-- Start with severity/tags/templates filters to keep runs explainable.
+- **Target-aligned template selection (No blind CVE sweeps on bespoke apps)**: Run `-tags cve` or product-specific templates only when fingerprinting confirms a matching third-party COTS product or service. Firing broad commodity CVE sweeps against bespoke SaaS endpoints generates WAF blocks and false positives with near-zero signal.
+- **Every Nuclei match requires manual/scripted verification**: Treat `nuclei` hits as unverified leads; always confirm against the `counterevidence` baseline (e.g. non-existent path 404 comparison and body verification) before reporting.
+- Start with severity/tags/templates filters to keep runs explainable and use conservative rate limits (`-rl 15 -c 5`) on WAF-protected targets.
 - Keep retries conservative (`-retries 1`) unless transport instability is proven.
 - Do not use `-h`/`--help` for routine operation unless absolutely necessary.
 

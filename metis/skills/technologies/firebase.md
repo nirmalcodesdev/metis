@@ -254,6 +254,24 @@ Apps often implement multi-tenant data models (`orgs/<orgId>/...`). Bind tenant 
 - Functions: fuzz onRequest with varied content-types and missing/forged Authorization
 - Storage: enumerate prefixes; test signed URL generation and reuse patterns
 
+## Identity Toolkit, Structured Queries & Remote Config Assessment (2026)
+
+- **Identity Toolkit Signup & Principal Provisioning (`identitytoolkit.googleapis.com`)**:
+  Using the public Firebase `apiKey`, verify whether `accounts:signUp` allows unauthenticated callers to mint anonymous sessions or register email/password accounts on projects intended to be invite-only.
+- **Firestore `:runQuery` (`structuredQuery`) & Partial Field Updates (`updateMask.fieldPaths`)**:
+  Because Firestore security rules are not filters, unconditional collection `GET` requests fail with `403 PERMISSION_DENIED` whenever a rule checks a document field (such as `visibility == 'public'` or `orgId`). Use `:runQuery` (`structuredQuery` with matching `where` constraints or `allDescendants: true` for collection groups) to evaluate conditional read rules accurately, and test `PATCH` with `updateMask.fieldPaths` to check whether `allow update` rules restrict writable attributes via `affectedKeys()`.
+- **Firebase Remote Config & API Key Scope Restrictions**:
+  Check whether `firebaseremoteconfig.googleapis.com` (`namespaces/firebase:fetch`) exposes sensitive internal parameters or staging endpoints, and verify that the `AIzaSy...` key is restricted to required Firebase APIs in GCP Console.
+
+## Identity Toolkit, Structured Queries & Remote Config Assessment (2026)
+
+- **Identity Toolkit Signup & Principal Provisioning (`identitytoolkit.googleapis.com`)**:
+  Using the public Firebase `apiKey`, verify whether `accounts:signUp` allows unauthenticated callers to mint anonymous sessions or register email/password accounts on projects intended to be invite-only.
+- **Firestore `:runQuery` (`structuredQuery`) & Partial Field Updates (`updateMask.fieldPaths`)**:
+  Because Firestore security rules are not filters, unconditional collection `GET` requests fail with `403 PERMISSION_DENIED` whenever a rule checks a document field (such as `visibility == 'public'` or `orgId`). Use `:runQuery` (`structuredQuery` with matching `where` constraints or `allDescendants: true` for collection groups) to evaluate conditional read rules accurately, and test `PATCH` with `updateMask.fieldPaths` to check whether `allow update` rules restrict writable attributes via `affectedKeys()`.
+- **Firebase Remote Config & API Key Scope Restrictions**:
+  Check whether `firebaseremoteconfig.googleapis.com` (`namespaces/firebase:fetch`) exposes sensitive internal parameters or staging endpoints, and verify that the `AIzaSy...` key is restricted to required Firebase APIs in GCP Console.
+
 ## Validation Requirements
 
 - Owner vs non-owner Firestore queries showing unauthorized access or metadata leak

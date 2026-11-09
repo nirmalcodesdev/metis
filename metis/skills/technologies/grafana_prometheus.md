@@ -191,6 +191,24 @@ Exposed Loki (`/loki/api/v1/query_range`), Tempo, and Jaeger UI (`:16686`) frequ
 6. Pair with `ssrf`, `information_disclosure`, `kubernetes`, `aws`/`gcp`, and `authentication_jwt` skills; use `nuclei` templates (`grafana-*`, `prometheus-*`) for fast triage.
 7. On k8s, an exposed Prometheus/KSM often reveals the whole cluster topology and image versions with zero auth — prioritize it as a recon multiplier.
 
+## Viewer Data Source Query API (`/api/ds/query`) & Observability Trace Hygiene
+
+- **Grafana Viewer / Anonymous Backend Query Scope (`POST /api/ds/query`)**:
+  When Grafana exposes anonymous access (`auth.anonymous`) or low-privilege `Viewer` accounts, inspect `/api/frontend/settings` and verify whether `POST /api/ds/query` allows executing arbitrary backend queries (`rawSql` on SQL data sources, LogQL on Loki, or PromQL) beyond the pre-configured dashboard panels, and confirm that database data sources use least-privilege read-only credentials.
+- **Loki, Tempo & Jaeger Span/Log Credential Scrubbing**:
+  When log or distributed tracing backends are reachable, check whether HTTP request headers (`Authorization`, `Cookie`, API keys) or sensitive query parameters are recorded unredacted in log streams (`/loki/api/v1/query_range`) or trace span tags (`/api/traces`).
+- **Prometheus Admin & Pushgateway Endpoints**:
+  Verify that `--web.enable-admin-api` (`/api/v1/admin/tsdb/snapshot`) and `--web.enable-lifecycle` are not exposed to untrusted callers.
+
+## Viewer Data Source Query API (`/api/ds/query`) & Observability Trace Hygiene
+
+- **Grafana Viewer / Anonymous Backend Query Scope (`POST /api/ds/query`)**:
+  When Grafana exposes anonymous access (`auth.anonymous`) or low-privilege `Viewer` accounts, inspect `/api/frontend/settings` and verify whether `POST /api/ds/query` allows executing arbitrary backend queries (`rawSql` on SQL data sources, LogQL on Loki, or PromQL) beyond the pre-configured dashboard panels, and confirm that database data sources use least-privilege read-only credentials.
+- **Loki, Tempo & Jaeger Span/Log Credential Scrubbing**:
+  When log or distributed tracing backends are reachable, check whether HTTP request headers (`Authorization`, `Cookie`, API keys) or sensitive query parameters are recorded unredacted in log streams (`/loki/api/v1/query_range`) or trace span tags (`/api/traces`).
+- **Prometheus Admin & Pushgateway Endpoints**:
+  Verify that `--web.enable-admin-api` (`/api/v1/admin/tsdb/snapshot`) and `--web.enable-lifecycle` are not exposed to untrusted callers.
+
 ## Summary
 
 Grafana and Prometheus are pivot engines, not endpoints. Grafana holds plaintext-recoverable credentials for every backend, proxies arbitrary server-side requests by default (SSRF → cloud metadata), reads arbitrary files (CVE-2021-43798), and can hit RCE (CVE-2024-9264). Prometheus/Alertmanager expose internal inventory, versions, and scrape/receiver credentials with no auth. Treat any reachable observability service as a launch point into the internal network, cloud account, databases, and cluster — and prove the pivot.

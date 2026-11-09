@@ -56,7 +56,11 @@ Account Takeover (ATO) encompasses vulnerabilities that allow an attacker to gai
 ### Methodology
 1. **OAuth Flow Audit**:
    - Test OAuth/SSO flows with custom scripts or `repeat_request`.
-2. **State Parameter Integrity (OAuth CSRF)**:
+2. **Subdomain Cookie Tossing for OAuth State / Session Hijacking**:
+   - If an attacker controls or discovers HTML/XSS injection on any sibling subdomain (e.g. `sandbox.target.com` or `blog.target.com`), the attacker can toss cookies scoped to the root parent domain (`.target.com`):
+     `Set-Cookie: oauth_state=ATTACKER_STATE; Domain=target.com; Path=/`
+   - This overwrites the victim's OAuth state cookie on `target.com`. When the victim logs in via OAuth, the state validation matches the attacker's authorization code, binding the victim's account to the attacker's OAuth identity.
+3. **State Parameter Integrity (OAuth CSRF)**:
    - Verify whether the authorization request includes a cryptographically random, unpredictable `state` parameter:
      `GET /oauth/authorize?client_id=...&redirect_uri=...&state=<random>`
    - Test callback completion without `state` or with an arbitrary `state` value. If accepted, an attacker can associate their victim profile with the attacker's OAuth provider.

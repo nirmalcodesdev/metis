@@ -241,7 +241,7 @@ Standard HTTP client libraries automatically recalculate `Content-Length` header
   - Validate with `verify_timing_differential(baseline_latencies=[...], sleep_latency=probe_latency, control_latency=control_latency)`.
 
 ### 3. Blackboard Primitive Recording
-- Record confirmed request smuggling desync sockets via `record_primitive(primitive_type="request_smuggling_socket", endpoint=route, details={"type": "CL.TE"})` to enable attack chaining into session hijacking or front-end security control bypass.
+- Record confirmed request framing discrepancies via `record_primitive(primitive_type="request_smuggling_socket", value="CL.TE", source_surface=route, description="Front-end/back-end framing discrepancy confirmed via differential timing")`.
 
 ## Testing Methodology
 

@@ -188,6 +188,36 @@ Sub-apps at `/admin`, `/static`, `/metrics` may bypass global middlewares. Verif
 4. **Cross-environment** - Compare dev/stage/prod for middleware and docs exposure differences
 5. **Channel consistency** - Verify same authorization on HTTP and WebSocket for equivalent operations
 
+## Modern FastAPI & Pydantic v2 Assessment Focus (2026)
+
+- **Dependency Injection Caching (`use_cache=True`) Scope Drift**:
+  FastAPI caches `Depends()` results per request by default (`use_cache=True`). If a shared dependency function is evaluated early in a request tree without scopes and reused by a downstream `Security(..., scopes=["admin"])` dependency referencing the same callable, verify that scope enforcement is not bypassed by the cached result.
+- **Pydantic v2 Serialization & Alias Precedence**:
+  - Routes omitting `response_model` or using `SerializeAsAny` may serialize full ORM/SQLModel entities (including sensitive internal columns) directly to JSON.
+  - Models configured with `ConfigDict(populate_by_name=True)` accept both the public alias and internal attribute name; verify how the validator resolves conflicting keys when both are supplied.
+- **Mounted ASGI Sub-App Isolation (`app.mount` vs `app.include_router`)**:
+  `app.mount("/sub", sub_app)` creates an independent Starlette routing table that does not inherit parent `APIRouter` dependencies or FastAPI-level `dependencies=[Depends(...)]`. Verify authentication and authorization parity on all mounted sub-apps (`/graphql`, `/admin`, `/mcp`, `/metrics`).
+
+## Tooling
+
+- **semgrep**: `semgrep scan --config p/fastapi --config p/python --metrics=off --json --output semgrep_fastapi.json --quiet /workspace`
+- **ast-grep**: Locate route decorators missing `Depends`/`Security` or `response_model`: `ast-grep run -p '@$ROUTER.$METHOD($PATH)' -l python`
+
+## Modern FastAPI & Pydantic v2 Assessment Focus (2026)
+
+- **Dependency Injection Caching (`use_cache=True`) Scope Drift**:
+  FastAPI caches `Depends()` results per request by default (`use_cache=True`). If a shared dependency function is evaluated early in a request tree without scopes and reused by a downstream `Security(..., scopes=["admin"])` dependency referencing the same callable, verify that scope enforcement is not bypassed by the cached result.
+- **Pydantic v2 Serialization & Alias Precedence**:
+  - Routes omitting `response_model` or using `SerializeAsAny` may serialize full ORM/SQLModel entities (including sensitive internal columns) directly to JSON.
+  - Models configured with `ConfigDict(populate_by_name=True)` accept both the public alias and internal attribute name; verify how the validator resolves conflicting keys when both are supplied.
+- **Mounted ASGI Sub-App Isolation (`app.mount` vs `app.include_router`)**:
+  `app.mount("/sub", sub_app)` creates an independent Starlette routing table that does not inherit parent `APIRouter` dependencies or FastAPI-level `dependencies=[Depends(...)]`. Verify authentication and authorization parity on all mounted sub-apps (`/graphql`, `/admin`, `/mcp`, `/metrics`).
+
+## Tooling
+
+- **semgrep**: `semgrep scan --config p/fastapi --config p/python --metrics=off --json --output semgrep_fastapi.json --quiet /workspace`
+- **ast-grep**: Locate route decorators missing `Depends`/`Security` or `response_model`: `ast-grep run -p '@$ROUTER.$METHOD($PATH)' -l python`
+
 ## Validation Requirements
 
 - Side-by-side requests showing unauthorized access (owner vs non-owner, cross-tenant)

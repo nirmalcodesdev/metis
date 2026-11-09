@@ -257,11 +257,10 @@ When Cloudflare or AWS WAF blocks literal `$gt`, `$ne`, or `$regex` keys:
 
 ### 3. Deterministic Boolean Oracle for Blind Extraction
 When extracting tokens, hashes, or credentials character-by-character via `$regex`:
-- Avoid manual diffing. Use `evaluate_boolean_differential(truthy_id=known_match_req_id, falsy_id=mismatch_req_id, candidate_id=probe_req_id)`.
-- Use `normalize_dynamic_response` to strip volatile CSRF tokens and timestamps, ensuring stable boolean differential evaluation.
+- Avoid manual diffing. Use `verify_boolean_differential(baseline_request_id=known_match_req_id, true_request_id=probe_req_id, false_request_id=mismatch_req_id)` (which automatically normalizes volatile CSRF tokens, UUIDs, and timestamps) to certify boolean differential behavior.
 
 ### 4. Primitive Recording
-- Record successful NoSQL operator evaluation via `record_primitive(primitive_type="nosql_operator_injection", endpoint=path, details={"operator": "$gt"})` to chain with authentication bypass or data exfiltration.
+- Record confirmed NoSQL operator evaluation via `record_primitive(primitive_type="nosql_operator_injection", value=param_and_operator, source_surface=path, description="Query parameter or JSON field evaluates NoSQL comparison/regex operators")`.
 
 ## Testing Methodology
 

@@ -154,9 +154,8 @@ Testing parser differentials and semantic translation requires precision tooling
   - Always set `preserve_framing=True` on `repeat_request` to ensure Caido transmits raw byte sequences without library-level header normalization.
 
 ### 3. Differential Normalization & Oracle Verification
-- Call `normalize_dynamic_response` to strip runtime nonces, CSRF tokens, and timestamps.
-- Validate behavioral divergence across components using `evaluate_boolean_differential(truthy_id, falsy_id, candidate_id)`.
-- Record confirmed parser differentials via `record_primitive(primitive_type="semantic_parser_differential", endpoint=path, details={...})` and chain using `synthesize_attack_chains()`.
+- Validate behavioral divergence across components using `verify_boolean_differential(baseline_request_id=base_id, true_request_id=candidate_id, false_request_id=falsy_id)` (which automatically strips runtime nonces, CSRF tokens, and timestamps).
+- Record confirmed parser differentials via `record_primitive(primitive_type="semantic_parser_differential", value=discrepancy_summary, source_surface=path, description="Gateway-vs-origin parsing discrepancy confirmed")` and evaluate multi-step impact using `synthesize_attack_chains()`.
 
 ## Testing Methodology
 

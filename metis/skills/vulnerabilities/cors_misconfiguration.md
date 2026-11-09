@@ -63,7 +63,7 @@ Modern browsers (Chrome, Firefox, Safari) enforce strict cookie policies on cros
   ```
   Verify whether `SameSite=Lax` or `SameSite=Strict` cookies prevent cross-origin transmission from an arbitrary external domain.
 - **Attack Chain Synthesis**: When the server only allows trusted subdomains (`*.target.com`):
-  - Call `query_primitives` to inspect whether an XSS or subdomain takeover primitive was discovered on any sibling host (`blog.target.com`).
+  - Call `list_primitives()` to inspect whether an `xss_sink` or `subdomain_takeover` primitive was discovered on any sibling host (`blog.target.com`).
   - Use `synthesize_attack_chains()` to chain the sibling vulnerability with the CORS endpoint to achieve full credentialed data theft.
 
 ## Evidence & Reporting Bar

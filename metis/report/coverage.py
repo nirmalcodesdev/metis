@@ -75,6 +75,26 @@ _RISK_SKILL_CATEGORY = "vulnerabilities"
 #: own words, so a new skill is merely matched strictly, never crashed on —
 #: but add an entry, because a false gap asserts something untrue in a report.
 _SKILL_PHRASINGS: dict[str, tuple[str, ...]] = {
+    "403_waf_bypass": (
+        "403 bypass",
+        "waf bypass",
+        "acl bypass",
+        "access control",
+        "edge filter",
+    ),
+    "account_takeover": (
+        "account takeover",
+        "ato",
+        "password reset",
+        "account linking",
+        "session hijack",
+    ),
+    "attack_chaining": (
+        "attack chain",
+        "exploit chain",
+        "primitive chain",
+        "multi step",
+    ),
     "agentic_system_security": (
         "agentic",
         "agent tool",

@@ -195,12 +195,12 @@ In architectures with asynchronous virus scanning (e.g. ClamAV / AWS GuardDuty),
 
 ### 3. SVG SSRF & XXE Verification via OAST
 - When testing SVG vector uploads:
-  - Call `configure_callback_endpoint(protocol="http")` to generate an OAST URL.
-  - Embed `<image xlink:href="http://YOUR_CALLBACK_URL/xxe_probe"/>` into the SVG file.
-  - Confirm whether the server-side image renderer (e.g. ImageMagick, librsvg) triggered an SSRF hit via `check_callback_hits(token)`.
+  - Call `configure_callback_endpoint(path="/svg-probe")` to generate an OAST URL and `correlation_token`.
+  - Test whether the server-side image renderer fetches external references during upload processing.
+  - Confirm out-of-band interaction via `check_callback_hits(token_filter=correlation_token)`.
 
 ### 4. Primitive Recording
-- Record confirmed upload vulnerabilities via `record_primitive(primitive_type="file_upload_sink", endpoint=path, details={...})` for attack chaining into RCE or stored XSS.
+- Record confirmed upload weaknesses via `record_primitive(primitive_type="file_upload_sink", value=uploaded_url_or_field, source_surface=path, description="Unrestricted file upload sink allowing active content or path manipulation")`.
 
 ## Testing Methodology
 

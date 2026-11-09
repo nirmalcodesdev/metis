@@ -86,7 +86,7 @@ When any endpoint or request ID yields `403 Forbidden`:
    - Client context simulation: `X-Custom-IP-Authorization`, `Host: internal.target.com`
 2. **Evaluate Status Transitions:**
    - Evaluate responses for any transition from `403 -> 200/201/204/302` with non-identical body.
-   - Record discovered bypasses via `record_primitive(primitive_type="acl_path_bypass", ...)`.
+   - Record discovered bypasses via `record_primitive(primitive_type="acl_path_bypass", value=bypass_header_or_path, source_surface=route, description="Edge ACL or WAF path normalization differential")`.
 3. **Exploit Behind the Bypassed Gate:**
    - Once a bypass vector is confirmed (e.g. `X-Original-URL: /admin` or `/admin;`), replay subsequent requests (such as BOLA/IDOR or Mass Assignment) using that working bypass prefix.
 

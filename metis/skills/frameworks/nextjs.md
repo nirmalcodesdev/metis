@@ -113,12 +113,21 @@ Middleware may normalize differently than route handlers. Test double slashes, t
 ```
 Middleware checks first value, handler uses last or array.
 
-### Server Actions
+### Server Actions (App Router)
 
-- Invoke actions outside UI flow with alternate content-types
-- Authorization assumed from client state rather than enforced server-side
-- IDOR via object references in action payloads
-- Map action IDs from source maps to discover hidden actions
+- **Public RPC Nature**: Every Server Action defined with `'use server'` is compiled into an independent public POST endpoint identified by an opaque action ID passed in the `Next-Action` header (e.g. `Next-Action: c49b018...`). They are NOT private functions.
+- **Missing Authorization & BOLA in Actions**: Developers frequently write Server Actions inline in React components and omit server-side authorization checks, assuming the action can only be invoked from the client-side UI where buttons are conditionally hidden. Always invoke Server Actions with attacker credentials (`user_b`) supplying victim IDs (`user_a`).
+- **Harvesting Action IDs**:
+  - Run `harvest_source_maps(script_url=...)` on client `.js` bundles to recover original TypeScript source maps (`.js.map`), exposing internal Server Action function names, parameter interfaces, and action IDs.
+  - Search client JS chunks for `$$ACTION_ID_` or strings containing `Next-Action`.
+- **CSRF & Origin Header Bypasses**:
+  - Next.js validates the `Origin` header against the `Host` header for Server Actions.
+  - Test omitting the `Origin` header entirely or sending `Origin: null` (from a sandboxed iframe or data URL).
+  - Check for reverse proxy configurations stripping or rewriting `Host` or `X-Forwarded-Host`.
+- **RSC Flight Protocol & Stream Parsing**:
+  - App Router data streams use the React Server Components (RSC) flight protocol (`Content-Type: text/x-component`).
+  - Response streams contain line-delimited chunks (e.g. `0:{"name":"AdminPanel"}`, `1:HL["/styles.css"]`).
+  - Inspect RSC streams for unrendered server state, serialized database models, session tokens, or hidden feature flags that are transmitted over the wire even if not rendered in the client DOM.
 
 ### RSC & Caching
 

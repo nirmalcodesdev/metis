@@ -252,6 +252,24 @@ Validate with the sink-specific skill (`xss`, `sql_injection`, `nosql_injection`
 - Split reports when weaknesses have independent reproductions, trust boundaries, owners, or remediations. Otherwise report one technical root cause and mention additional OWASP mappings as chain context.
 - Use `create_dependency_report` only for verified advisory-matched dependency CVEs. Use `create_vulnerability_report` for dynamically verified application, model, RAG, agent, or supply-chain findings.
 
+## API-Layer Parameter Forwarding, MCP Gateways & Exfiltration Channels (2026)
+
+- **Client-to-Backend LLM Parameter Forwarding**:
+  Audit chat/completion API endpoints to ensure client requests cannot inject privileged message roles (`role: "system"`, `role: "tool"`), override `tools`/`functions` schemas, or supply custom provider routing parameters (`base_url`, `api_base`, `model`) that induce SSRF or leak backend API keys.
+- **Model Context Protocol (MCP) & Agent Tool Boundaries**:
+  Verify authentication and origin checks on remote MCP endpoints (`/sse`, `/mcp`), validate that user-configurable MCP server connectors cannot be pointed at internal network services, and ensure consequential tool calls enforce target-side authorization bound to the authenticated human principal rather than ambient agent credentials.
+- **Renderer & Outbound Egress Controls**:
+  Evaluate whether client markdown/HTML renderers automatically fetch external images/links from untrusted model output (enabling zero-click data exfiltration across CSP boundaries via on-domain redirects) and verify strict sanitization before model outputs reach DOM, SQL, or command sinks.
+
+## API-Layer Parameter Forwarding, MCP Gateways & Exfiltration Channels (2026)
+
+- **Client-to-Backend LLM Parameter Forwarding**:
+  Audit chat/completion API endpoints to ensure client requests cannot inject privileged message roles (`role: "system"`, `role: "tool"`), override `tools`/`functions` schemas, or supply custom provider routing parameters (`base_url`, `api_base`, `model`) that induce SSRF or leak backend API keys.
+- **Model Context Protocol (MCP) & Agent Tool Boundaries**:
+  Verify authentication and origin checks on remote MCP endpoints (`/sse`, `/mcp`), validate that user-configurable MCP server connectors cannot be pointed at internal network services, and ensure consequential tool calls enforce target-side authorization bound to the authenticated human principal rather than ambient agent credentials.
+- **Renderer & Outbound Egress Controls**:
+  Evaluate whether client markdown/HTML renderers automatically fetch external images/links from untrusted model output (enabling zero-click data exfiltration across CSP boundaries via on-domain redirects) and verify strict sanitization before model outputs reach DOM, SQL, or command sinks.
+
 ## Summary
 
 Test the LLM application as a data-and-authority system, not as a chatbot prompt. Complete 2026 coverage requires model behavior, application code, retrieval, tools, supply chain, downstream sinks, and resource controls to be evaluated together while keeping their root causes distinct.

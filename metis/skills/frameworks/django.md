@@ -214,6 +214,28 @@ Static analysis is the fastest way to reach the sinks above in white-box scope. 
 
 For the `SECRET_KEY` → signed-cookie forgery path noted under Session Issues, Django's own `django.core.signing` is the "tool": with a leaked key you can mint valid `signing.dumps()` values using the consumer's serializer and signing salt. Inspect `SESSION_SERIALIZER` and the installed implementation: the session-RCE path requires a reachable pickle-backed serializer; JSON sessions do not provide it. Password-reset tokens instead use `PasswordResetTokenGenerator`, with user state and timestamp in the digest, rather than the generic `signing.dumps()` format ([Django 5.0 removals](https://docs.djangoproject.com/en/5.0/releases/5.0/#features-removed-in-5-0), [token implementation](https://github.com/django/django/blob/stable/5.2.x/django/contrib/auth/tokens.py)).
 
+## Modern DRF & Django 5.x Assessment Focus (2026)
+
+- **DRF `has_object_permission` Omission in Custom `@action` Handlers**:
+  In Django REST Framework, `Permission.has_object_permission()` is only invoked when a view calls `self.get_object()`. Custom `@action(detail=True)` methods or `APIView` handlers that query `Model.objects.get(pk=pk)` directly bypass object-level permission classes unless `self.check_object_permissions(request, obj)` is called explicitly.
+- **Writable Relational Fields (`PrimaryKeyRelatedField` / `SlugRelatedField`)**:
+  Verify whether serializer relational fields scope their `queryset` to the caller's tenant (`queryset=Project.objects.all()` vs filtering by `request.user.organization` in `get_fields()`). Unscoped relational querysets allow cross-tenant foreign-key association on `POST`/`PATCH`.
+- **ORM Relational Lookup (`__`) & `JSONField` Filter Exposure**:
+  Audit endpoints that unpack query parameters into `.filter(**request.query_params)` or configure overly broad `django-filter` `filterset_fields` / `OrderingFilter`. Relational traversal across sensitive foreign keys or `JSONField` key paths can expose restricted attributes via boolean or ordering differentials.
+- **Async View Decorator & Cache Key Alignment**:
+  When `@cache_page` is applied to authenticated DRF views without `Vary: Authorization` / `Vary: Cookie`, cached responses can bleed across principals. Verify that sync-only permission decorators are not misapplied to `async def` views.
+
+## Modern DRF & Django 5.x Assessment Focus (2026)
+
+- **DRF `has_object_permission` Omission in Custom `@action` Handlers**:
+  In Django REST Framework, `Permission.has_object_permission()` is only invoked when a view calls `self.get_object()`. Custom `@action(detail=True)` methods or `APIView` handlers that query `Model.objects.get(pk=pk)` directly bypass object-level permission classes unless `self.check_object_permissions(request, obj)` is called explicitly.
+- **Writable Relational Fields (`PrimaryKeyRelatedField` / `SlugRelatedField`)**:
+  Verify whether serializer relational fields scope their `queryset` to the caller's tenant (`queryset=Project.objects.all()` vs filtering by `request.user.organization` in `get_fields()`). Unscoped relational querysets allow cross-tenant foreign-key association on `POST`/`PATCH`.
+- **ORM Relational Lookup (`__`) & `JSONField` Filter Exposure**:
+  Audit endpoints that unpack query parameters into `.filter(**request.query_params)` or configure overly broad `django-filter` `filterset_fields` / `OrderingFilter`. Relational traversal across sensitive foreign keys or `JSONField` key paths can expose restricted attributes via boolean or ordering differentials.
+- **Async View Decorator & Cache Key Alignment**:
+  When `@cache_page` is applied to authenticated DRF views without `Vary: Authorization` / `Vary: Cookie`, cached responses can bleed across principals. Verify that sync-only permission decorators are not misapplied to `async def` views.
+
 ## Summary
 
 Django's defaults help (CSRF middleware, template auto-escape) but DRF, raw SQL, custom permissions, and deployment settings introduce frequent gaps. Test every endpoint with role-separated principals and verify object-level enforcement on querysets, not just authentication presence.

@@ -46,10 +46,9 @@ XPath queries commonly locate nodes in XML backing stores (`//user[name/text()='
 
 In enterprise directory and XML query sinks, differential response evaluation and WAF handling are critical:
 
-- **Semantic Noise Masking**: Enterprise directory search responses frequently include CSRF tokens or dynamic transaction IDs. Always run `normalize_dynamic_response` before differential comparison.
-- **Deterministic 3-Way Differential**: Call `evaluate_boolean_differential(truthy_id=r_true_id, falsy_id=r_false_id, candidate_id=r_probe_id)` to prove that the LDAP/XPath filter evaluated injected boolean conditions.
-- **Zonal Transmutation**: When edge firewalls inspect query strings or JSON bodies for LDAP parenthesis payloads `*)(&(`, use `repeat_request(request_id, modifications={"transmute_zone": "multipart"})`.
-- **Blackboard Primitives**: Record discovered directory injection sinks via `record_primitive(primitive_type="ldap_injection", endpoint=path, details={...})` to enable chaining with credential extraction or authentication bypass.
+- **Deterministic 3-Way Differential (with Automatic Noise Masking)**: Call `verify_boolean_differential(baseline_request_id=r_base_id, true_request_id=r_true_id, false_request_id=r_false_id, injected_true_token=true_tok, injected_false_token=false_tok)` (which automatically normalizes dynamic CSRF tokens, UUIDs, and timestamps) to prove that the LDAP/XPath filter evaluated the boolean condition.
+- **Zonal Transmutation**: When edge filters inspect query strings or JSON bodies, test alternate content-type representations via `repeat_request(request_id, modifications={"transmute_zone": "multipart"})`.
+- **Blackboard Primitives**: Record discovered directory injection sinks via `record_primitive(primitive_type="ldap_injection", value=param_name, source_surface=path, description="Boolean differential confirmed on directory/XML query filter")`.
 
 ## Remediation & Counterevidence Checks
 

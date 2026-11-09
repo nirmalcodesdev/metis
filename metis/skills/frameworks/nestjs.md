@@ -220,6 +220,34 @@ For each controller and method, identify:
 6. **Module boundaries** — Check if providers from one module are accessible without proper imports
 7. **Serialization check** — Compare raw entity fields with API response fields
 
+## Lifecycle & ORM Assessment Focus (2026)
+
+- **Guard-Before-Pipe Execution Order Desynchronization**:
+  In NestJS's request lifecycle (`Middleware -> Guards -> Interceptors -> Pipes -> Controller`), `CanActivate` Guards execute **before** `ValidationPipe`. Any authorization Guard that inspects raw `req.body`, `req.query`, or `req.params` evaluates unvalidated, untransformed input prior to `ValidationPipe` (`whitelist: true`, `transform: true`, or `@Transform()` decorators). Audit custom Ownership/Tenant Guards to ensure they cannot be desynchronized from the transformed DTO received by the controller.
+- **Prisma & TypeORM Structured Filter / Relation Validation**:
+  When DTOs omit strict `@ValidateNested()` + `@Type()` decorators on nested objects, verify whether structured ORM filter operators (`where`, `select`, `relations`, or Prisma relational `connect` clauses) can be passed through request bodies into repository calls.
+- **GraphQL `@ResolveField()` & Scoped Provider Isolation**:
+  `@UseGuards()` applied at a `@Query()` root does not automatically protect `@ResolveField()` resolvers when the parent `@ObjectType()` is reachable through an alternate query or federation `_entities` lookup. Also verify that `Scope.DEFAULT` singleton services do not cache request-specific tenant state across concurrent requests.
+
+## Tooling
+
+- **semgrep**: `semgrep scan --config p/typescript --config p/nodejs --metrics=off --json --output semgrep_nestjs.json --quiet /workspace`
+- **ast-grep**: Audit controllers and DTOs for missing `@UseGuards` or `@ValidateNested` without `@Type`.
+
+## Lifecycle & ORM Assessment Focus (2026)
+
+- **Guard-Before-Pipe Execution Order Desynchronization**:
+  In NestJS's request lifecycle (`Middleware -> Guards -> Interceptors -> Pipes -> Controller`), `CanActivate` Guards execute **before** `ValidationPipe`. Any authorization Guard that inspects raw `req.body`, `req.query`, or `req.params` evaluates unvalidated, untransformed input prior to `ValidationPipe` (`whitelist: true`, `transform: true`, or `@Transform()` decorators). Audit custom Ownership/Tenant Guards to ensure they cannot be desynchronized from the transformed DTO received by the controller.
+- **Prisma & TypeORM Structured Filter / Relation Validation**:
+  When DTOs omit strict `@ValidateNested()` + `@Type()` decorators on nested objects, verify whether structured ORM filter operators (`where`, `select`, `relations`, or Prisma relational `connect` clauses) can be passed through request bodies into repository calls.
+- **GraphQL `@ResolveField()` & Scoped Provider Isolation**:
+  `@UseGuards()` applied at a `@Query()` root does not automatically protect `@ResolveField()` resolvers when the parent `@ObjectType()` is reachable through an alternate query or federation `_entities` lookup. Also verify that `Scope.DEFAULT` singleton services do not cache request-specific tenant state across concurrent requests.
+
+## Tooling
+
+- **semgrep**: `semgrep scan --config p/typescript --config p/nodejs --metrics=off --json --output semgrep_nestjs.json --quiet /workspace`
+- **ast-grep**: Audit controllers and DTOs for missing `@UseGuards` or `@ValidateNested` without `@Type`.
+
 ## Validation Requirements
 
 - Guard bypass: request to guarded endpoint succeeding without auth, showing guard chain break point

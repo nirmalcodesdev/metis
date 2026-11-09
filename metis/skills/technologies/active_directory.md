@@ -235,6 +235,24 @@ sudo apt-get install -y smbclient ldap-utils krb5-user enum4linux-ng responder h
 
 Humans often use GUI BloodHound and Windows-side C# tooling (SharpHound, Rubeus, Certify, PowerView); in-sandbox prefer the Python/Linux equivalents above (`bloodhound-ce-python`, impacket, Certipy, `nxc`).
 
+## Modern Enterprise AD, Hybrid Identity & Tier-0 Controls (2026)
+
+- **LDAP/SMB Signing, Channel Binding & WebClient Coercion Posture**:
+  Verify that SMB signing, LDAP signing, and LDAPS channel binding (EPA) are enforced across domain controllers and AD CS web enrollment endpoints, and audit workstations/servers for unnecessary `WebClient` (WebDAV HTTP coercion) service enablement.
+- **Hybrid Identity Bridges (Entra Connect `MSOL_*`) & SCCM/MECM Tiering**:
+  Treat Microsoft Entra Connect sync servers (`MSOL_*` accounts holding replication permissions) and SCCM/MECM infrastructure (`System Management` container, Network Access Accounts, and Client Push accounts) as Tier-0 assets in privilege-path analysis.
+- **Windows LAPS (`msLAPS-*`) & gMSA Read Auditing**:
+  Audit DACLs on `msLAPS-Password` / `msLAPS-EncryptedPassword` and `msDS-GroupMSAMembership` to ensure only authorized administrative principals can retrieve local administrator or service credentials.
+
+## Modern Enterprise AD, Hybrid Identity & Tier-0 Controls (2026)
+
+- **LDAP/SMB Signing, Channel Binding & WebClient Coercion Posture**:
+  Verify that SMB signing, LDAP signing, and LDAPS channel binding (EPA) are enforced across domain controllers and AD CS web enrollment endpoints, and audit workstations/servers for unnecessary `WebClient` (WebDAV HTTP coercion) service enablement.
+- **Hybrid Identity Bridges (Entra Connect `MSOL_*`) & SCCM/MECM Tiering**:
+  Treat Microsoft Entra Connect sync servers (`MSOL_*` accounts holding replication permissions) and SCCM/MECM infrastructure (`System Management` container, Network Access Accounts, and Client Push accounts) as Tier-0 assets in privilege-path analysis.
+- **Windows LAPS (`msLAPS-*`) & gMSA Read Auditing**:
+  Audit DACLs on `msLAPS-Password` / `msLAPS-EncryptedPassword` and `msDS-GroupMSAMembership` to ensure only authorized administrative principals can retrieve local administrator or service credentials.
+
 ## Summary
 
 AD compromise is a graph problem: start from a valid credential, map paths with BloodHound, and chain misconfigurations — roastable accounts, delegation flags, vulnerable certificate templates, coercion+relay, and permissive DACLs — until you reach DCSync or a forged ticket. The identity plane (Kerberos/LDAP/NTLM/SMB/AD CS), not the perimeter, is where domains fall.

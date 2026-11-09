@@ -138,8 +138,9 @@ TLS clues: certificate CN/SAN referencing provider default host instead of the c
   ```json
   record_primitive(
     primitive_type="subdomain_takeover",
-    endpoint="assets.target.com",
-    details={"cname": "target-assets.s3.amazonaws.com", "provider": "aws_s3"}
+    value="assets.target.com -> target-assets.s3.amazonaws.com",
+    source_surface="assets.target.com",
+    description="Dangling DNS CNAME pointing to unclaimed cloud provider resource"
   )
   ```
 - **Autonomous Attack Chain Synthesis**:

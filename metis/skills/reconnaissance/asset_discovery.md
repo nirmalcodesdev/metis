@@ -155,6 +155,20 @@ the same test.
 6. Cluster by function, not product name, so the workflow generalizes to any exposed service.
 7. Keep JSON output throughout so stages chain cleanly (`subfinder` → `dig` → `httpx` → `naabu`).
 
+## Client Bundle & Sourcemap Surface Extraction (2026)
+
+- **Sourcemap & Webpack Chunk Mining**:
+  Pair infrastructure discovery with application-layer bundle extraction (`harvest_source_maps` and `extract_endpoints_from_js`). Next.js `_buildManifest.js`, Vite/Webpack chunk maps, and `.js.map` files frequently disclose internal microservice hostnames, shadow API versions (`/api/v1`, `/api/internal`), GraphQL persisted query IDs, and feature-flagged admin routes that never appear in public DNS or HTML links.
+- **Origin vs Edge Classification**:
+  Before launching active fuzzing, classify whether each discovered host sits behind a CDN/WAF (Cloudflare, CloudFront, Akamai, Fastly) or exposes a direct origin service, and adjust concurrency and verification strategy accordingly.
+
+## Client Bundle & Sourcemap Surface Extraction (2026)
+
+- **Sourcemap & Webpack Chunk Mining**:
+  Pair infrastructure discovery with application-layer bundle extraction (`harvest_source_maps` and `extract_endpoints_from_js`). Next.js `_buildManifest.js`, Vite/Webpack chunk maps, and `.js.map` files frequently disclose internal microservice hostnames, shadow API versions (`/api/v1`, `/api/internal`), GraphQL persisted query IDs, and feature-flagged admin routes that never appear in public DNS or HTML links.
+- **Origin vs Edge Classification**:
+  Before launching active fuzzing, classify whether each discovered host sits behind a CDN/WAF (Cloudflare, CloudFront, Akamai, Fastly) or exposes a direct origin service, and adjust concurrency and verification strategy accordingly.
+
 ## Summary
 
 Broad passive discovery — CT + TLS SAN pivoting + passive DNS + ASN/IP mapping, looped until convergence — finds the assets brute force misses, especially internal-named and forgotten services leaked through certificates. Build the inventory with `subfinder`, `httpx`, `naabu`, and CT/DNS/cert queries, probe and classify it generically, then route each interesting asset to the specialist skill for its class.

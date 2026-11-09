@@ -185,9 +185,8 @@ When injecting raw CR/LF bytes (`%0d%0a`, `\r\n`) or testing response splitting:
 - `preserve_framing=True` prevents the HTTP client library from sanitizing newlines or re-encoding headers, ensuring the exact payload reaches the target server.
 
 ### 2. Differential Verification
-- Normalize response headers using `normalize_dynamic_response`.
-- Confirm response splitting or header reflection using `evaluate_boolean_differential`.
-- Record discovered header injection primitives via `record_primitive(primitive_type="header_injection", endpoint=path, details={...})`.
+- Confirm header reflection or response divergence using `verify_boolean_differential(baseline_request_id=base_id, true_request_id=true_id, false_request_id=false_id)` (which automatically normalizes volatile timestamps and nonces).
+- Record discovered header injection primitives via `record_primitive(primitive_type="header_injection", value=injected_header_name, source_surface=path, description="Unvalidated input reflected into HTTP response headers")`.
 
 ## Testing Methodology
 

@@ -308,3 +308,19 @@ Auxiliary domain tokens frequently clear the authentication gate on primary API 
 - Extract the public keys / JWKS from `https://<ref>.supabase.co/auth/v1/.well-known/jwks.json`.
 - Test replaying the minted JWT against the main application gateways (e.g. `api.target.com`, `eu.target.com`).
 - Check if the main gateway validates only token signature and issuer without checking project-specific audience or tenant mapping.
+
+### 5. PostgREST Relational Embedding, `SECURITY DEFINER` RPCs & Storage RLS
+- **PostgREST Foreign-Key Resource Embedding**:
+  When querying `/rest/v1/<table>?select=*,related_table(*)`, verify that every joined table enforces Row Level Security (RLS) independently and that views created without `security_invoker = true` do not bypass underlying table RLS policies.
+- **`/rest/v1/rpc/<function>` & `raw_user_meta_data` Trust**:
+  Inspect all RPC functions exposed in the PostgREST OpenAPI schema. PostgreSQL functions defined as `SECURITY DEFINER` execute with the function owner's privileges (bypassing RLS) unless they explicitly validate `auth.uid()` and caller role. Also verify that RLS policies and database triggers do not trust user-editable `raw_user_meta_data` (updatable via `/auth/v1/user` or signup `data`) over `raw_app_meta_data`.
+- **Supabase Storage (`storage.objects`) & Realtime Channels**:
+  Test `/storage/v1/bucket` and `/storage/v1/object/list/<bucket>` across anonymous and authenticated principals to verify RLS policies on `storage.objects`, and verify that Supabase Realtime (`postgres_changes` / `broadcast`) enforces channel authorization.
+
+### 5. PostgREST Relational Embedding, `SECURITY DEFINER` RPCs & Storage RLS
+- **PostgREST Foreign-Key Resource Embedding**:
+  When querying `/rest/v1/<table>?select=*,related_table(*)`, verify that every joined table enforces Row Level Security (RLS) independently and that views created without `security_invoker = true` do not bypass underlying table RLS policies.
+- **`/rest/v1/rpc/<function>` & `raw_user_meta_data` Trust**:
+  Inspect all RPC functions exposed in the PostgREST OpenAPI schema. PostgreSQL functions defined as `SECURITY DEFINER` execute with the function owner's privileges (bypassing RLS) unless they explicitly validate `auth.uid()` and caller role. Also verify that RLS policies and database triggers do not trust user-editable `raw_user_meta_data` (updatable via `/auth/v1/user` or signup `data`) over `raw_app_meta_data`.
+- **Supabase Storage (`storage.objects`) & Realtime Channels**:
+  Test `/storage/v1/bucket` and `/storage/v1/object/list/<bucket>` across anonymous and authenticated principals to verify RLS policies on `storage.objects`, and verify that Supabase Realtime (`postgres_changes` / `broadcast`) enforces channel authorization.

@@ -72,6 +72,8 @@ Use Metis's built-in barrier-synchronized race executor:
    - Holds the final frame on all 20 streams until synchronized by an internal barrier.
    - Flushes all final frames simultaneously in a single TCP packet using `TCP_NODELAY`.
    - All 20 requests arrive at the application thread pool in the same microsecond clock tick.
+3. **Writing Custom Async Race Scripts in `/workspace`**:
+   For complex multi-step concurrency logic (e.g. initiating transfer while concurrently revoking API keys, or streaming file uploads during validation), write an asynchronous Python script using `httpx.AsyncClient(http2=True)` with `asyncio.gather()` to coordinate requests with sub-millisecond precision.
 
 ### Step 3: Multi-Session & Principal Overlay Racing
 For race conditions between competing principals (e.g. User A transferring balance while User B withdraws, or racing seat allocations):
@@ -91,7 +93,7 @@ When race windows span across multiple steps (e.g. Step 1: `/checkout/prepare` $
 2. Query the authoritative state:
    - Check the cart total, wallet balance, membership list, or database records.
    - Prove that multiple redemptions or transfers were recorded in the backend database.
-3. Record the exploit primitive using `record_primitive(primitive_type="race_condition", ...)`.
+3. Record the primitive using `record_primitive(primitive_type="race_condition", value=operation_name, source_surface=route, description="Concurrent state transition race window confirmed via synchronized burst")`.
 
 ---
 

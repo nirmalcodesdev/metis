@@ -205,10 +205,10 @@ In enterprise applications, deserialization endpoints are often guarded by WAF s
 
 ### 1. Built-in OAST Listener for Non-Destructive Proof of Concept
 Never fire heavy RCE chains blindly on production-like targets without first confirming the deserialization sink:
-- Invoke `configure_callback_endpoint(protocol="dns")` or `configure_callback_endpoint(protocol="http")` to acquire a unique OAST domain.
-- For Java endpoints: Generate a safe `URLDNS` gadget targeting the generated domain.
-- Send the payload via Caido `repeat_request`.
-- Verify the out-of-band resolution using `check_callback_hits(token=callback_token)`.
+- Invoke `configure_callback_endpoint(path="/deser-probe")` to acquire a unique OAST URL and `correlation_token`.
+- Use a non-destructive DNS/HTTP resolution check (such as Java `URLDNS`) targeting the generated callback URL.
+- Send the probe via Caido `repeat_request`.
+- Verify the out-of-band resolution using `check_callback_hits(token_filter=correlation_token)`.
 
 ### 2. HTTP Zonal Transmutation
 - When serialized blobs (e.g. `rO0...` Java base64 or PHP `O:4:...`) in headers or JSON bodies trigger WAF alarms:
@@ -216,7 +216,7 @@ Never fire heavy RCE chains blindly on production-like targets without first con
   - Many edge firewalls inspect query strings and JSON attributes for deserialization magic bytes but fail to inspect multipart binary envelopes.
 
 ### 3. Blackboard Primitive Recording
-- Record confirmed deserialization sinks via `record_primitive(primitive_type="deserialization_sink", endpoint=path, details={"format": "java_urldns"})`.
+- Record confirmed deserialization sinks via `record_primitive(primitive_type="deserialization_sink", value="java_serialization", source_surface=path, description="Untrusted serialized data reaches object deserialization sink")`.
 - When escalating to RCE, the Metis report writer automatically generates a standalone Python script (`pocs/{id}_poc.py`) reproducing the exact serialized payload delivery.
 
 ## Tooling

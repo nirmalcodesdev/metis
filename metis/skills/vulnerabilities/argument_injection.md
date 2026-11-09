@@ -134,16 +134,17 @@ In mature environments, argument injection targets headless background tasks, gi
     ```json
     record_primitive(
       primitive_type="argument_injection_primitive",
-      endpoint="/api/v1/git/clone",
-      details={"tool": "git", "injected_flag": "--upload-pack"}
+      value="--upload-pack",
+      source_surface="/api/v1/git/clone",
+      description="Unescaped CLI option flag accepted by backend git invocation"
     )
     ```
 - Use `synthesize_attack_chains()` to chain this primitive into arbitrary file write or RCE.
 
 ### 2. Differential & Callback Verification
 - If the CLI tool can be directed to make network connections (e.g. `curl -K`, `ssh -F`, `git clone`):
-  - Invoke `configure_callback_endpoint(protocol="http")` to acquire a listener.
-  - Inject the callback URL as the option target and poll with `check_callback_hits(token)`.
+  - Invoke `configure_callback_endpoint(path="/arg-probe")` to acquire a listener.
+  - Inject the callback URL as the option target and poll with `check_callback_hits(token_filter=callback_token)`.
 - If the injected flag causes command execution, verify non-destructive math execution using `verify_canary_or_math` or statistical delays with `verify_timing_differential`.
 
 ## Validation

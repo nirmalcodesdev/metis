@@ -59,8 +59,8 @@ Never rely solely on spidering visible links or guessing endpoints:
 
 ### 2. Differential Response Evaluation & Dynamic Normalization
 When comparing a legacy route against the current production route:
-- Normalize dynamic fields using `normalize_dynamic_response` to strip volatile trace IDs, CSRF tokens, and timestamps.
-- Call `evaluate_boolean_differential(truthy_id=current_route_id, falsy_id=unauth_id, candidate_id=legacy_route_id)` to prove security regression (e.g. legacy endpoint omitting authentication checks or returning unredacted PII).
+- Call `verify_boolean_differential(baseline_request_id=current_route_id, true_request_id=legacy_route_id, false_request_id=unauth_id)` (which automatically normalizes volatile trace IDs, CSRF tokens, and timestamps) to verify security regressions such as missing authentication or unredacted fields on legacy API versions.
+- Record discovered unauthenticated or weaker-policy shadow routes via `record_primitive(primitive_type="shadow_api_endpoint", value=legacy_path, source_surface=legacy_path, description="Legacy API version bypasses v2+ policy enforcement")`.
 
 ### 3. Rate-Limit & Concurrency Auditing via `send_race_burst`
 If the current API enforces strict rate limits (HTTP 429), test the legacy or shadow route:

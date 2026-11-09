@@ -185,6 +185,24 @@ Inventory which Rules, Hooks, and Actions actually execute in the tenant. Check 
 4. Pair with `oauth` and `authentication_jwt` skills for flow/token layer testing
 5. Management API M2M creds in CI logs are high-value — search GitHub, buckets, artifacts
 
+## Direct Connection Probing, `user_metadata`, & Silent Auth (2026)
+
+- **Direct Database Connection Signup (`/dbconnections/signup`) & `user_metadata` Boundaries**:
+  Even when an application hides self-registration in its UI, verify whether the underlying Auth0 database connection still permits direct `POST /dbconnections/signup` requests. Check whether user-supplied `user_metadata` fields (`role`, `org_id`, `plan`) are copied into privileged JWT claims or `app_metadata` by Post-Login Actions.
+- **Connection / Realm Switching**:
+  Inspect login configuration for secondary database or enterprise connections and verify that Post-Login Actions enforcing MFA or domain restrictions apply consistently across all enabled connections rather than checking a single connection name.
+- **Silent Authentication (`prompt=none`) & Organization (`org_id`) Enforcement**:
+  Verify that `Allowed Web Origins` (`response_mode=web_message&prompt=none`) does not include wildcard or untrusted origins, and test whether downstream multi-tenant APIs fail open when a valid token is minted without an `organization` (`org_id`) claim.
+
+## Direct Connection Probing, `user_metadata`, & Silent Auth (2026)
+
+- **Direct Database Connection Signup (`/dbconnections/signup`) & `user_metadata` Boundaries**:
+  Even when an application hides self-registration in its UI, verify whether the underlying Auth0 database connection still permits direct `POST /dbconnections/signup` requests. Check whether user-supplied `user_metadata` fields (`role`, `org_id`, `plan`) are copied into privileged JWT claims or `app_metadata` by Post-Login Actions.
+- **Connection / Realm Switching**:
+  Inspect login configuration for secondary database or enterprise connections and verify that Post-Login Actions enforcing MFA or domain restrictions apply consistently across all enabled connections rather than checking a single connection name.
+- **Silent Authentication (`prompt=none`) & Organization (`org_id`) Enforcement**:
+  Verify that `Allowed Web Origins` (`response_mode=web_message&prompt=none`) does not include wildcard or untrusted origins, and test whether downstream multi-tenant APIs fail open when a valid token is minted without an `organization` (`org_id`) claim.
+
 ## Summary
 
 Auth0 security spans tenant configuration (callbacks, MFA, Rules) and downstream API token validation (`aud`, `scope`, `permissions`, `org_id`). A perfectly configured Universal Login fails if the API accepts tokens without enforcing Auth0's authorization model.

@@ -257,6 +257,24 @@ prowler azure --az-cli-auth --subscription-ids <subscription-id>
 
 Other documented modes include service-principal, browser, and managed-identity authentication. Use a dedicated read-only audit principal with only the documented tenant/subscription permissions. Scope subscription IDs explicitly, protect reports as sensitive asset/identity inventories, account for API volume/throttling, and do not enable cloud upload for assessment data unless approved. Prowler findings are configuration leads; trace effective principal/action/resource paths before treating them as exploitable.
 
+## External Web-to-Azure & Multi-Tenant OIDC Assessment (2026)
+
+- **Unauthenticated Tenant & Federation Discovery**:
+  Use `/.well-known/openid-configuration` and realm discovery endpoints to confirm tenant boundaries and federation configuration before testing authenticated flows.
+- **Multi-Tenant Entra App Registrations & Claim Validation**:
+  When an application supports "Sign in with Microsoft" via `/common` or `/organizations`, verify that the backend strictly validates `tid` (Tenant ID), `iss` (Issuer), and verified email domain ownership claims (`xms_edov`) rather than linking accounts solely on mutable `email` or `upn` claims across external tenants.
+- **Managed Identity & Workload Identity Federation Boundaries**:
+  Assess both VM IMDS and App Service / Container Apps managed identity environment endpoints (`IDENTITY_ENDPOINT`) when server-side request or execution flaws are in scope. In CI/CD reviews, audit Federated Identity Credentials on App Registrations and User-Assigned Managed Identities for overly permissive subject/branch conditions.
+
+## External Web-to-Azure & Multi-Tenant OIDC Assessment (2026)
+
+- **Unauthenticated Tenant & Federation Discovery**:
+  Use `/.well-known/openid-configuration` and realm discovery endpoints to confirm tenant boundaries and federation configuration before testing authenticated flows.
+- **Multi-Tenant Entra App Registrations & Claim Validation**:
+  When an application supports "Sign in with Microsoft" via `/common` or `/organizations`, verify that the backend strictly validates `tid` (Tenant ID), `iss` (Issuer), and verified email domain ownership claims (`xms_edov`) rather than linking accounts solely on mutable `email` or `upn` claims across external tenants.
+- **Managed Identity & Workload Identity Federation Boundaries**:
+  Assess both VM IMDS and App Service / Container Apps managed identity environment endpoints (`IDENTITY_ENDPOINT`) when server-side request or execution flaws are in scope. In CI/CD reviews, audit Federated Identity Credentials on App Registrations and User-Assigned Managed Identities for overly permissive subject/branch conditions.
+
 ## Summary
 
 Azure security is an identity-and-scope graph across Entra and ARM. Test directory roles, Azure RBAC, PIM, Conditional Access, service principals, managed identities, delegated storage access, workload control, and service data planes as one system while preserving the distinction between each control plane.

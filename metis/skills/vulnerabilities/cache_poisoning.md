@@ -33,12 +33,23 @@ origin serves your version while the cache keys only on the URL.
 normalizes casing or whitespace differently; duplicate parameters where cache
 and origin disagree on which wins (`?a=1&a=2`).
 
-**5. Cache deception.** Path confusion that makes the origin serve an
-authenticated page while the cache treats it as a static asset:
-`/api/me` → `/api/me.css`, `/api/me/..;/style.css`, trailing `.svg`/`.js`/nonexistent
-extensions. If the private response is then served from cache to an anonymous
-requester (or cached on shared infrastructure), that is cross-user data
-exposure. Probe with your own test account.
+**5. Wildcard Web Cache Deception (WCD) & Delimiter Confusion.**
+Modern CDNs (Cloudflare, Akamai, Fastly, AWS CloudFront) use static file extension rules (e.g. `.css`, `.js`, `.ico`, `.svg`, `.png`, `.woff2`) to determine cacheability, while backend frameworks (Spring Boot, Flask, Express, Django) use varied delimiter parsing:
+- **Delimiter Confusion**: Append delimiters followed by static extensions to authenticated endpoints:
+  - `/api/user/profile;foo.css` (Matrix parameter delimiter `;` in Spring/Tomcat)
+  - `/api/user/profile%00.js` (Null byte truncation in older runtimes or reverse proxies)
+  - `/api/user/profile/..%2fstyle.css` (Path normalization desync between CDN and origin)
+  - `/api/user/profile%23.ico` (Fragment delimiter `#` encoded)
+  - `/api/user/profile!test.js` or `/api/user/profile?fake.css`
+  If the origin ignores everything after the delimiter and returns the authenticated user's private JSON/HTML, but the CDN treats the entire URL as a static asset due to the trailing extension, the victim's private profile is cached globally.
+- **Dual-Principal WCD Verification**:
+  1. Authenticated victim (`user_a`) requests `/api/user/profile;style.css`.
+  2. Unauthenticated attacker or `user_b` requests the exact same URL `/api/user/profile;style.css`.
+  3. If `user_b` receives `user_a`'s sensitive data with `CF-Cache-Status: HIT` or `X-Cache: HIT`, critical WCD is confirmed.
+
+**6. Unkeyed Query Parameters & Dynamic Header Desync.**
+- Parameters stripped by the CDN cache key but evaluated by the application (e.g., `utm_source`, `callback`, `_`, `fbclid`, `ref`).
+- Inject payloads or host redirections into unkeyed parameters; verify if clean requests without the parameter receive the cached poisoned payload.
 
 ## Autonomous Metis Tool Orchestration for Cache Poisoning & Deception
 
@@ -48,7 +59,7 @@ Enterprise CDNs (Cloudflare, Akamai, Fastly, AWS CloudFront) use complex cache-k
 Never report cache poisoning based on your own poisoned response alone:
 - **Step 1 (Poison Probe)**: Inject unkeyed headers (`X-Forwarded-Host: attacker.example`, `X-Original-URL: /poisoned`) via Caido `repeat_request`. Confirm response reflects the injected value and response headers show cache storage (`CF-Cache-Status: MISS` $\rightarrow$ `HIT`, `Age > 0`).
 - **Step 2 (Clean Verification Probe)**: Send a second request to the exact same URL omitting the unkeyed header entirely.
-- Compare using `normalize_dynamic_response`. If the clean request returns the reflected payload from cache with `X-Cache: HIT`, cache poisoning is confirmed.
+- Compare the clean verification response against the pre-poison baseline using `verify_boolean_differential` (which automatically normalizes dynamic nonces and timestamps). If the clean request returns the reflected unkeyed value from cache with `X-Cache: HIT` / `CF-Cache-Status: HIT`, cache poisoning is confirmed.
 
 ### 2. Cache Deception via Dual-Principal Verification
 - Request private user endpoints with appended static extensions (e.g. `/api/me.css`, `/api/profile/..%2fstyle.css`) authenticated as `user_a`.
@@ -56,7 +67,7 @@ Never report cache poisoning based on your own poisoned response alone:
 - If the unauthenticated response returns `user_a`'s sensitive profile data with a cache `HIT`, record the vulnerability with high severity.
 
 ### 3. Blackboard Primitive Recording
-- Record confirmed cache poisoning via `record_primitive(primitive_type="cache_poisoning", endpoint=route, details={"unkeyed_header": "X-Forwarded-Host"})`.
+- Record confirmed cache poisoning via `record_primitive(primitive_type="cache_poisoning", value="X-Forwarded-Host", source_surface=route, description="Unkeyed header reflected in cached response")`.
 
 ## Minimum Proof
 

@@ -23,13 +23,7 @@ When an application, proxy, or mailer builds absolute URLs or routes requests fr
 
 ## Techniques
 
-**1. Password reset poisoning.** Request a reset with a controlled Host
-(directly, via `X-Forwarded-Host`, dual Host headers, or an absolute-URL form
-like `Host: target.attacker.tld`). Use your own test account. Success: the
-reset link in the received email points at your domain, capturing the token.
-Confirm out-of-band (your mail receiver or collaborator) — a reflected string
-in the response does not guarantee the *email* was poisoned; many mailers
-rewrite links to a fixed `SITE_URL`.
+**1. Password reset poisoning.** Request a reset with a controlled Host (directly, via `X-Forwarded-Host`, dual Host headers, `X-Host`, `Forwarded: host=attacker.com`, or absolute-URL form `Host: target.attacker.tld`). Use your own test account (`user_c`). Success: the reset link in the received email points at your domain, capturing the token. Confirm out-of-band using Metis OAST listeners (`configure_callback_endpoint(path="/reset-probe")`) and verify via `check_mailbox(principal="user_c")` or `check_callback_hits(token_filter=callback_token)`. A reflected string in the response does not guarantee the *email* was poisoned; many mailers rewrite links to a fixed `SITE_URL`.
 
 **2. Web cache poisoning.** Requires reflection **plus** an unkeyed cache.
 Poison with e.g. `X-Forwarded-Host: attacker-cdn.example`, then fetch the same
@@ -58,17 +52,17 @@ In enterprise environments with reverse proxies and microservices, Host and forw
 
 ### 1. Built-in OAST Listener for Password Reset Poisoning
 Never guess whether a poisoned Host header is reflected in sent emails:
-- Invoke `configure_callback_endpoint(protocol="http")` to generate an OAST URL.
-- Submit password reset requests injecting the callback domain into `X-Forwarded-Host`, `Host`, and `Forwarded` headers via Caido `repeat_request`.
-- Verify receipt of reset tokens via `check_callback_hits(token=callback_token)`.
+- Invoke `configure_callback_endpoint(path="/host-reset")` to generate an OAST URL and `correlation_token`.
+- Submit password reset requests for your test account injecting the callback domain into `X-Forwarded-Host`, `Host`, and `Forwarded` headers via Caido `repeat_request`.
+- Verify out-of-band receipt via `check_callback_hits(token_filter=correlation_token)`.
 
 ### 2. Edge ACL Bypasses via Path-Override Headers
 When an admin route (`/admin`) returns `403 Forbidden` from an edge gateway:
 - Send `repeat_request` to `/` with header `X-Original-URL: /admin` or `X-Rewrite-URL: /admin`.
-- Use `evaluate_boolean_differential` to compare the response against the baseline and verify whether the reverse proxy passed the backend route unauthenticated.
+- Use `verify_boolean_differential(baseline_request_id=root_id, true_request_id=override_admin_id, false_request_id=override_nonexistent_id)` to verify whether the backend routed the override header differently from `/` and a nonexistent path.
 
 ### 3. Blackboard Primitive Recording
-- Record confirmed host injection via `record_primitive(primitive_type="host_header_poisoning", endpoint=route, details={"header": "X-Forwarded-Host"})`.
+- Record confirmed host injection via `record_primitive(primitive_type="host_header_poisoning", value="X-Forwarded-Host", source_surface=route, description="Application trusts unvalidated Host/Forwarded header for URL generation or routing")`.
 
 ## Minimum Proof
 

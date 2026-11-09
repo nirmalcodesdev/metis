@@ -222,6 +222,34 @@ kubectl get pods -o json | jq '.items[].spec.containers[].image' | grep ':latest
 8. DNS from inside a pod reveals service names: `dig +short SRV *.*.svc.cluster.local`
 9. When testing RBAC, try `--as=` impersonation to check what other service accounts can do
 
+## Modern K8s 1.24+ RBAC, Workload Identity & Secret Store Assessment (2026)
+
+- **Subresource RBAC Verbs (`serviceaccounts/token`, `pods/ephemeralcontainers`, `nodes/proxy`)**:
+  On Kubernetes 1.24+, ServiceAccount tokens are minted via the `TokenRequest` API rather than auto-created `Secret` objects. Audit Roles and ClusterRoles for `create` on `serviceaccounts/token`, `update`/`patch` on `pods/ephemeralcontainers`, `nodes/proxy`, and `certificatesigningrequests` approval rights.
+- **External Secrets Operator (ESO) & GitOps Boundaries**:
+  In clusters using External Secrets Operator (`SecretStore` / `ClusterSecretStore`) or ArgoCD/Flux, verify whether namespace-scoped roles allow creating `ExternalSecret` resources that reference cluster-wide secret stores to pull unauthorized cloud secrets into a local namespace.
+- **Cloud Workload Identity Annotations**:
+  Inspect ServiceAccount annotations across namespaces (`eks.amazonaws.com/role-arn`, `iam.gke.io/gcp-service-account`, `azure.workload.identity/client-id`) to verify that pods bound to cloud IAM roles are isolated from untrusted workloads.
+
+## Tooling
+
+- **kubectl**: `kubectl auth can-i --list` for RBAC surface mapping.
+- **trivy / kube-bench**: Configuration, manifest, and CIS benchmark auditing.
+
+## Modern K8s 1.24+ RBAC, Workload Identity & Secret Store Assessment (2026)
+
+- **Subresource RBAC Verbs (`serviceaccounts/token`, `pods/ephemeralcontainers`, `nodes/proxy`)**:
+  On Kubernetes 1.24+, ServiceAccount tokens are minted via the `TokenRequest` API rather than auto-created `Secret` objects. Audit Roles and ClusterRoles for `create` on `serviceaccounts/token`, `update`/`patch` on `pods/ephemeralcontainers`, `nodes/proxy`, and `certificatesigningrequests` approval rights.
+- **External Secrets Operator (ESO) & GitOps Boundaries**:
+  In clusters using External Secrets Operator (`SecretStore` / `ClusterSecretStore`) or ArgoCD/Flux, verify whether namespace-scoped roles allow creating `ExternalSecret` resources that reference cluster-wide secret stores to pull unauthorized cloud secrets into a local namespace.
+- **Cloud Workload Identity Annotations**:
+  Inspect ServiceAccount annotations across namespaces (`eks.amazonaws.com/role-arn`, `iam.gke.io/gcp-service-account`, `azure.workload.identity/client-id`) to verify that pods bound to cloud IAM roles are isolated from untrusted workloads.
+
+## Tooling
+
+- **kubectl**: `kubectl auth can-i --list` for RBAC surface mapping.
+- **trivy / kube-bench**: Configuration, manifest, and CIS benchmark auditing.
+
 ## Summary
 
 Kubernetes security failures typically chain: a single misconfigured role binding or missing network policy enables lateral movement, which leads to secret extraction, which leads to cloud credential access. Test the chain, not just individual findings. Start from the auth context you have, enumerate what it can reach, and escalate methodically.

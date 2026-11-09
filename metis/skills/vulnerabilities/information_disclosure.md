@@ -89,7 +89,7 @@ When an API token or secret is uncovered:
    - For Stripe keys: Check read-only public info (e.g. balance or charges count).
    - For JWT secrets: Verify that forging a token with `HS256` and the discovered secret generates a valid authenticated session.
 3. **Record Exploit Primitive**:
-   - Call `record_primitive(primitive_type="leaked_secret", details={"secret_type": "...", "preview": "..."})`.
+   - Call `record_primitive(primitive_type="leaked_secret", value=redacted_or_key_id, source_surface=endpoint_or_file, description="Exposed credential or signing secret verified against target service")`.
 
 ### Step 4: Chaining with Secondary Sinks
 1. Use `synthesize_attack_chains()` to chain discovered secrets into complete account takeover or remote code execution:

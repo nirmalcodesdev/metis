@@ -191,11 +191,11 @@ Many REST APIs expect `application/json` alongside a custom header (`X-Requested
 - If the server processes the state change from `application/x-www-form-urlencoded` or `multipart/form-data` without preflight, standard cross-origin HTML `<form>` submissions can execute the attack.
 
 ### 3. CSPT to CSRF Chaining
-- If a client-side path traversal is discovered (`fetch('/api/user/' + param)`), query primitives with `query_primitives(primitive_type="cspt_sink")`.
-- Call `synthesize_attack_chains()`: Metis will chain the CSPT primitive to trigger the state-changing endpoint directly from the browser's trusted origin context, bypassing SameSite=Lax and Origin headers.
+- If a client-side path traversal is discovered (`fetch('/api/user/' + param)`), query the blackboard with `list_primitives(primitive_type="cspt_sink")`.
+- Call `synthesize_attack_chains()`: Metis will evaluate whether the CSPT sink can reach state-changing endpoints from the browser's trusted origin context.
 
 ### 4. Blackboard Primitive Recording
-- Record confirmed CSRF vulnerabilities via `record_primitive(primitive_type="csrf_bypass", endpoint=path, details={...})`.
+- Record confirmed CSRF weaknesses via `record_primitive(primitive_type="csrf_bypass", value=method_and_param, source_surface=path, description="State-changing endpoint accepts cross-origin requests without anti-CSRF validation")`.
 
 ## Testing Methodology
 

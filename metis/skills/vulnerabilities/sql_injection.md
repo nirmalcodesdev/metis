@@ -86,8 +86,7 @@ When error messages are suppressed:
 - **False Condition ($R_{\text{false}}$)**: An injected contradiction (e.g. `?id=100 AND 1=2` or `?id=100' AND '1'='2`).
 
 **Deterministic Verification**:
-- Strip dynamic timestamps and nonces using `normalize_dynamic_response`.
-- Call `verify_boolean_differential(baseline_request_id=r0, true_request_id=r_true, false_request_id=r_false)`.
+- Call `verify_boolean_differential(baseline_request_id=r0, true_request_id=r_true, false_request_id=r_false, injected_true_token=true_payload, injected_false_token=false_payload)` (which automatically strips dynamic timestamps, UUIDs, and nonces).
 - If $R_0$ matches $R_{\text{true}}$ (similarity $> 0.88$) and distinctly differs from $R_{\text{false}}$, boolean SQL injection is mathematically confirmed.
 
 ### Step 3: Statistical Time-Based Delay Verification
