@@ -14,10 +14,13 @@ import re
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
+import httpx
 from agents import RunContextWrapper, function_tool
 
+from metis.tools.antibot.storage import get_cookie_header
 from metis.tools.primitives.tools import add_primitive
 from metis.tools.proxy import caido_api
+from metis.tools.proxy.caido_api import get_origin_clearance_cookies
 from metis.tools.proxy.tools import (
     _call as _caido_call,
 )
@@ -45,6 +48,20 @@ _SECRET_REGEXES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Stripe API Key", re.compile(r"(?:sk|pk)_(?:test|live)_[0-9a-zA-Z]{24,}")),
     ("Bearer / JWT Token", re.compile(r"Bearer\s+ey[A-Za-z0-9-_=]+\.[A-Za-z0-9-_=]+")),
     ("Generic API Key", re.compile(r"""(?:api_key|apiKey|secret)[\s:='"]+([A-Za-z0-9_\-]{20,})""")),
+)
+
+_HTML_SCRIPT_SRC_REGEX = re.compile(
+    r"""<script[^>]+src=["']([^"']+\.js(?:\?[^"']*)?)["']""",
+    re.IGNORECASE,
+)
+_BUILD_MANIFEST_CHUNK_REGEX = re.compile(
+    r"""["'](/_next/static/chunks/[^"']+\.js)["']""",
+    re.IGNORECASE,
+)
+
+_STEALTH_USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
 )
 
 
@@ -166,35 +183,150 @@ def _scan_source_client_vulnerabilities(
     return dom_sinks, postmessage_handlers
 
 
-async def _fetch_url_via_caido(caido_client: Any, target_url: str) -> str | None:
-    """Fetch remote content via Caido replay engine."""
+async def _fetch_remote_content(
+    client: Any,
+    target_url: str,
+) -> tuple[str | None, dict[str, str]]:
+    """Fetch remote text content using Caido replay with automatic httpx fallback."""
     parsed = urlparse(target_url)
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
-        return None
+        return None, {}
 
-    components: dict[str, Any] = {
-        "method": "GET",
-        "path": f"{parsed.path or '/'}{'?' + parsed.query if parsed.query else ''}",
-        "headers": {
-            "Host": parsed.netloc,
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Metis/SourceMapHarvester",
-            "Accept": "application/json, text/plain, */*",
-        },
-        "body": "",
+    domain = parsed.hostname
+
+    # Automatic clearance cookie rehydration
+    cookie_str = get_cookie_header(domain)
+    if not cookie_str:
+        orig = get_origin_clearance_cookies(domain)
+        if orig:
+            cookie_str = "; ".join(f"{k}={v}" for k, v in orig.items())
+
+    req_headers = {
+        "Host": parsed.netloc,
+        "User-Agent": _STEALTH_USER_AGENT,
+        "Accept": "*/*",
+        "Accept-Language": "en-US,en;q=0.9",
     }
-    conn, raw_bytes = caido_api.build_raw_request(
-        method="GET",
-        url=target_url,
-        headers=components["headers"],
-        body="",
-    )
-    rep = await caido_api.replay_send_raw(caido_client, raw=raw_bytes, connection=conn)
-    parsed_resp = (
-        caido_api.parse_raw_response(rep.get("response_raw"), max_chars=30_000_000) or {}
-    )
-    if int(parsed_resp.get("status_code") or 0) == 200:
-        return str(parsed_resp.get("body") or "")
+    if cookie_str:
+        req_headers["Cookie"] = cookie_str
+
+    # 1. Primary path: Caido Replay if client available
+    if client is not None:
+        try:
+            conn, raw_bytes = caido_api.build_raw_request(
+                method="GET",
+                url=target_url,
+                headers=req_headers,
+                body="",
+            )
+            rep = await _caido_call(
+                client,
+                lambda c: caido_api.replay_send_raw(c, raw=raw_bytes, connection=conn),
+            )
+            parsed_resp = (
+                caido_api.parse_raw_response(rep.get("response_raw"), max_chars=30_000_000) or {}
+            )
+            if int(parsed_resp.get("status_code") or 0) == 200:
+                body = str(parsed_resp.get("body") or "")
+                resp_h = {
+                    str(k).lower(): str(v) for k, v in (parsed_resp.get("headers") or {}).items()
+                }
+                return body, resp_h
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Caido replay fetch failed for %s: %s", target_url, exc)
+
+    # 2. Resilient fallback: direct HTTPX client
+    try:
+        async with httpx.AsyncClient(
+            verify=False,  # noqa: S501 # nosec B501
+            timeout=15.0,
+            follow_redirects=True,
+            headers=req_headers,
+        ) as http_client:
+            resp = await http_client.get(target_url)
+            if resp.status_code == 200:
+                return resp.text, {k.lower(): v for k, v in resp.headers.items()}
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Direct HTTP fetch failed for %s: %s", target_url, exc)
+
+    return None, {}
+
+
+async def _fetch_and_parse_map(client: Any, map_url_or_data: str) -> dict[str, Any] | None:
+    """Fetch external or data-URI source map."""
+    if map_url_or_data.startswith("data:application/json;base64,"):
+        b64_payload = map_url_or_data.split(",", 1)[1]
+        try:
+            decoded = base64.b64decode(b64_payload).decode("utf-8", errors="replace")
+            return parse_sourcemap_json(decoded)
+        except (ValueError, UnicodeDecodeError):
+            logger.debug("Failed to decode base64 inline source map")
+            return None
+
+    content, _ = await _fetch_remote_content(client, map_url_or_data)
+    if content:
+        return parse_sourcemap_json(content)
     return None
+
+
+async def _harvest_from_single_script(
+    client: Any,
+    script_url: str,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Inspect a JS script URL: fetches the code, extracts sourceMappingURL, and fetches map."""
+    if script_url.endswith(".map"):
+        map_data = await _fetch_and_parse_map(client, script_url)
+        return map_data, script_url
+
+    # 1. Fetch script content to read the real sourceMappingURL comment or header
+    js_content, headers = await _fetch_remote_content(client, script_url)
+    if not js_content:
+        # Fallback to direct .map probe if JS fetch failed
+        fallback_map_url = f"{script_url}.map"
+        map_data = await _fetch_and_parse_map(client, fallback_map_url)
+        return map_data, fallback_map_url
+
+    # Check for SourceMap / X-SourceMap HTTP response headers
+    header_map_url = headers.get("sourcemap") or headers.get("x-sourcemap")
+    target_map_url: str | None = None
+    if header_map_url:
+        target_map_url = urljoin(script_url, header_map_url)
+
+    # If no header, extract from JS body
+    if not target_map_url:
+        target_map_url = extract_sourcemap_url_from_js(js_content, script_url)
+
+    if target_map_url:
+        map_data = await _fetch_and_parse_map(client, target_map_url)
+        if map_data is not None:
+            return map_data, target_map_url
+
+    # Fallback probe
+    fallback_map_url = f"{script_url}.map"
+    if target_map_url != fallback_map_url:
+        map_data = await _fetch_and_parse_map(client, fallback_map_url)
+        if map_data is not None:
+            return map_data, fallback_map_url
+
+    return None, None
+
+
+def _extract_script_urls_from_html(html: str, base_url: str) -> list[str]:
+    """Discover frontend script bundle URLs from HTML landing page or manifest chunks."""
+    found: list[str] = []
+    for m in _HTML_SCRIPT_SRC_REGEX.finditer(html):
+        src = m.group(1).strip()
+        full_url = urljoin(base_url, src)
+        if full_url not in found:
+            found.append(full_url)
+
+    for m in _BUILD_MANIFEST_CHUNK_REGEX.finditer(html):
+        src = m.group(1).strip()
+        full_url = urljoin(base_url, src)
+        if full_url not in found:
+            found.append(full_url)
+
+    return found
 
 
 async def _resolve_from_caido_request(
@@ -222,29 +354,11 @@ async def _resolve_from_caido_request(
         caido_api.parse_raw_request(caido_res.request.raw.decode("utf-8", errors="replace")),
         {},
     )
-    return None, extract_sourcemap_url_from_js(body_text, full_req_url)
-
-
-async def _fetch_resolved_map(
-    client: Any,
-    resolved_url: str,
-) -> dict[str, Any] | None:
-    """Fetch external or data-URI source map."""
-    if resolved_url.startswith("data:application/json;base64,"):
-        b64_payload = resolved_url.split(",", 1)[1]
-        try:
-            decoded = base64.b64decode(b64_payload).decode("utf-8", errors="replace")
-            return parse_sourcemap_json(decoded)
-        except (ValueError, UnicodeDecodeError):
-            logger.debug("Failed to decode base64 inline source map")
-            return None
-
-    if client is not None:
-        fetched = await _caido_call(client, lambda c: _fetch_url_via_caido(c, resolved_url))
-        if fetched:
-            return parse_sourcemap_json(fetched)
-
-    return None
+    map_url = extract_sourcemap_url_from_js(body_text, full_req_url)
+    if map_url:
+        map_data = await _fetch_and_parse_map(client, map_url)
+        return map_data, map_url
+    return None, None
 
 
 @function_tool(timeout=120)
@@ -252,6 +366,8 @@ async def harvest_source_maps(
     ctx: RunContextWrapper,
     request_id: str | None = None,
     script_url: str | None = None,
+    target_url: str | None = None,
+    url: str | None = None,
     raw_source_map: str | None = None,
 ) -> str:
     """Harvest and unpack JavaScript Source Maps (.js.map) to reconstruct full frontend source.
@@ -265,43 +381,80 @@ async def harvest_source_maps(
         ctx: Agent run context containing Caido client.
         request_id: Optional ID of a captured JS or map response from ``list_requests``.
         script_url: Optional remote URL of JavaScript file or source map to fetch.
+        target_url: Optional web application page URL to discover and inspect script bundles.
+        url: Alias for script_url or target_url.
         raw_source_map: Optional raw Source Map v3 JSON string to parse directly.
     """
+    input_url = (script_url or target_url or url or "").strip()
     map_data: dict[str, Any] | None = None
     resolved_map_url: str | None = None
+    discovered_maps: list[dict[str, Any]] = []
 
+    # 1. Direct raw JSON string parse
     if raw_source_map:
         map_data = parse_sourcemap_json(raw_source_map)
 
     client = await _ctx_client(ctx)
 
+    # 2. Caido request_id resolution
     if map_data is None and request_id and client is not None:
         map_data, resolved_map_url = await _resolve_from_caido_request(client, request_id)
 
-    if map_data is None and script_url and not resolved_map_url:
-        resolved_map_url = (
-            script_url if script_url.endswith(".map")
-            else extract_sourcemap_url_from_js("", script_url)
-        )
+    # 3. URL-based resolution
+    if map_data is None and input_url:
+        parsed_in = urlparse(input_url)
+        path_lower = parsed_in.path.lower()
 
-    if map_data is None and resolved_map_url:
-        map_data = await _fetch_resolved_map(client, resolved_map_url)
+        # Is it a direct .map or .js file?
+        if path_lower.endswith((".map", ".js", ".mjs", ".ts", ".tsx")):
+            map_data, resolved_map_url = await _harvest_from_single_script(client, input_url)
+        else:
+            # It's an HTML page or root URL: discover script tags and scan bundles
+            html_content, _ = await _fetch_remote_content(client, input_url)
+            if html_content:
+                script_urls = _extract_script_urls_from_html(html_content, input_url)
+                for s_url in script_urls[:15]:
+                    found_map, m_url = await _harvest_from_single_script(client, s_url)
+                    if found_map is not None:
+                        discovered_maps.append({"map": found_map, "url": m_url})
+
+                if discovered_maps:
+                    # Select the richest source map as primary
+                    discovered_maps.sort(
+                        key=lambda d: len(d["map"].get("sources") or []),
+                        reverse=True,
+                    )
+                    map_data = discovered_maps[0]["map"]
+                    resolved_map_url = discovered_maps[0]["url"]
 
     if map_data is None:
         return json.dumps(
             {
                 "success": False,
                 "error": "No valid Source Map v3 found or map endpoint unreachable.",
-                "attempted_url": resolved_map_url,
+                "attempted_url": resolved_map_url or input_url or None,
+                "guidance": (
+                    "Ensure target serves .js.map files. You can pass a specific .js URL, "
+                    "a .js.map URL, the main HTML page URL, or a Caido request_id."
+                ),
             },
             ensure_ascii=False,
             default=str,
         )
 
-    sources = [str(s) for s in (map_data.get("sources") or [])]
-    sources_content = [str(c) for c in (map_data.get("sourcesContent") or [])]
-    routes, admin_routes, secrets = _scan_routes_and_secrets(sources, sources_content)
-    dom_sinks, pm_handlers = _scan_source_client_vulnerabilities(sources, sources_content)
+    # Process all discovered maps (or primary map)
+    all_maps = [d["map"] for d in discovered_maps] if discovered_maps else [map_data]
+    total_sources_list: list[str] = []
+    total_content_list: list[str] = []
+
+    for m in all_maps:
+        total_sources_list.extend(str(s) for s in (m.get("sources") or []))
+        total_content_list.extend(str(c) for c in (m.get("sourcesContent") or []))
+
+    routes, admin_routes, secrets = _scan_routes_and_secrets(total_sources_list, total_content_list)
+    dom_sinks, pm_handlers = _scan_source_client_vulnerabilities(
+        total_sources_list, total_content_list
+    )
 
     if admin_routes:
         try:
@@ -319,9 +472,10 @@ async def harvest_source_maps(
             "success": True,
             "source_map_url": resolved_map_url,
             "version": map_data.get("version"),
-            "total_sources": len(sources),
-            "sources_sample": sources[:40],
-            "has_sources_content": len(sources_content) > 0,
+            "total_maps_unpacked": len(all_maps),
+            "total_sources": len(total_sources_list),
+            "sources_sample": total_sources_list[:40],
+            "has_sources_content": len(total_content_list) > 0,
             "routes_discovered_count": len(routes),
             "routes_discovered": routes[:60],
             "admin_routes_count": len(admin_routes),
@@ -333,8 +487,8 @@ async def harvest_source_maps(
             "postmessage_handlers_count": len(pm_handlers),
             "postmessage_handlers": pm_handlers,
             "summary": (
-                f"Source map harvested: {len(sources)} source files recovered, "
-                f"{len(routes)} API routes ({len(admin_routes)} admin/internal), "
+                f"Source map harvested: {len(total_sources_list)} source files recovered across "
+                f"{len(all_maps)} map(s), {len(routes)} API routes ({len(admin_routes)} admin/internal), "
                 f"{len(secrets)} potential secrets, {len(dom_sinks)} DOM XSS sinks, "
                 f"{len(pm_handlers)} postMessage handlers identified."
             ),

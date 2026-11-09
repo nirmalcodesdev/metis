@@ -1785,6 +1785,8 @@ async def extract_endpoints_from_js(
     ctx: RunContextWrapper,
     request_id: str | None = None,
     js_content: str | None = None,
+    script_url: str | None = None,
+    url: str | None = None,
     base_url: str | None = None,
 ) -> str:
     """Extract hidden API endpoints, routes, parameters, and secrets from JavaScript.
@@ -1798,11 +1800,21 @@ async def extract_endpoints_from_js(
             containing JavaScript.
         js_content: Optional raw JavaScript string to analyze directly without
             fetching a captured response.
+        script_url: Optional remote URL of the JavaScript file to fetch and analyze.
+        url: Alias for script_url.
         base_url: Optional base URL (e.g. "https://target.com") used to resolve
             relative paths to full URLs.
     """
     try:
         content = js_content
+        remote_url = (script_url or url or "").strip()
+        if not content and remote_url:
+            from metis.tools.proxy.source_maps import _fetch_remote_content  # noqa: PLC0415
+            client = await _ctx_client(ctx)
+            content, _ = await _fetch_remote_content(client, remote_url)
+            if not base_url:
+                base_url = remote_url
+
         if not content and request_id:
             client = await _ctx_client(ctx)
             if client is None:
