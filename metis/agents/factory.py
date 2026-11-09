@@ -18,21 +18,26 @@ from agents.tool import CustomTool, FunctionTool, Tool
 from pydantic import ValidationError
 
 from metis.agents.prompt import render_system_prompt
-from metis.skills import infer_skills_from_context, normalize_skill_name, resolve_related_skills
 from metis.config import load_settings
 from metis.config.tool_call_arguments import describe_malformed_arguments
 from metis.core.stall_detector import get_global_stall_tracker
+from metis.skills import infer_skills_from_context, normalize_skill_name, resolve_related_skills
 from metis.tools.agents_graph.tools import (
     agent_finish,
+    configure_hunt_clock,
     create_agent,
     send_message_to_agent,
     stop_agent,
     view_agent_graph,
     wait_for_agents,
-    configure_hunt_clock,
+)
+from metis.tools.antibot.tools import (
+    get_antibot_clearance_status,
+    harvest_antibot_clearance,
 )
 from metis.tools.callbacks.tools import check_callback_hits, configure_callback_endpoint
 from metis.tools.coverage.tools import list_coverage, record_coverage, update_coverage
+from metis.tools.email.tools import check_mailbox
 from metis.tools.finish.tool import finish_scan
 from metis.tools.hypotheses.tools import (
     create_hypothesis,
@@ -69,8 +74,6 @@ from metis.tools.principals import (
     map_entity_relationship,
     record_principal_entity,
 )
-from metis.tools.email.tools import check_mailbox
-from metis.tools.proxy_manager.tools import manage_proxy
 from metis.tools.principals.tools import (
     evaluate_differential_access,
     generate_totp_code,
@@ -98,6 +101,7 @@ from metis.tools.proxy.tools import (
     view_request,
     view_sitemap_entry,
 )
+from metis.tools.proxy_manager.tools import manage_proxy
 from metis.tools.race.tools import (
     send_race_burst,
 )
@@ -802,6 +806,8 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     harvest_source_maps,
     discover_origin_ip,
     harvest_browser_telemetry_cookies,
+    harvest_antibot_clearance,
+    get_antibot_clearance_status,
     harvest_erg_from_traffic,
     seed_principal_workflow_traffic,
     refresh_principal_session,
@@ -1035,8 +1041,9 @@ def build_metis_agent(
     else:
         # Specialist subagents must not spawn subagents unless role="coordinator"
         if resolved_role != "coordinator":
-            base_tools = [t for t in base_tools if t.name not in {"create_agent", "stop_agent", "configure_hunt_clock"}]
-            agent_tools = [t for t in agent_tools if t.name not in {"create_agent", "stop_agent", "configure_hunt_clock"}]
+            excluded_names = {"create_agent", "stop_agent", "configure_hunt_clock"}
+            base_tools = [t for t in base_tools if t.name not in excluded_names]
+            agent_tools = [t for t in agent_tools if t.name not in excluded_names]
         tools = [*base_tools, *agent_tools, agent_finish]
     _ensure_unique_tool_names(tools)
     tools = [

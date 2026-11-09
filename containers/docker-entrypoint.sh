@@ -94,8 +94,8 @@ export https_proxy=http://127.0.0.1:${CAIDO_PORT}
 export HTTP_PROXY=http://127.0.0.1:${CAIDO_PORT}
 export HTTPS_PROXY=http://127.0.0.1:${CAIDO_PORT}
 export ALL_PROXY=http://127.0.0.1:${CAIDO_PORT}
-export NO_PROXY=127.0.0.1:${CAIDO_PORT},localhost:${CAIDO_PORT}
-export no_proxy=127.0.0.1:${CAIDO_PORT},localhost:${CAIDO_PORT}
+export NO_PROXY=127.0.0.1:${CAIDO_PORT},localhost:${CAIDO_PORT},challenges.cloudflare.com,*.kasada.io,client.datadome.co,*.perimeterx.net,*.humansecurity.com,*.akamaized.net,geo.captcha-delivery.com,*.arkoselabs.com,*.recaptcha.net,*.hcaptcha.com
+export no_proxy=127.0.0.1:${CAIDO_PORT},localhost:${CAIDO_PORT},challenges.cloudflare.com,*.kasada.io,client.datadome.co,*.perimeterx.net,*.humansecurity.com,*.akamaized.net,geo.captcha-delivery.com,*.arkoselabs.com,*.recaptcha.net,*.hcaptcha.com
 export REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
 export SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 EOF
@@ -106,8 +106,8 @@ https_proxy=http://127.0.0.1:${CAIDO_PORT}
 HTTP_PROXY=http://127.0.0.1:${CAIDO_PORT}
 HTTPS_PROXY=http://127.0.0.1:${CAIDO_PORT}
 ALL_PROXY=http://127.0.0.1:${CAIDO_PORT}
-NO_PROXY=127.0.0.1:${CAIDO_PORT},localhost:${CAIDO_PORT}
-no_proxy=127.0.0.1:${CAIDO_PORT},localhost:${CAIDO_PORT}
+NO_PROXY=127.0.0.1:${CAIDO_PORT},localhost:${CAIDO_PORT},challenges.cloudflare.com,*.kasada.io,client.datadome.co,*.perimeterx.net,*.humansecurity.com,*.akamaized.net,geo.captcha-delivery.com,*.arkoselabs.com,*.recaptcha.net,*.hcaptcha.com
+no_proxy=127.0.0.1:${CAIDO_PORT},localhost:${CAIDO_PORT},challenges.cloudflare.com,*.kasada.io,client.datadome.co,*.perimeterx.net,*.humansecurity.com,*.akamaized.net,geo.captcha-delivery.com,*.arkoselabs.com,*.recaptcha.net,*.hcaptcha.com
 EOF
 
 cat << EOF | sudo tee /etc/wgetrc

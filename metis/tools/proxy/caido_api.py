@@ -98,11 +98,14 @@ def register_origin_clearance_cookies(hostname: str, cookies: dict[str, str]) ->
     key = hostname.strip().lower()
     if not key or not cookies:
         return
-    telemetry_keys = ("_abck", "bm_sz", "bm_sv", "ak_bmsc", "cf_clearance", "datadome")
+    telemetry_keys = (
+        "_abck", "bm_sz", "bm_sv", "ak_bmsc", "cf_clearance", "__cf_bm",
+        "datadome", "kp_uidz", "_px3", "_pxde", "_pxvid", "_pxhd", "aws-waf-token"
+    )
     filtered = {
         k: v
         for k, v in cookies.items()
-        if k.lower() in telemetry_keys or k.lower().startswith("cf_") or k.lower().startswith("bm_")
+        if k.lower() in telemetry_keys or k.lower().startswith(("cf_", "bm_", "x-kpsdk-", "_px"))
     }
     if not filtered:
         filtered = dict(cookies)

@@ -90,6 +90,26 @@ Failure recovery:
 If uncertain, query web_search with:
 `site:docs.projectdiscovery.io katana <flag> usage`
 
+
+## Anti-Bot Clearance Rehydration & Quality Guardrail (2026)
+
+### 1. Pre-Crawl Clearance Check
+Mature targets frequently employ bot defenses (Kasada, Cloudflare Turnstile, DataDome, Akamai, AWS WAF).
+Before launching a raw HTTP crawl, verify whether clearance tokens are stored in `/workspace/.metis/clearance.json` (or invoke `harvest_antibot_clearance(target_url=...)`).
+If tokens exist, rehydrate Katana with the required headers:
+```bash
+# Example passing harvested cookies and stealth User-Agent:
+katana -u https://target.tld -d 3 -jc -H "Cookie: KP_UIDz=...; cf_clearance=..." -H "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36..." -silent -j -o crawl/katana.jsonl
+```
+
+### 2. Crawl Quality Guardrail (Never Silently Abandon Crawl)
+- **The Pitfall**: The root landing page (`/`) is frequently static or unprotected, but deeper paths (`/api/*`, `/login`, `/dashboard`) return 403/429 with tiny HTML challenge stubs containing an inline `<script>` tag. A raw HTTP crawler parsing these stubs discovers 0 subsequent links and concludes after 1 or 2 pages.
+- **The Guardrail Rule**: If Katana finishes with <= 2 discovered endpoints on a live web application, or if response logs indicate 403/429/script challenge barriers:
+  1. **DO NOT ABANDON THE RECON** or conclude the application has no attack surface.
+  2. Invoke `harvest_antibot_clearance(target_url=...)` immediately. This launches the stealth browser in the sandbox, completes the Proof-of-Work/canvas challenge, captures clearance tokens, and writes `/workspace/.metis/clearance.json`.
+  3. Re-run Katana with the harvested `-H "Cookie: ..."` and `-H "User-Agent: ..."`.
+  4. If the target requires per-request single-use Proof-of-Work tokens (e.g. Kasada endpoint protection), pivot to bundle/chunk mining (`extract_endpoints_from_js`, `harvest_source_maps`) and browser-based link harvesting with `agent-browser` rather than reporting an empty surface.
+
 Complementary crawlers / JS endpoint extractors in the sandbox:
 - `gospider -s https://target.tld -d 3 -c 10 -t 20` — alternate crawler;
   picks up things Katana misses on weird sites; use it as a second

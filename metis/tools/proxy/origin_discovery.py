@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 import httpx
 from agents import RunContextWrapper, function_tool
 
+from metis.tools.antibot.storage import save_clearance
 from metis.tools.primitives.tools import add_primitive
 from metis.tools.principals.tools import add_principal
 from metis.tools.proxy.caido_api import (
@@ -660,6 +661,12 @@ async def harvest_browser_telemetry_cookies(
         )
         domain_key = _clean_domain(clean_url)
         register_origin_clearance_cookies(domain_key, harvested_cookies)
+        save_clearance(
+            domain_or_url=domain_key,
+            cookies=harvested_cookies,
+            user_agent=_PROBE_USER_AGENT,
+            provider="akamai_or_cloudflare",
+        )
         vault_registered = True
 
     if is_valid_abck is True or "cf_clearance" in harvested_cookies:

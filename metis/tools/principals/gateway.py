@@ -657,17 +657,20 @@ if [ -z "$CHROMIUM_BIN" ] && [ -x "/usr/bin/chromium" ]; then
     CHROMIUM_BIN="/usr/bin/chromium"
 fi
 
-# Robust container X11 Chromium flags preventing D-Bus, Ozone, GPU, and sandbox crashes
+# Robust container X11 Chromium flags preventing D-Bus, Ozone, and sandbox crashes.
+# SwiftShader WebGL rendering is enabled so client-side bot challenges (Kasada, Turnstile,
+# DataDome, Akamai) can execute canvas/WebGL fingerprinting without crashing into a blank page.
 CHROMIUM_FLAGS=(
     --no-first-run
     --no-default-browser-check
     --no-sandbox
     --disable-setuid-sandbox
-    --test-type
     --disable-dev-shm-usage
     --disable-gpu
-    --disable-software-rasterizer
-    --in-process-gpu
+    --use-gl=angle
+    --use-angle=swiftshader-webgl
+    --enable-unsafe-swiftshader
+    --disable-gpu-blocklist
     --ozone-platform=x11
     --password-store=basic
     --use-mock-keychain
@@ -678,6 +681,31 @@ CHROMIUM_FLAGS=(
     --disable-sync
     --window-size=630,1020
 )
+
+# Dual-path proxy & anti-bot challenge bypass handling:
+# Challenge endpoints (Kasada, Cloudflare Turnstile, DataDome, PerimeterX, Akamai) must NOT
+# be intercepted by local TLS MITM proxies (like Caido on 48080) because non-browser TLS
+# handshakes (e.g. Rustls JA3/JA4) trigger immediate verification failure and challenge loops.
+CHALLENGE_BYPASS_LIST="<-loopback>,challenges.cloudflare.com,*.kasada.io,client.datadome.co,*.perimeterx.net,*.humansecurity.com,*.akamaized.net,geo.captcha-delivery.com,*.arkoselabs.com,*.recaptcha.net,*.hcaptcha.com"
+
+if [ -f "/workspace/.metis/proxy.json" ]; then
+    EFF_PROXY=$(grep -o '"effective_proxy_url": "[^"]*"' /workspace/.metis/proxy.json 2>/dev/null | cut -d'"' -f4)
+    PROXY_ENABLED=$(grep -o '"enabled": [^,}}]*' /workspace/.metis/proxy.json 2>/dev/null | cut -d':' -f2 | tr -d ' ')
+    if [ "$PROXY_ENABLED" = "true" ] && [ -n "$EFF_PROXY" ]; then
+        CHROMIUM_FLAGS+=(
+            "--proxy-server=$EFF_PROXY"
+            "--proxy-bypass-list=$CHALLENGE_BYPASS_LIST"
+        )
+    else
+        CHROMIUM_FLAGS+=(
+            "--proxy-bypass-list=$CHALLENGE_BYPASS_LIST"
+        )
+    fi
+else
+    CHROMIUM_FLAGS+=(
+        "--proxy-bypass-list=$CHALLENGE_BYPASS_LIST"
+    )
+fi
 
 TARGET_URL="${{TARGET_LOGIN}}"
 if [ -z "$TARGET_URL" ]; then

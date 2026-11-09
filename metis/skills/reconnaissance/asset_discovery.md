@@ -162,12 +162,14 @@ the same test.
 - **Origin vs Edge Classification**:
   Before launching active fuzzing, classify whether each discovered host sits behind a CDN/WAF (Cloudflare, CloudFront, Akamai, Fastly) or exposes a direct origin service, and adjust concurrency and verification strategy accordingly.
 
-## Client Bundle & Sourcemap Surface Extraction (2026)
+## Anti-Bot Resilience & Quality Guardrails (2026)
 
-- **Sourcemap & Webpack Chunk Mining**:
-  Pair infrastructure discovery with application-layer bundle extraction (`harvest_source_maps` and `extract_endpoints_from_js`). Next.js `_buildManifest.js`, Vite/Webpack chunk maps, and `.js.map` files frequently disclose internal microservice hostnames, shadow API versions (`/api/v1`, `/api/internal`), GraphQL persisted query IDs, and feature-flagged admin routes that never appear in public DNS or HTML links.
-- **Origin vs Edge Classification**:
-  Before launching active fuzzing, classify whether each discovered host sits behind a CDN/WAF (Cloudflare, CloudFront, Akamai, Fastly) or exposes a direct origin service, and adjust concurrency and verification strategy accordingly.
+- **Challenge Detection vs Real Dead-Ends**:
+  Many mature programs have open landing pages (`/`) but guard sensitive subpaths (`/api/*`, `/login`, `/app`) with anti-bot systems (Kasada, Cloudflare Turnstile, DataDome, Akamai, AWS WAF). When crawlers or probes encounter 403/429 responses or challenge stubs with no HTML links, **never treat this as an empty attack surface or abandon recon**.
+- **Clearance Harvesting Workflow**:
+  1. Call `harvest_antibot_clearance(target_url=...)` to solve the challenge in the stealth browser runtime and persist clearance tokens to `/workspace/.metis/clearance.json`.
+  2. Re-inject the clearance cookies and stealth User-Agent into Katana, httpx, and ffuf.
+  3. When bot engines enforce single-use per-request tokens (e.g. Kasada endpoint protection), prioritize client bundle endpoint extraction (`extract_endpoints_from_js`, `harvest_source_maps`) and browser automation over blind HTTP fuzzing.
 
 ## Summary
 
