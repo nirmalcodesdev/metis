@@ -597,9 +597,9 @@ mkdir -p /workspace/.metis/profiles/user_a \
          /workspace/.metis/profiles/user_c \
          /workspace/.metis/profiles/unauth
 if command -v sudo >/dev/null 2>&1; then
-    sudo chown -R "$(id -u):$(id -g)" /workspace/.metis 2>/dev/null || true
+    sudo chown -R "$(id -u):$(id -g)" /workspace/.metis/profiles 2>/dev/null || true
 fi
-chmod -R 777 /workspace/.metis 2>/dev/null || true
+chmod -R 777 /workspace/.metis/profiles 2>/dev/null || true
 
 # Configure environment
 export DISPLAY="$DISPLAY_NUM"
@@ -607,9 +607,13 @@ export HOME="${{HOME:-/home/pentester}}"
 export XAUTHORITY="${{HOME}}/.Xauthority"
 touch "$XAUTHORITY" 2>/dev/null || true
 
-# Suppress fluxbox missing wallpaper warning
+# Suppress fluxbox missing wallpaper warning and modal fbsetbg xmessage popups
 mkdir -p "$HOME/.fluxbox" 2>/dev/null || true
 touch "$HOME/.fluxbox/lastwallpaper" 2>/dev/null || true
+if [ ! -f "$HOME/.fluxbox/init" ] || ! grep -q "rootCommand" "$HOME/.fluxbox/init" 2>/dev/null; then
+    echo "session.screen0.rootCommand: false" >> "$HOME/.fluxbox/init" 2>/dev/null || true
+fi
+pkill -9 xmessage 2>/dev/null || true
 
 # 1. Start Xvfb virtual framebuffer if not already running
 if ! pgrep -f "Xvfb $DISPLAY_NUM" > /dev/null 2>&1; then

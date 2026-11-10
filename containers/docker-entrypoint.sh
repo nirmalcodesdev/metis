@@ -128,13 +128,14 @@ echo "✅ System-wide proxy configuration complete"
 
 echo "Adding CA to browser trust store..."
 sudo -u pentester mkdir -p /home/pentester/.pki/nssdb
-sudo -u pentester certutil -N -d sql:/home/pentester/.pki/nssdb --empty-password
-sudo -u pentester certutil -A -n "Testing Root CA" -t "C,," -i /app/certs/ca.crt -d sql:/home/pentester/.pki/nssdb
+touch /tmp/nss_empty_pwd
+sudo -u pentester certutil -N -d sql:/home/pentester/.pki/nssdb -f /tmp/nss_empty_pwd 2>/dev/null || true
+sudo -u pentester certutil -A -n "Testing Root CA" -t "C,," -i /app/certs/ca.crt -d sql:/home/pentester/.pki/nssdb 2>/dev/null || true
+rm -f /tmp/nss_empty_pwd 2>/dev/null || true
 echo "✅ CA added to browser trust store"
 
 mkdir -p /workspace/.agent-browser-screenshots
 mkdir -p /workspace/.metis/profiles/user_a /workspace/.metis/profiles/user_b /workspace/.metis/profiles/unauth
-chown -R pentester:pentester /workspace/.metis
 
 echo "✅ Container ready"
 
