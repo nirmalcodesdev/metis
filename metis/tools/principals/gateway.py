@@ -658,19 +658,20 @@ if [ -z "$CHROMIUM_BIN" ] && [ -x "/usr/bin/chromium" ]; then
 fi
 
 # Robust container X11 Chromium flags preventing D-Bus, Ozone, and sandbox crashes.
-# SwiftShader WebGL rendering is enabled so client-side bot challenges (Kasada, Turnstile,
+# WebGL & SwiftShader software rendering are enabled so client-side bot challenges (Kasada, Turnstile,
 # DataDome, Akamai) can execute canvas/WebGL fingerprinting without crashing into a blank page.
+# Note: setuid sandbox disable switch is intentionally omitted as modern Chromium warns on it with an infobar.
 CHROMIUM_FLAGS=(
     --no-first-run
     --no-default-browser-check
     --no-sandbox
-    --disable-setuid-sandbox
+    --disable-infobars
     --disable-dev-shm-usage
-    --disable-gpu
+    --ignore-gpu-blocklist
+    --enable-webgl
     --use-gl=angle
-    --use-angle=swiftshader-webgl
+    --use-angle=swiftshader
     --enable-unsafe-swiftshader
-    --disable-gpu-blocklist
     --ozone-platform=x11
     --password-store=basic
     --use-mock-keychain
@@ -686,6 +687,9 @@ CHROMIUM_FLAGS=(
 # Challenge endpoints (Kasada, Cloudflare Turnstile, DataDome, PerimeterX, Akamai) must NOT
 # be intercepted by local TLS MITM proxies (like Caido on 48080) because non-browser TLS
 # handshakes (e.g. Rustls JA3/JA4) trigger immediate verification failure and challenge loops.
+# When proxy interception is not explicitly enabled in /workspace/.metis/proxy.json, Chromium
+# MUST use --no-proxy-server to prevent inheriting container-wide proxy environment variables (Caido)
+# that result in broken TLS handshakes or unhandled database connection errors.
 CHALLENGE_BYPASS_LIST="<-loopback>,challenges.cloudflare.com,*.kasada.io,client.datadome.co,*.perimeterx.net,*.humansecurity.com,*.akamaized.net,geo.captcha-delivery.com,*.arkoselabs.com,*.recaptcha.net,*.hcaptcha.com"
 
 if [ -f "/workspace/.metis/proxy.json" ]; then
@@ -695,15 +699,16 @@ if [ -f "/workspace/.metis/proxy.json" ]; then
         CHROMIUM_FLAGS+=(
             "--proxy-server=$EFF_PROXY"
             "--proxy-bypass-list=$CHALLENGE_BYPASS_LIST"
+            "--ignore-certificate-errors"
         )
     else
         CHROMIUM_FLAGS+=(
-            "--proxy-bypass-list=$CHALLENGE_BYPASS_LIST"
+            "--no-proxy-server"
         )
     fi
 else
     CHROMIUM_FLAGS+=(
-        "--proxy-bypass-list=$CHALLENGE_BYPASS_LIST"
+        "--no-proxy-server"
     )
 fi
 
@@ -927,11 +932,12 @@ async def launch_interactive_vnc_gateway(
         target_url=target_url,
         login_url=login_url,
         novnc_port=novnc_port,
-    )
+    ).replace("\r\n", "\n")
 
     b64_script = base64.b64encode(script_content.encode("utf-8")).decode("ascii")
     exec_cmd = (
         f"echo '{b64_script}' | base64 -d > /tmp/start_novnc.sh && "
+        "sed -i 's/\\r$//' /tmp/start_novnc.sh 2>/dev/null || true; "
         "chmod +x /tmp/start_novnc.sh && "
         "bash /tmp/start_novnc.sh"
     )

@@ -229,11 +229,16 @@ def test_generate_vnc_startup_script() -> None:
     assert "user_c" in script
     assert "--password-store=basic" in script
     assert "--ozone-platform=x11" in script
+    assert "--enable-webgl" in script
+    assert "--ignore-gpu-blocklist" in script
     assert "--use-gl=angle" in script
-    assert "--use-angle=swiftshader-webgl" in script
+    assert "--use-angle=swiftshader" in script
     assert "--enable-unsafe-swiftshader" in script
-    assert "--disable-gpu-blocklist" in script
     assert "--proxy-bypass-list=" in script
+    assert "--no-proxy-server" in script
+    assert "--disable-infobars" in script
+    assert "--disable-setuid-sandbox" not in script
+    assert "--disable-gpu\n" not in script
     assert "--test-type" not in script
     assert "--disable-software-rasterizer" not in script
     assert "Singleton*" in script

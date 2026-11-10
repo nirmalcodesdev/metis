@@ -216,9 +216,14 @@ def test_gateway_startup_script_flags():
     )
 
     assert "--use-gl=angle" in script
-    assert "--use-angle=swiftshader-webgl" in script
+    assert "--use-angle=swiftshader" in script
     assert "--enable-unsafe-swiftshader" in script
-    assert "--disable-gpu-blocklist" in script
+    assert "--ignore-gpu-blocklist" in script
+    assert "--enable-webgl" in script
+    assert "--disable-infobars" in script
+    assert "--disable-setuid-sandbox" not in script
+    assert "--disable-gpu\n" not in script
+    assert "--no-proxy-server" in script
 
     assert "--proxy-bypass-list=" in script
     assert "challenges.cloudflare.com" in script
