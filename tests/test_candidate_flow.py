@@ -28,7 +28,12 @@ from metis.tools.candidates.tools import (
     submit_vulnerability_candidate,
 )
 from metis.tools.finish.tool import _check_unsettled_candidates
-from metis.tools.reporting.tool import _validate_human_review_gate, create_vulnerability_report
+from metis.tools.reporting.tool import (
+    _validate_human_review_gate,
+    create_vulnerability_report,
+    delete_vulnerability_report,
+    update_vulnerability_report,
+)
 
 
 if TYPE_CHECKING:
@@ -530,6 +535,82 @@ async def test_reject_tool_settles_and_notifies() -> None:
     assert candidate["status"] == "rejected"
     targets = {t for t, _ in coordinator.sent}
     assert targets == {"root", "finder-1"}
+
+
+# ---------------------------------------------------------------------------
+# Report edit policy: validators (and root) own report mutations
+# ---------------------------------------------------------------------------
+
+
+def _filed_report(report_state: ReportState, *, agent_id: str = "validator-1") -> str:
+    return report_state.add_vulnerability_report(
+        title="Filed finding",
+        severity="high",
+        description="d",
+        impact="i",
+        target="https://app.example.com",
+        agent_id=agent_id,
+        agent_name="Validator",
+    )
+
+
+async def test_validator_may_edit_a_filed_report(report_state: ReportState) -> None:
+    report_id = _filed_report(report_state)
+    raw = await update_vulnerability_report.on_invoke_tool(
+        _ctx(_validator_ctx(), "update_vulnerability_report"),
+        json.dumps(
+            {
+                "report_id": report_id,
+                "update_reason": "severity correction",
+                "confidence": "high",
+            }
+        ),
+    )
+    assert "EDIT_RESTRICTED" not in raw
+
+
+async def test_finder_cannot_edit_a_validated_report(report_state: ReportState) -> None:
+    report_id = _filed_report(report_state)
+    raw = await update_vulnerability_report.on_invoke_tool(
+        _ctx(_finder_ctx(), "update_vulnerability_report"),
+        json.dumps(
+            {"report_id": report_id, "update_reason": "lower severity", "confidence": "low"}
+        ),
+    )
+    result = json.loads(raw)
+    assert result["success"] is False
+    assert "EDIT_RESTRICTED" in result["error"]
+
+
+async def test_finder_cannot_delete_a_validated_report(report_state: ReportState) -> None:
+    report_id = _filed_report(report_state)
+    raw = await delete_vulnerability_report.on_invoke_tool(
+        _ctx(_finder_ctx(), "delete_vulnerability_report"),
+        json.dumps({"report_id": report_id, "delete_reason": "not real"}),
+    )
+    result = json.loads(raw)
+    assert result["success"] is False
+    assert "EDIT_RESTRICTED" in result["error"]
+
+
+async def test_validator_may_delete_a_filed_report(report_state: ReportState) -> None:
+    report_id = _filed_report(report_state)
+    raw = await delete_vulnerability_report.on_invoke_tool(
+        _ctx(_validator_ctx(), "delete_vulnerability_report"),
+        json.dumps({"report_id": report_id, "delete_reason": "disproved on re-test"}),
+    )
+    assert "EDIT_RESTRICTED" not in raw
+
+
+async def test_root_may_edit_any_report(report_state: ReportState) -> None:
+    report_id = _filed_report(report_state)
+    raw = await update_vulnerability_report.on_invoke_tool(
+        _ctx({"agent_id": "root"}, "update_vulnerability_report"),
+        json.dumps(
+            {"report_id": report_id, "update_reason": "consolidation", "title": "Merged finding"}
+        ),
+    )
+    assert "EDIT_RESTRICTED" not in raw
 
 
 # ---------------------------------------------------------------------------

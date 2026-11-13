@@ -398,6 +398,14 @@ candidate registry: an agent with unsettled candidates cannot call
 (`force=True` escape for budget-stopped runs). A second validator on the
 same candidate records a corroboration instead of a duplicate.
 
+**Report mutation authority** follows the same split: validators and the root
+agent may `update_vulnerability_report` / `delete_vulnerability_report` any
+filed finding (severity corrected to demonstrated reality, late
+counterevidence folded in, disproved findings withdrawn). Finder agents cannot
+mutate a validated report — they route new evidence to the root agent, and a
+validator applies it. A finder retains edit rights only over a report it
+authored itself (its own dependency-CVE filing).
+
 ```mermaid
 flowchart TD
     FindingDraft["Agent invokes create_vulnerability_report()"] --> SchemaVal["Validate Fields (CVE, CWE, CVSS Breakdown, Code Locations)"]

@@ -385,11 +385,9 @@ def _validate_human_review_gate(
 
     # Q3 — fresh evidence.
     dynamic = bool(http_exchange_ids)
-    if dynamic:
+    if dynamic and http_exchange_ids is not None:
         finder_ids = {
-            str(item)
-            for item in (gate.get("finder_exchange_ids") or [])
-            if str(item).strip()
+            str(item) for item in (gate.get("finder_exchange_ids") or []) if str(item).strip()
         }
         fresh = [item for item in http_exchange_ids if str(item) not in finder_ids]
         if finder_ids and not fresh:
@@ -505,6 +503,48 @@ def _candidate_precheck(
             ),
         }
     return None
+
+
+def _report_mutation_guard(ctx: RunContextWrapper, report_id: str) -> dict[str, Any] | None:
+    """Refuse report edits from finder agents (validation-gate symmetry).
+
+    Root and validation-role agents maintain reports freely — validator edits
+    are the gate's authority (severity correction to demonstrated reality,
+    corroboration notes, evidence refinement). A finder may edit only a
+    report it authored itself (its own dependency-CVE filing); validated
+    findings belong to their validators.
+    """
+    inner = ctx.context if isinstance(ctx.context, dict) else {}
+    role = inner.get("role")
+    parent_id = inner.get("parent_id")
+    if parent_id is None or role == "validation":
+        return None
+    agent_id, _ = _caller_identity(ctx)
+    try:
+        from metis.report.state import get_global_report_state
+
+        state = get_global_report_state()
+        report = (
+            next(
+                (r for r in state.get_existing_vulnerabilities() if r.get("id") == report_id),
+                None,
+            )
+            if state is not None
+            else None
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    if report is not None and report.get("agent_id") == agent_id:
+        return None
+    return {
+        "success": False,
+        "error": (
+            "EDIT_RESTRICTED: validated reports are maintained by independent "
+            "validation agents (role=validation) and the root agent. Route new "
+            "evidence to the root agent with send_message_to_agent — a "
+            "validator will fold it into the report."
+        ),
+    }
 
 
 def _with_warning(result: dict[str, Any], warning: str | None) -> dict[str, Any]:
@@ -677,7 +717,9 @@ def _validate_not_informative(
     # 2. Check for common unchained informative tropes when filed without demonstrated exploit impact
     lower_title = title.lower()
     for pattern, description_label in _INFORMATIVE_TROPES:
-        if pattern.search(lower_title) and (cvss_score < 4.0 or (c == "N" and i in ("N", "L") and a == "N")):
+        if pattern.search(lower_title) and (
+            cvss_score < 4.0 or (c == "N" and i in ("N", "L") and a == "N")
+        ):
             return (
                 f"REPORT_REJECTED_INFORMATIVE: Findings regarding {description_label} "
                 f"are classified as Informative / Out of Scope by bug bounty programs unless "
@@ -1980,9 +2022,7 @@ async def create_vulnerability_report(
         )
 
     agent_id, agent_name = _caller_identity(ctx)
-    workspace_root = (
-        ctx.context.get("workspace_root") if isinstance(ctx.context, dict) else None
-    )
+    workspace_root = ctx.context.get("workspace_root") if isinstance(ctx.context, dict) else None
 
     registry = get_global_candidate_registry()
     precheck = _candidate_precheck(registry, candidate_id, agent_id)
@@ -2157,6 +2197,10 @@ async def update_vulnerability_report(
             default=str,
         )
 
+    edit_guard = _report_mutation_guard(ctx, report_id)
+    if edit_guard is not None:
+        return json.dumps(edit_guard, ensure_ascii=False, default=str)
+
     fields = {
         "title": title,
         "description": description,
@@ -2192,9 +2236,7 @@ async def update_vulnerability_report(
         )
 
     agent_id, agent_name = _caller_identity(ctx)
-    workspace_root = (
-        ctx.context.get("workspace_root") if isinstance(ctx.context, dict) else None
-    )
+    workspace_root = ctx.context.get("workspace_root") if isinstance(ctx.context, dict) else None
     result = await asyncio.to_thread(
         _do_update,
         report_id=report_id,
@@ -2238,6 +2280,10 @@ async def delete_vulnerability_report(
         delete_reason: What disproved the finding, in one or two
             sentences.
     """
+    edit_guard = _report_mutation_guard(ctx, report_id)
+    if edit_guard is not None:
+        return json.dumps(edit_guard, ensure_ascii=False, default=str)
+
     agent_id, agent_name = _caller_identity(ctx)
     result = await asyncio.to_thread(
         _do_delete,
@@ -2873,9 +2919,7 @@ async def create_dependency_report(
             without it is discarded.
     """
     agent_id, agent_name = _caller_identity(ctx)
-    workspace_root = (
-        ctx.context.get("workspace_root") if isinstance(ctx.context, dict) else None
-    )
+    workspace_root = ctx.context.get("workspace_root") if isinstance(ctx.context, dict) else None
 
     result = await _do_create_dependency(
         workspace_root=workspace_root,
