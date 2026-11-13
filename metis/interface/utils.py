@@ -1717,10 +1717,28 @@ def validate_config_file(config_path: str) -> Path:
 # sources, so a large file makes session bring-up slower.
 
 
-def _workspace_file_dest(spec: str, source: Path) -> str:
+def _split_workspace_spec(spec: str) -> tuple[str, str | None]:
+    r"""Split a ``PATH[:DEST]`` workspace-file spec into (source, declared dest).
+
+    The destination is whatever follows the LAST colon. A Windows drive prefix
+    (``C:\path``) also contains a colon: when the segment before that colon is
+    a single drive letter and the remainder looks like a path (starts with
+    ``/`` or ``\\``), the spec is a bare drive path with no destination rather
+    than ``PATH:DEST``.
+    """
+    raw, sep, dest = spec.rpartition(":")
+    if not sep or not dest.strip():
+        return spec, None
+    prefix = raw.strip()
+    candidate = dest.strip()
+    if len(prefix) == 1 and prefix.isalpha() and candidate[:1] in ("/", "\\"):
+        return spec, None
+    return raw, dest
+
+
+def _workspace_file_dest(spec: str, source: Path, dest: str | None) -> str:
     """Return the workspace-relative destination declared by ``spec``."""
-    _, sep, dest = spec.rpartition(":")
-    candidate = dest.strip() if sep and dest.strip() else source.name
+    candidate = dest.strip() if dest and dest.strip() else source.name
     if candidate.startswith("/") or Path(candidate).is_absolute():
         if not candidate.startswith("/workspace/"):
             raise ValueError(
@@ -1750,8 +1768,7 @@ def resolve_workspace_files(specs: list[str] | None) -> list[dict[str, str]]:
     resolved: list[dict[str, str]] = []
     seen: dict[str, str] = {}
     for spec in specs or []:
-        raw, sep, dest = spec.rpartition(":")
-        source_text = raw if sep and dest.strip() else spec
+        source_text, declared_dest = _split_workspace_spec(spec)
         source = Path(source_text.strip()).expanduser()
         if not source.is_file():
             raise ValueError(f"'{source}' is not an existing file")
@@ -1760,7 +1777,7 @@ def resolve_workspace_files(specs: list[str] | None) -> list[dict[str, str]]:
                 pass
         except OSError as error:
             raise ValueError(f"Cannot read '{source}': {error}") from error
-        workspace_rel = _workspace_file_dest(spec, source)
+        workspace_rel = _workspace_file_dest(spec, source, declared_dest)
         if workspace_rel in seen:
             raise ValueError(
                 f"Two workspace files target /workspace/{workspace_rel}: "

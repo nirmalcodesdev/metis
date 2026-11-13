@@ -29,13 +29,21 @@ async def _context(*, interactive: bool, agent_id: str = "root") -> dict[str, An
     return {"coordinator": coordinator, "agent_id": agent_id, "interactive": interactive}
 
 
-def test_takes_no_arguments() -> None:
-    """Plain text is the only channel to the user, so the tool carries none.
+def test_takes_no_required_arguments() -> None:
+    """Plain text is the only channel for the question itself, so nothing is REQUIRED.
 
-    A message parameter here is a second channel the model fills with the same
-    words it already wrote, and the user reads its answer twice.
+    An optional ``reason`` exists solely as a structured hint of what the user's
+    reply should contain (credentials, 2FA code, CAPTCHA solution); the question
+    itself must still be written as plain text before calling the tool.
     """
-    assert wait_for_user.params_json_schema.get("properties", {}) == {}
+    schema = wait_for_user.params_json_schema
+    properties = schema.get("properties", {})
+    assert set(properties) == {"reason"}
+    reason = properties["reason"]
+    # Strict JSON schema lists every property under `required`; optionality is
+    # expressed by the nullable anyOf instead.
+    types = reason.get("anyOf") or [{"type": reason.get("type")}]
+    assert any(t.get("type") == "null" for t in types)
 
 
 @pytest.mark.asyncio

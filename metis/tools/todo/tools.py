@@ -575,7 +575,14 @@ async def mark_todo_done(
     todo_ids: list[str] | str | None = None,
     todo_id: str | None = None,
 ) -> str:
-    """Mark one or many todos as done. Accepts ``todo_id="abc"`` or ``todo_ids=["abc"]``."""
+    """Mark one or many todos as done. Accepts ``todo_id="abc"`` or ``todo_ids=["abc"]``.
+
+    Args:
+        todo_ids: One or more todo IDs to mark done — a single ID string or a
+            list of them. Use this form when marking several todos at once.
+        todo_id: A single todo ID to mark done (convenience shorthand for
+            ``todo_ids=["<id>"]``).
+    """
     return _mark(
         agent_id=_agent_id_from(ctx),
         todo_ids=todo_ids,
@@ -590,7 +597,14 @@ async def mark_todo_pending(
     todo_ids: list[str] | str | None = None,
     todo_id: str | None = None,
 ) -> str:
-    """Reset one or many todos to pending. Accepts ``todo_id="abc"`` or ``todo_ids=["abc"]``."""
+    """Reset one or many todos to pending. Accepts ``todo_id="abc"`` or ``todo_ids=["abc"]``.
+
+    Args:
+        todo_ids: One or more todo IDs to reset to pending — a single ID string
+            or a list of them. Use this form when resetting several at once.
+        todo_id: A single todo ID to reset (convenience shorthand for
+            ``todo_ids=["<id>"]``).
+    """
     return _mark(
         agent_id=_agent_id_from(ctx),
         todo_ids=todo_ids,
@@ -605,7 +619,14 @@ async def delete_todo(
     todo_ids: list[str] | str | None = None,
     todo_id: str | None = None,
 ) -> str:
-    """Delete one or many todos. Accepts either ``todo_id="abc"`` or ``todo_ids=["abc", "def"]``."""
+    """Delete one or many todos. Accepts either ``todo_id="abc"`` or ``todo_ids=["abc", "def"]``.
+
+    Args:
+        todo_ids: One or more todo IDs to delete — a single ID string or a
+            list of them. Use this form when deleting several at once.
+        todo_id: A single todo ID to delete (convenience shorthand for
+            ``todo_ids=["<id>"]``).
+    """
     agent_id = _agent_id_from(ctx)
     try:
         agent_todos = _get_agent_todos(agent_id)

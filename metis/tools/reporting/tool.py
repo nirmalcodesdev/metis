@@ -1541,9 +1541,10 @@ async def create_vulnerability_report(
         technical_analysis: The mechanism and root cause.
         poc_description: Step-by-step reproduction instructions. For each
             step that issues an action, embed the exact HTTP request, curl
-            command, and payload directly under that step (`#### Step 1: ...\n\n**Request:**\n...`).
-            State prerequisites up front so developers or triagers can replay
-            it deterministically without guessing.
+            command, and payload directly under that step (a ``#### Step 1:``
+            heading, then a ``**Request:**`` block, then the payload). State
+            prerequisites up front so developers or triagers can replay it
+            deterministically without guessing.
         poc_script_code: Working PoC (Python preferred).
         remediation_steps: Specific, actionable fix (prose and code diffs).
         evidence: Concrete proof the issue is real and exploitable —
