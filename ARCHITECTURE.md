@@ -380,6 +380,24 @@ As multi-turn pentest sessions progress, session histories grow to hundreds of t
 
 ## 10. Vulnerability Lifecycle, Deduplication & Reporting
 
+**Validation gate (finder → root → validator)**: finder agents do not file
+reports directly — `submit_vulnerability_candidate` stages a structured
+candidate (pre-screening standalone technique primitives: rate-limit /
+brute-force / CAPTCHA / enumeration observations are chain/coverage
+material, never findings) and routes it to the root agent, which spawns one
+or more independent validation agents (`role="validation"`, two for
+critical/high candidates). A validator reproduces the candidate cleanly and
+answers the hardcoded HumanReview gate — an 8-question required block on
+`create_vulnerability_report` (independent reproduction, fresh exchange ids
+disjoint from the finder's, demonstrated impact, counterevidence pass,
+finding-class validity, scope, severity honesty, duplicate check) — before
+the finding enters the bucket; a failed clean reproduction settles the
+candidate as rejected via `reject_finding_candidate`. Finish gates read the
+candidate registry: an agent with unsettled candidates cannot call
+`agent_finish`, and `finish_scan` refuses while any candidate is unsettled
+(`force=True` escape for budget-stopped runs). A second validator on the
+same candidate records a corroboration instead of a duplicate.
+
 ```mermaid
 flowchart TD
     FindingDraft["Agent invokes create_vulnerability_report()"] --> SchemaVal["Validate Fields (CVE, CWE, CVSS Breakdown, Code Locations)"]

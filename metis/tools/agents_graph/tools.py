@@ -17,7 +17,12 @@ from metis.core.agents import ACTIVE_STATUSES, AgentCoordinator, Status, coordin
 from metis.core.execution import notify_parent_on_terminal
 from metis.core.hooks import LLM_TURN_KEY
 from metis.report.state import get_global_report_state
-from metis.skills import infer_skills_from_context, normalize_skill_name, resolve_related_skills, validate_requested_skills
+from metis.skills import (
+    infer_skills_from_context,
+    normalize_skill_name,
+    resolve_related_skills,
+    validate_requested_skills,
+)
 from metis.tools.principals.tools import count_authenticated_principals
 
 
@@ -724,6 +729,17 @@ async def create_agent(
         len(task or ""),
     )
 
+    # Bind any candidate ids mentioned in the task to the spawned validator:
+    # the candidate lifecycle gates (agent_finish / finish_scan) read these
+    # assignments to know which candidates are in validation.
+    import re  # noqa: PLC0415
+
+    from metis.report.candidates import get_global_candidate_registry  # noqa: PLC0415
+
+    candidate_registry = get_global_candidate_registry()
+    for candidate_id in sorted(set(re.findall(r"cand-\d{4,}", task or ""))):
+        candidate_registry.mark_in_validation(candidate_id, result.get("agent_id"))
+
     return json.dumps(
         result,
         ensure_ascii=False,
@@ -810,6 +826,32 @@ async def agent_finish(
                     "agent_finish is for subagents. Root/main agents must call "
                     f"{coordinator.root_finish_tool} instead"
                 ),
+            },
+            ensure_ascii=False,
+            default=str,
+        )
+
+    # Candidate gate: a finder whose finding candidates are still awaiting
+    # validation stays available — the validator may need the original
+    # evidence, and finishing now would orphan the candidate.
+    from metis.report.candidates import get_global_candidate_registry  # noqa: PLC0415
+
+    unsettled = get_global_candidate_registry().unsettled_for(me)
+    if unsettled:
+        ids = ", ".join(str(c["id"]) for c in unsettled[:5])
+        return json.dumps(
+            {
+                "success": False,
+                "error": (
+                    f"CANDIDATES_UNSETTLED: you submitted {len(unsettled)} finding "
+                    f"candidate(s) still awaiting validation ({ids}). Stay "
+                    "available until the root agent's validation agents settle "
+                    "them — a validator may need your original evidence or a "
+                    "follow-up. Continue testing other surfaces in the "
+                    "meantime; your finish will be accepted once the candidates "
+                    "settle into validated reports or explicit rejections."
+                ),
+                "unsettled_candidates": [c["id"] for c in unsettled],
             },
             ensure_ascii=False,
             default=str,

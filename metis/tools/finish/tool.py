@@ -272,6 +272,30 @@ def _is_target_covered_or_ruled_out(target_class: str) -> bool:
     return False
 
 
+def _check_unsettled_candidates(*, force: bool, is_budget_stopped: bool) -> str | None:
+    """Refuse scan finalization while finding candidates await validation."""
+    if force or is_budget_stopped:
+        return None
+    try:
+        from metis.report.candidates import get_global_candidate_registry
+
+        unsettled = get_global_candidate_registry().any_unsettled()
+    except Exception:  # noqa: BLE001
+        return None
+    if not unsettled:
+        return None
+    ids = ", ".join(str(c["id"]) for c in unsettled[:6])
+    return (
+        f"CANDIDATES_UNSETTLED: Cannot finalize scan. {len(unsettled)} finding "
+        f"candidate(s) are still awaiting independent validation ({ids}). "
+        "Spawn validation agents (role=validation) to reproduce each candidate "
+        "cleanly and file or reject it through the HumanReview gate — every "
+        "candidate must settle into a validated report or an explicit "
+        "rejection before the scan can finalize. You may call finish_scan "
+        "with force=True only to abandon them deliberately."
+    )
+
+
 def _check_mandatory_high_impact_targets(
     report_state: Any,
     agent_graph: dict[str, Any],
@@ -419,6 +443,17 @@ def _do_finish(  # noqa: PLR0911
                 "success": False,
                 "scan_completed": False,
                 "error": gate_error,
+            }
+
+        candidate_gate = _check_unsettled_candidates(
+            force=force,
+            is_budget_stopped=is_budget_stopped,
+        )
+        if candidate_gate is not None:
+            return {
+                "success": False,
+                "scan_completed": False,
+                "error": candidate_gate,
             }
 
         oob_sweep = _sweep_late_oob_callbacks(report_state)

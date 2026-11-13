@@ -29,7 +29,6 @@ from metis.core.hooks import (
     SubagentBudgetReservedError,
 )
 from metis.core.inputs import child_initial_input
-from metis.skills import infer_skills_from_context, normalize_skill_name, resolve_related_skills
 from metis.core.sessions import (
     enforce_image_budget,
     open_agent_session,
@@ -40,6 +39,7 @@ from metis.core.sessions import (
 )
 from metis.llm import request_log
 from metis.llm.compaction import is_context_overflow, maybe_compact
+from metis.skills import infer_skills_from_context, normalize_skill_name, resolve_related_skills
 
 
 if TYPE_CHECKING:
@@ -1200,6 +1200,11 @@ async def _start_child_runner(
     child_ctx["agent_id"] = child_id
     child_ctx["parent_id"] = parent_id
     child_ctx["task"] = task
+    # Role-scoped tools (e.g. the validation gate on the filing tool) read this
+    # at runtime; the role was recorded at register() time.
+    child_role = coordinator.metadata.get(child_id, {}).get("role")
+    if child_role:
+        child_ctx["role"] = str(child_role)
 
     async def _child_loop() -> None:
         # A budget stop is a clean scan-wide shutdown, not a child failure: the

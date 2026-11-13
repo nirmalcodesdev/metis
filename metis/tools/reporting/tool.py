@@ -16,6 +16,11 @@ from typing import TYPE_CHECKING, Any
 
 from agents import RunContextWrapper, function_tool
 
+from metis.report.candidates import (
+    CandidateRegistry,
+    class_rejection_reason,
+    get_global_candidate_registry,
+)
 from metis.tools.nullish import clean_optional
 from metis.tools.proxy.tools import existing_request_ids
 
@@ -326,6 +331,180 @@ async def _verify_http_exchange_ids(
             None,
         )
     return request_ids, [], None
+
+
+def _validate_human_review_gate(
+    gate: Any,
+    *,
+    title: str,
+    impact: str,
+    http_exchange_ids: list[str] | None,
+) -> list[str]:
+    """Evaluate the hardcoded HumanReview gate; return every failed question.
+
+    The gate is the independent validator's signed checklist: reproduction,
+    fresh evidence, demonstrated impact, counterevidence, class validity,
+    scope, and severity honesty. All failures are returned at once so a
+    single retry can fix everything. Finding-class validity (Q6) is checked
+    first — an invalid class is rejected before anything else is asked.
+    """
+    if not isinstance(gate, dict):
+        return [
+            "GATE_INVALID: ``validation_gate`` must be an object carrying the "
+            "HumanReview answers (reproduction, evidence, impact, "
+            "counterevidence, finding_class, scope, severity, duplicates) — "
+            "see the tool's Args documentation."
+        ]
+
+    failures: list[str] = []
+
+    # Q6 — finding-class validity (first: an invalid class wastes all other work,
+    # so the gate short-circuits with only the class rejection).
+    reason = class_rejection_reason(
+        gate.get("finding_class"),
+        title,
+        impact,
+    )
+    if reason is not None:
+        return [f"GATE_INVALID_FINDING_CLASS: {reason}"]
+
+    # Q1/Q2 — independent reproduction.
+    if not gate.get("reproduction_confirmed"):
+        failures.append(
+            "GATE_REPRODUCTION_FAILED: You did not confirm an independent "
+            "reproduction. Re-run the PoC yourself (repeat_request, a fresh "
+            "script, the browser), observe the vulnerability first-hand, and "
+            "capture your own exchange IDs before filing. Do not file an "
+            "unreproduced report."
+        )
+    if len(str(gate.get("reproduction_summary") or "").strip()) < 40:
+        failures.append(
+            "GATE_SUMMARY_REQUIRED: reproduction_summary must describe what "
+            "you re-ran and what you observed (at least a couple of sentences)."
+        )
+
+    # Q3 — fresh evidence.
+    dynamic = bool(http_exchange_ids)
+    if dynamic:
+        finder_ids = {
+            str(item)
+            for item in (gate.get("finder_exchange_ids") or [])
+            if str(item).strip()
+        }
+        fresh = [item for item in http_exchange_ids if str(item) not in finder_ids]
+        if finder_ids and not fresh:
+            failures.append(
+                "GATE_EVIDENCE_RECYCLED: every exchange ID you filed is the "
+                "finder's original evidence. Reproduce the finding yourself and "
+                "capture at least one fresh exchange ID of your own traffic."
+            )
+    else:
+        # Static / source-only finding: the trace path replaces fresh traffic.
+        if not gate.get("source_trace_confirmed"):
+            failures.append(
+                "GATE_TRACE_UNCONFIRMED: this finding carries no dynamic "
+                "evidence, so you must confirm the full source-to-sink path in "
+                "the current codebase at the cited code_locations."
+            )
+        if len(str(gate.get("trace_summary") or "").strip()) < 40:
+            failures.append(
+                "GATE_TRACE_SUMMARY_REQUIRED: trace_summary must walk the "
+                "source-to-sink path you verified."
+            )
+
+    # Q4 — demonstrated impact.
+    if not gate.get("impact_demonstrated"):
+        failures.append(
+            "GATE_IMPACT_SPECULATIVE: the reproduction must demonstrate the "
+            "security consequence itself (data exposed, privilege boundary "
+            "crossed, code executed) — not merely an anomaly or a technique."
+        )
+
+    # Q5 — counterevidence pass.
+    if not gate.get("counterevidence_refuted"):
+        failures.append(
+            "GATE_COUNTEREVIDENCE_OPEN: state the strongest argument that this "
+            "is intended behavior or a false positive, and refute it before "
+            "filing."
+        )
+    if len(str(gate.get("counterevidence_check") or "").strip()) < 20:
+        failures.append(
+            "GATE_COUNTEREVIDENCE_CHECK_REQUIRED: counterevidence_check must "
+            "record the counterargument you tested and its outcome."
+        )
+
+    # Q7 — scope.
+    if not gate.get("target_in_scope"):
+        failures.append(
+            "GATE_SCOPE_UNCONFIRMED: confirm the affected host/endpoint is "
+            "within the declared scan targets before filing."
+        )
+
+    # Q8 — severity honesty + duplicate check.
+    if not gate.get("severity_justified"):
+        failures.append(
+            "GATE_SEVERITY_UNJUSTIFIED: the CVSS/severity must reflect only the "
+            "demonstrated impact — no speculative pivots."
+        )
+    if not gate.get("duplicates_checked"):
+        failures.append(
+            "GATE_DUPLICATES_UNCHECKED: call list_reports and confirm no filed "
+            "report shares this root cause and endpoint before filing."
+        )
+
+    return failures
+
+
+def _candidate_precheck(
+    registry: CandidateRegistry,
+    candidate_id: str | None,
+    agent_id: str | None,
+) -> dict[str, Any] | None:
+    """Pre-flight the candidate binding BEFORE a report is created.
+
+    Returns an error payload when the candidate binding is unusable, a
+    short-circuit success payload when a second validator corroborates an
+    already-filed candidate (no new report is created), and ``None`` when the
+    caller may proceed to file and settle the candidate.
+    """
+    if not candidate_id or not str(candidate_id).strip():
+        return None
+    candidate = registry.get(candidate_id)
+    if candidate is None:
+        return {
+            "success": False,
+            "error": (
+                f"CANDIDATE_NOT_FOUND: {candidate_id} is not in the candidate "
+                "registry — check the id from the candidate message."
+            ),
+        }
+    if candidate["status"] == "filed":
+        registry.record_corroboration(
+            candidate_id,
+            agent_id,
+            "Independently reproduced and confirmed the filed finding.",
+        )
+        return {
+            "success": True,
+            "corroborated": True,
+            "candidate_id": candidate_id,
+            "report_id": candidate["report_id"],
+            "message": (
+                f"Candidate {candidate_id} was already validated and filed as "
+                f"{candidate['report_id']}. Your independent confirmation was "
+                "recorded as corroboration — do not file a duplicate."
+            ),
+        }
+    if candidate["status"] == "rejected":
+        return {
+            "success": False,
+            "error": (
+                f"CANDIDATE_ALREADY_REJECTED: {candidate_id} was rejected by a "
+                "validator. Do not file it; see the rejection reason recorded "
+                "in the candidate registry."
+            ),
+        }
+    return None
 
 
 def _with_warning(result: dict[str, Any], warning: str | None) -> dict[str, Any]:
@@ -1053,6 +1232,7 @@ async def _do_create(  # noqa: PLR0911
     confidence_rationale: str | None = None,
     fix_verification: str | None = None,
     fix_pr_body: str | None = None,
+    finding_class: str | None = None,
     agent_id: str | None = None,
     agent_name: str | None = None,
     workspace_root: Path | str | None = None,
@@ -1173,6 +1353,7 @@ async def _do_create(  # noqa: PLR0911
             "fix_verification": fix_verification,
             "fix_pr_body": fix_pr_body,
             "http_exchange_ids": normalized_http_exchange_ids,
+            "finding_class": finding_class,
         }
 
         dedupe = await check_duplicate(candidate, existing)
@@ -1258,6 +1439,7 @@ async def create_vulnerability_report(
     severity_change_conditions: str,
     fix_effort: str,
     cvss_breakdown: dict[str, str],
+    validation_gate: dict[str, Any],
     endpoint: str | None = None,
     method: str | None = None,
     cve: str | None = None,
@@ -1267,6 +1449,7 @@ async def create_vulnerability_report(
     confidence_rationale: str | None = None,
     fix_verification: str | None = None,
     fix_pr_body: str | None = None,
+    candidate_id: str | None = None,
 ) -> str:
     """File a vulnerability report — one report per fully-verified finding.
 
@@ -1706,7 +1889,80 @@ async def create_vulnerability_report(
             fix (summary + rationale). Prose/markdown only — the code
             change itself belongs in ``code_locations``. Omit for
             black-box findings.
+        candidate_id: Optional candidate id (``cand-NNNN``) this report
+            validates, from the candidate message the root agent routed to
+            you. Settles the candidate on success; a second validator on the
+            same candidate records a corroboration instead of a duplicate.
+        validation_gate: REQUIRED object carrying the hardcoded HumanReview
+            answers — the checklist an independent validator must pass
+            before a finding lands in the bucket. All questions must be
+            truthfully answered; a single ``false`` rejects the report.
+
+            - ``reproduction_confirmed`` (bool): you re-ran the finding
+              yourself and observed the vulnerability first-hand.
+            - ``reproduction_summary`` (string): what you re-ran and what
+              you observed.
+            - ``validation_exchange_ids`` (list): the Caido exchange IDs of
+              YOUR OWN reproduction traffic (at least one must differ from
+              the finder's original ids — recycled evidence is rejected).
+            - ``finder_exchange_ids`` (list): the finder's original exchange
+              ids from the candidate, for the freshness cross-check.
+            - ``impact_demonstrated`` (bool): the reproduction demonstrated
+              the security consequence itself, not just an anomaly.
+            - ``counterevidence_refuted`` (bool) + ``counterevidence_check``
+              (string): the strongest counterargument you tested and why it
+              fails.
+            - ``finding_class`` (string): the vulnerability class enum value
+              (e.g. ``idor_bola``, ``auth_bypass_ato``, ``sqli``). Rate
+              limiting, brute force, CAPTCHA, and enumeration classes are
+              rejected — chain them into a higher-impact class instead.
+            - ``target_in_scope`` (bool): the affected host is a declared
+              scan target.
+            - ``severity_justified`` (bool): CVSS/severity reflect only the
+              demonstrated impact.
+            - ``duplicates_checked`` (bool): you checked ``list_reports``
+              for a same root-cause + endpoint report.
+            - Static/source-only findings (no dynamic evidence): set
+              ``source_trace_confirmed`` (bool) + ``trace_summary``
+              (string) instead of the exchange-id fields — you verified the
+              full source-to-sink path at the cited code locations.
     """
+    inner = ctx.context if isinstance(ctx.context, dict) else {}
+    role = inner.get("role")
+    parent_id = inner.get("parent_id")
+    if parent_id is not None and role != "validation":
+        return json.dumps(
+            {
+                "success": False,
+                "error": (
+                    "FILING_RESTRICTED: finding reports are filed by independent "
+                    "validation agents (role=validation) after they reproduce a "
+                    "candidate cleanly. Submit your evidence with "
+                    "``submit_vulnerability_candidate`` instead — the root agent "
+                    "will route it to a validator."
+                ),
+            },
+            ensure_ascii=False,
+            default=str,
+        )
+
+    gate_failures = _validate_human_review_gate(
+        validation_gate,
+        title=title,
+        impact=impact,
+        http_exchange_ids=http_exchange_ids,
+    )
+    if gate_failures:
+        return json.dumps(
+            {
+                "success": False,
+                "error": "HumanReview gate failed",
+                "gate_failures": gate_failures,
+            },
+            ensure_ascii=False,
+            default=str,
+        )
+
     (
         http_exchange_ids,
         http_exchange_errors,
@@ -1728,6 +1984,11 @@ async def create_vulnerability_report(
         ctx.context.get("workspace_root") if isinstance(ctx.context, dict) else None
     )
 
+    registry = get_global_candidate_registry()
+    precheck = _candidate_precheck(registry, candidate_id, agent_id)
+    if precheck is not None:
+        return json.dumps(precheck, ensure_ascii=False, default=str)
+
     result = await _do_create(
         title=title,
         description=description,
@@ -1745,6 +2006,7 @@ async def create_vulnerability_report(
         severity_change_conditions=severity_change_conditions,
         fix_effort=fix_effort,
         cvss_breakdown=cvss_breakdown,
+        finding_class=validation_gate.get("finding_class"),
         endpoint=endpoint,
         method=method,
         cve=cve,
@@ -1757,6 +2019,10 @@ async def create_vulnerability_report(
         agent_name=agent_name,
         workspace_root=workspace_root,
     )
+    if result.get("success") and candidate_id and str(candidate_id).strip():
+        # Best-effort settlement: the report is already filed, so a raced
+        # settlement only loses the lifecycle marker, not the evidence.
+        registry.mark_filed(candidate_id, str(result.get("report_id")), agent_id)
     hygiene_warning = _report_hygiene_warnings(
         impact=impact,
         poc_description=poc_description,

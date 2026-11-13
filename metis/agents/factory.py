@@ -36,6 +36,10 @@ from metis.tools.antibot.tools import (
     harvest_antibot_clearance,
 )
 from metis.tools.callbacks.tools import check_callback_hits, configure_callback_endpoint
+from metis.tools.candidates.tools import (
+    reject_finding_candidate,
+    submit_vulnerability_candidate,
+)
 from metis.tools.coverage.tools import list_coverage, record_coverage, update_coverage
 from metis.tools.email.tools import check_mailbox
 from metis.tools.finish.tool import finish_scan
@@ -795,6 +799,7 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     create_dependency_report,
     update_vulnerability_report,
     delete_vulnerability_report,
+    reject_finding_candidate,
     list_reports,
     get_report,
     list_requests,
@@ -883,6 +888,7 @@ _COORDINATOR_EXCLUDED_TOOLS: frozenset[str] = frozenset(
     {
         "create_vulnerability_report",
         "create_dependency_report",
+        "submit_vulnerability_candidate",
         "update_vulnerability_report",
         "delete_vulnerability_report",
         "repeat_request",
@@ -917,6 +923,10 @@ _REPORTING_EXCLUDED_TOOLS: frozenset[str] = frozenset(
         "configure_hunt_clock",
     }
 )
+
+# ``reject_finding_candidate`` is a validator/root tool: finders must not
+# reject their own (or anyone's) candidates.
+_VALIDATION_ONLY_TOOLS: frozenset[str] = frozenset({"reject_finding_candidate"})
 
 
 def _infer_role_from_name(name: str) -> str:
@@ -1006,6 +1016,11 @@ def build_metis_agent(
             ``validation``, ``reporting``, ``general``, or ``auto``).
     """
     resolved_role = infer_agent_role(name, explicit_role=role)
+    if not is_root and resolved_role != "validation" and report_tool is create_vulnerability_report:
+        # Finder agents stage candidates for independent validation instead of
+        # filing reports: only validation-role agents (and the root in a
+        # single-agent run) carry the gated filing tool.
+        report_tool = submit_vulnerability_candidate
     resolved_skills = list(skills) if skills is not None else []
     if not is_root and not resolved_skills:
         resolved_skills = infer_skills_from_context(name=name, task="")
@@ -1036,6 +1051,10 @@ def build_metis_agent(
         role=resolved_role,
         report_tool_name=report_tool.name,
     )
+    if not is_root and resolved_role != "validation":
+        # Candidate rejection is a validator/root decision: finders must not
+        # reject their own (or anyone's) candidates.
+        base_tools = [t for t in base_tools if t.name not in _VALIDATION_ONLY_TOOLS]
     if is_root:
         tools: list[Tool] = [*base_tools, *agent_tools, finish_tool]
     else:
