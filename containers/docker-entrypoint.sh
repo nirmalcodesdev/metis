@@ -19,6 +19,9 @@ fi
 
 CAIDO_PORT=48080
 CAIDO_LOG="/tmp/caido_startup.log"
+CAIDO_SUPERVISOR_LOG="/tmp/caido_supervisor.log"
+# The supervisor reads these defaults; export so overrides stay in sync.
+export CAIDO_PORT CAIDO_LOG CAIDO_SUPERVISOR_LOG
 
 if [ ! -f /app/certs/ca.p12 ]; then
   echo "ERROR: CA certificate file /app/certs/ca.p12 not found."
@@ -38,27 +41,26 @@ if [ -n "${METIS_CAIDO_ALLOWED_DOMAINS:-}" ]; then
   done
 fi
 
-caido-cli --listen 0.0.0.0:${CAIDO_PORT} \
+# Launch the SUPERVISED Caido sidecar. caido-cli is the single interception
+# point for all sandbox HTTP(S) traffic, and heavy multi-agent scans can crash
+# or stall it. The supervisor restarts the process on exit or listener stall
+# (capped backoff) and logs to $CAIDO_SUPERVISOR_LOG; the host-side Caido
+# client detects the restart and re-selects the same project, so a mid-scan
+# restart is transparent to the agents.
+caido-supervisor.sh \
+          --listen 0.0.0.0:${CAIDO_PORT} \
           --allow-guests \
           --no-logging \
           --no-open \
           "${CAIDO_UI_DOMAIN_ARGS[@]}" \
           --import-ca-cert /app/certs/ca.p12 \
-          --import-ca-cert-pass "" > "$CAIDO_LOG" 2>&1 &
+          --import-ca-cert-pass "" &
 
-CAIDO_PID=$!
-echo "Started Caido with PID $CAIDO_PID on port $CAIDO_PORT"
+echo "Started supervised Caido on port $CAIDO_PORT (supervisor log: $CAIDO_SUPERVISOR_LOG)"
 
 echo "Waiting for Caido API to be ready..."
 CAIDO_READY=false
-for i in {1..30}; do
-  if ! kill -0 $CAIDO_PID 2>/dev/null; then
-    echo "ERROR: Caido process died while waiting for API (iteration $i)."
-    echo "=== Caido log ==="
-    cat "$CAIDO_LOG" 2>/dev/null || echo "(no log available)"
-    exit 1
-  fi
-
+for i in {1..45}; do
   if curl -s -o /dev/null -w "%{http_code}" http://localhost:${CAIDO_PORT}/graphql/ | grep -qE "^(200|400)$"; then
     echo "Caido API is ready (attempt $i)."
     CAIDO_READY=true
@@ -68,8 +70,9 @@ for i in {1..30}; do
 done
 
 if [ "$CAIDO_READY" = false ]; then
-  echo "ERROR: Caido API did not become ready within 30 seconds."
-  echo "Caido process status: $(kill -0 $CAIDO_PID 2>&1 && echo 'running' || echo 'dead')"
+  echo "ERROR: Caido API did not become ready within 45 seconds."
+  echo "=== Supervisor log ==="
+  cat "$CAIDO_SUPERVISOR_LOG" 2>/dev/null || echo "(no log available)"
   echo "=== Caido log ==="
   cat "$CAIDO_LOG" 2>/dev/null || echo "(no log available)"
   exit 1

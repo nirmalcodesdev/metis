@@ -80,6 +80,7 @@ Usage rules:
 - Prefer `-proxy` over environment proxy variables when proxying only Katana traffic.
 - Use `-hc` only for one-time diagnostics, not routine crawling loops.
 - Do not use `-h`/`--help` for routine runs unless absolutely necessary.
+- Proxy load discipline: all sandbox HTTP(S) traffic already flows through the in-container Caido proxy, which intercepts and persists every request. Keep `-c 10 -p 10 -rl 50` as your ceiling; when the crawl grows past `-mdp 2000` pages, the proxy — not the target — is usually the bottleneck. If requests fail with connection errors, pause a few seconds and resume with `-fs`/`-mdp` tightened instead of restarting the full crawl.
 
 Failure recovery:
 - If crawl runs too long, lower `-d` and optionally add `-ct`.

@@ -19,7 +19,7 @@ from agents import RunContextWrapper, function_tool
 
 from metis.tools.proxy import caido_api
 from metis.tools.proxy.tools import _call as _caido_call
-from metis.tools.proxy.tools import _ctx_client
+from metis.tools.proxy.tools import _ctx_caido
 
 
 _DYNAMIC_TOKEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -441,12 +441,10 @@ async def verify_boolean_differential(
         injected_true_token: Optional raw True payload string to strip before comparison.
         injected_false_token: Optional raw False payload string to strip before comparison.
     """
-    client = await _ctx_client(ctx) if ctx is not None else None
+    caido = await _ctx_caido(ctx) if ctx is not None else None
 
-    async def _fetch_req(rid: str) -> tuple[int, str]:
-        if not client:
-            return 0, ""
-        r = await caido_api.get_request_with_client(client, rid, part="response")
+    async def _fetch_req(c: Any, rid: str) -> tuple[int, str]:
+        r = await caido_api.get_request_with_client(c, rid, part="response")
         if r is None or getattr(r, "response", None) is None:
             return 0, ""
         parsed = caido_api.parse_raw_response(r.response.raw) or {}
@@ -456,13 +454,13 @@ async def verify_boolean_differential(
     t_stat, t_body = true_status, true_body
     f_stat, f_body = false_status, false_body
 
-    if client:
+    if caido:
         if baseline_request_id and (b_stat is None or b_body is None):
-            b_stat, b_body = await _caido_call(client, lambda _c: _fetch_req(baseline_request_id))
+            b_stat, b_body = await _caido_call(caido, lambda c: _fetch_req(c, baseline_request_id))
         if true_request_id and (t_stat is None or t_body is None):
-            t_stat, t_body = await _caido_call(client, lambda _c: _fetch_req(true_request_id))
+            t_stat, t_body = await _caido_call(caido, lambda c: _fetch_req(c, true_request_id))
         if false_request_id and (f_stat is None or f_body is None):
-            f_stat, f_body = await _caido_call(client, lambda _c: _fetch_req(false_request_id))
+            f_stat, f_body = await _caido_call(caido, lambda c: _fetch_req(c, false_request_id))
 
     if b_stat is None or t_stat is None or f_stat is None:
         return json.dumps(
@@ -512,15 +510,15 @@ async def verify_timing_differential(
         injected_request_ids: Optional Caido request IDs for injected requests.
         expected_delay_ms: Target delay injected by the payload in ms (e.g. ``3000``).
     """
-    client = await _ctx_client(ctx) if ctx is not None else None
+    caido = await _ctx_caido(ctx) if ctx is not None else None
     c_samples = list(control_samples_ms or [])
     i_samples = list(injected_samples_ms or [])
 
-    if client:
-        async def _fetch_latencies(rids: list[str]) -> list[float]:
+    if caido:
+        async def _fetch_latencies(c: Any, rids: list[str]) -> list[float]:
             lats: list[float] = []
             for rid in rids:
-                r = await caido_api.get_request_with_client(client, rid, part="response")
+                r = await caido_api.get_request_with_client(c, rid, part="response")
                 if r is not None and getattr(r, "response", None) is not None:
                     rt = getattr(r.response, "roundtrip_time", None)
                     if rt is not None and float(rt) >= 0:
@@ -528,10 +526,10 @@ async def verify_timing_differential(
             return lats
 
         if control_request_ids:
-            fetched_c = await _caido_call(client, lambda _c: _fetch_latencies(control_request_ids))
+            fetched_c = await _caido_call(caido, lambda c: _fetch_latencies(c, control_request_ids))
             c_samples.extend(fetched_c)
         if injected_request_ids:
-            fetched_i = await _caido_call(client, lambda _c: _fetch_latencies(injected_request_ids))
+            fetched_i = await _caido_call(caido, lambda c: _fetch_latencies(c, injected_request_ids))
             i_samples.extend(fetched_i)
 
     result = evaluate_timing_differential(
@@ -574,22 +572,22 @@ async def verify_canary_or_math(
         signature_type: Ground-truth signature to match (``etc_passwd``, ``win_ini``,
             ``proc_self_environ``, ``cloud_metadata``, or ``private_key``).
     """
-    client = await _ctx_client(ctx) if ctx is not None else None
+    caido = await _ctx_caido(ctx) if ctx is not None else None
     p_body = probe_body
     b_body = baseline_body
 
-    if client:
-        async def _fetch_body(rid: str) -> str:
-            r = await caido_api.get_request_with_client(client, rid, part="response")
+    if caido:
+        async def _fetch_body(c: Any, rid: str) -> str:
+            r = await caido_api.get_request_with_client(c, rid, part="response")
             if r is None or getattr(r, "response", None) is None:
                 return ""
             parsed = caido_api.parse_raw_response(r.response.raw) or {}
             return str(parsed.get("body") or "")
 
         if probe_request_id and not p_body:
-            p_body = await _caido_call(client, lambda _c: _fetch_body(probe_request_id))
+            p_body = await _caido_call(caido, lambda c: _fetch_body(c, probe_request_id))
         if baseline_request_id and not b_body:
-            b_body = await _caido_call(client, lambda _c: _fetch_body(baseline_request_id))
+            b_body = await _caido_call(caido, lambda c: _fetch_body(c, baseline_request_id))
 
     result = evaluate_canary_or_math(
         probe_body=p_body or "",

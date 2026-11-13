@@ -189,6 +189,61 @@ When remote vars are set, Metis dual-writes telemetry to both local JSONL and th
   Timeout in seconds for connecting to the sandbox container.
 </ParamField>
 
+<ParamField path="METIS_SANDBOX_MEM_LIMIT" type="string">
+  Memory cap for the sandbox container (e.g. `6g`). Unset by default (unbounded).
+  On hosts with a bounded Docker VM (Docker Desktop/WSL2), set this so memory
+  pressure surfaces inside the container instead of stalling the whole VM.
+</ParamField>
+
+<ParamField path="METIS_SANDBOX_CPUS" type="string">
+  CPU cap for the sandbox container (e.g. `4`). Unset by default (unbounded).
+</ParamField>
+
+<ParamField path="METIS_SANDBOX_PIDS_LIMIT" type="string">
+  Process-count cap for the sandbox container. Unset by default (unbounded).
+</ParamField>
+
+## Caido Proxy Resilience
+
+Every HTTP(S) request the sandbox tools make is intercepted and persisted by an
+in-container Caido sidecar. A supervisor keeps that sidecar alive: it restarts
+`caido-cli` whenever the process exits or its GraphQL listener stalls (capped
+exponential backoff), and the host-side client automatically reconnects and
+re-selects the same project, so a restart is transparent to the agents and
+captured traffic (and finding evidence ids) survive.
+
+The supervisor's thresholds are env-overridable (values live inside the
+container; set them via the sandbox environment):
+
+<ParamField path="CAIDO_HEALTH_INTERVAL" default="15" type="integer">
+  Seconds between GraphQL health probes of the running sidecar.
+</ParamField>
+
+<ParamField path="CAIDO_HEALTH_TIMEOUT" default="10" type="integer">
+  Per-probe curl timeout in seconds.
+</ParamField>
+
+<ParamField path="CAIDO_HEALTH_FAILURES" default="3" type="integer">
+  Consecutive failed probes before a stalled listener is restarted. A momentary
+  stall under heavy load never triggers a restart on its own.
+</ParamField>
+
+<ParamField path="CAIDO_RESTART_BACKOFF_MAX" default="30" type="integer">
+  Upper bound (seconds) on the exponential restart backoff. The backoff resets
+  after ~2 minutes of continuous health.
+</ParamField>
+
+<ParamField path="CAIDO_STARTUP_TIMEOUT" default="30" type="integer">
+  Seconds a fresh sidecar start may take to become ready before the supervisor
+  recycles it.
+</ParamField>
+
+Supervisor activity is logged to `/tmp/caido_supervisor.log` inside the
+container (sidecar stdout goes to `/tmp/caido_startup.log`). If scans report
+repeated reconnect warnings, raise `METIS_SANDBOX_MEM_LIMIT`/`METIS_SANDBOX_CPUS`
+and lower fuzzer concurrency (`ffuf -t/-rate`, `nuclei -rl/-c`, `katana -c/-rl`)
+— see the proxy-load notes in the bundled tooling skills.
+
 ## Config File
 
 Metis stores configuration in `~/.metis/cli-config.json`. You can also specify a custom config file:

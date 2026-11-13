@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from agents.tool_context import ToolContext
 
+from metis.runtime.caido_handle import SharedCaidoClient
 from metis.tools.primitives.tools import clear_primitives
 from metis.tools.principals.tools import clear_principals
 from metis.tools.proxy.caido_api import (
@@ -293,7 +294,7 @@ async def test_repeat_request_automated_waf_recovery():
     }
 
     with (
-        patch("metis.tools.proxy.tools._ctx_client", return_value=mock_client),
+        patch("metis.tools.proxy.tools._ctx_caido", return_value=SharedCaidoClient(mock_client)),
         patch("metis.tools.proxy.caido_api.get_request_with_client", return_value=mock_orig_req),
         patch(
             "metis.tools.proxy.caido_api.replay_send_raw",

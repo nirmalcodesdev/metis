@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import difflib
 import json
+import logging
 import os
 import re
 import secrets
@@ -27,6 +29,9 @@ if TYPE_CHECKING:
 
 
 RequestPart = Literal["request", "response"]
+
+logger = logging.getLogger(__name__)
+
 SortBy = Literal[
     "timestamp",
     "host",
@@ -186,18 +191,89 @@ async def get_client() -> Client:
         return client
 
 
-async def call_with_client[T](fn: Callable[[Client], Awaitable[T]]) -> T:
+_RESTARTABLE_MARKERS: tuple[str, ...] = (
+    "connector is closed",
+    "server disconnected",
+    "connection refused",
+    "connection reset",
+    "connection closed",
+    "session is closed",
+    "transport is already connected",
+    "cannot connect to host",
+)
+
+
+def is_restartable_transport_error(exc: BaseException) -> bool:
+    """Classify whether ``exc`` looks like the Caido transport died.
+
+    The SDK re-raises gql/aiohttp transport failures (connection refused,
+    server disconnected, ...) as ``NetworkUserError``. Everything else is
+    matched by walking the exception chain for connection-shaped names and
+    messages, which keeps this helper free of SDK imports (this module is
+    copied standalone into the sandbox image, and the SDK is slow to import).
+
+    Shared with the host-side ``SharedCaidoClient`` reconnect logic.
+    """
+    if type(exc).__name__ == "NetworkUserError":
+        return True
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        current = stack.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        text = f"{type(current).__name__}: {current}".lower()
+        if any(marker in text for marker in _RESTARTABLE_MARKERS):
+            return True
+        for attr in ("source", "__cause__", "__context__"):
+            inner = getattr(current, attr, None)
+            if isinstance(inner, BaseException):
+                stack.append(inner)
+    return False
+
+
+async def _drop_dead_client() -> None:
+    """Remove the cached client from the cache, closing it best-effort."""
+    cached = _CLIENT_CACHE.pop("default", None)
+    if cached is not None:
+        with contextlib.suppress(Exception):
+            await cached.aclose()
+
+
+async def call_with_client[T](
+    fn: Callable[[Client], Awaitable[T]],
+    *,
+    idempotent: bool = True,
+) -> T:
     """Run ``fn`` against the shared client, serialized through ``_CLIENT_LOCK``.
 
     The Caido GraphQL transport is not safe for concurrent use: two in-flight
     requests race and raise "Transport is already connected". Serializing every
     proxy call through the lock prevents that.
+
+    When a call fails with a transport-shaped error (the caido-cli sidecar
+    crashed or was restarted by its in-container supervisor), the dead client
+    is dropped and rebuilt. Idempotent (read) calls are retried once on the
+    fresh client; mutations heal the cache but re-raise so a side effect is
+    never applied twice.
     """
     async with _CLIENT_LOCK:
         client = _CLIENT_CACHE.get("default")
-        if client is None:
-            client = await _new_client()
-            _CLIENT_CACHE["default"] = client
+        try:
+            if client is None:
+                client = await _new_client()
+                _CLIENT_CACHE["default"] = client
+            return await fn(client)
+        except Exception as exc:
+            if not is_restartable_transport_error(exc):
+                raise
+            logger.warning("Caido transport failure (%s); rebuilding the shared client", exc)
+            await _drop_dead_client()
+            if not idempotent:
+                raise
+        client = await _new_client()
+        _CLIENT_CACHE["default"] = client
         return await fn(client)
 
 
@@ -1166,7 +1242,9 @@ async def repeat_request(
         )
         return replay
 
-    return await call_with_client(_run)
+    # A replay dispatches an actual HTTP request against the target; if the
+    # transport dies mid-send the healed client must not re-apply it.
+    return await call_with_client(_run, idempotent=False)
 
 
 async def scope_rules(
@@ -1187,7 +1265,9 @@ async def scope_rules(
             scope_name=scope_name,
         )
 
-    return await call_with_client(_run)
+    # create/update/delete mutate Caido state: heal the client but never
+    # re-apply the mutation after a transport death.
+    return await call_with_client(_run, idempotent=action in ("get", "list"))
 
 
 async def _scope_rules_with_client(

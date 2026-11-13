@@ -189,13 +189,14 @@ async def test_discover_api_surface_proactive_and_maps() -> None:
             AsyncMock(return_value=mock_resp),
         )
 
-        # Mock proactive chunk fetcher
-        async def mock_fetch_url(_client: Any, url: str) -> str:
+        # Mock proactive chunk/map fetcher (source_maps._fetch_remote_content
+        # returns a (content, headers) tuple).
+        async def mock_fetch_url(_client: Any, url: str) -> tuple[str, dict[str, str]]:
             if "dashboard-999.js" in url:
-                return "axios.post('/api/admin/export_all_users', { format: 'csv' });"
-            return ""
+                return "axios.post('/api/admin/export_all_users', { format: 'csv' });", {}
+            return "", {}
 
-        mp.setattr(source_maps, "_fetch_url_via_caido", mock_fetch_url)
+        mp.setattr(source_maps, "_fetch_remote_content", mock_fetch_url)
 
         tctx: ToolContext[Any] = ToolContext(
             context={"caido_client": mock_client},

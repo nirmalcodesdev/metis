@@ -41,7 +41,7 @@ from metis.tools.principals.erg import (
 )
 from metis.tools.proxy import caido_api
 from metis.tools.proxy.tools import _call as _caido_call
-from metis.tools.proxy.tools import _ctx_client
+from metis.tools.proxy.tools import _ctx_caido
 
 
 logger = logging.getLogger(__name__)
@@ -1407,8 +1407,8 @@ async def replay_across_principals(
             }
         )
 
-    client = await _ctx_client(ctx)
-    if client is None:
+    caido = await _ctx_caido(ctx)
+    if caido is None:
         return json.dumps({"success": False, "error": "Caido client not available in run context"})
 
     async def _run_replays(caido_client: Any) -> dict[str, Any] | None:
@@ -1502,7 +1502,7 @@ async def replay_across_principals(
         }
 
     try:
-        probes = await _caido_call(client, _run_replays)
+        probes = await _caido_call(caido, _run_replays, idempotent=False)
     except Exception as exc:  # noqa: BLE001
         return json.dumps({"success": False, "error": f"replay_across_principals failed: {exc}"})
 
@@ -1659,8 +1659,8 @@ async def harvest_erg_from_traffic(
         max_requests: Maximum number of recent Caido requests to scan when ``request_ids``
             is omitted (default 40, max 100).
     """
-    client = await _ctx_client(ctx)
-    if client is None:
+    caido = await _ctx_caido(ctx)
+    if caido is None:
         return json.dumps({"success": False, "error": "Caido client not available in run context"})
 
     explicit_principal = (principal_name or "").strip().lower() or None
@@ -1727,7 +1727,7 @@ async def harvest_erg_from_traffic(
         }
 
     try:
-        res = await _caido_call(client, _do_harvest)
+        res = await _caido_call(caido, _do_harvest)
     except Exception as exc:  # noqa: BLE001
         return json.dumps({"success": False, "error": f"harvest_erg_from_traffic failed: {exc}"})
 
@@ -1944,13 +1944,13 @@ async def refresh_principal_session(
         return json.dumps(
             {"success": False, "error": f"Principal '{principal_name}' is not registered."}
         )
-    client = await _ctx_client(ctx)
-    if client is None:
+    caido = await _ctx_caido(ctx)
+    if caido is None:
         return json.dumps({"success": False, "error": "Caido client not available in run context"})
 
     try:
         updated = await _caido_call(
-            client,
+            caido,
             lambda c: _try_auto_refresh_principal(
                 c,
                 rec,
@@ -1958,6 +1958,7 @@ async def refresh_principal_session(
                 login_url=login_url,
                 refresh_request_id=refresh_request_id,
             ),
+            idempotent=False,
         )
     except Exception as exc:  # noqa: BLE001
         return json.dumps({"success": False, "error": f"refresh_principal_session failed: {exc}"})
@@ -2250,13 +2251,13 @@ async def seed_principal_workflow_traffic(
             {"success": False, "error": f"Owner principal '{owner_principal}' is not registered."}
         )
     attacker_rec = get_principal_record(attacker_principal) if attacker_principal.strip() else None
-    client = await _ctx_client(ctx)
-    if client is None:
+    caido = await _ctx_caido(ctx)
+    if caido is None:
         return json.dumps({"success": False, "error": "Caido client not available in run context"})
 
     try:
         res = await _caido_call(
-            client,
+            caido,
             lambda c: _seed_workflow_traffic_internal(
                 c,
                 owner_rec=owner_rec,
@@ -2266,6 +2267,7 @@ async def seed_principal_workflow_traffic(
                 seed_mutations=seed_mutations,
                 max_endpoints=max_endpoints,
             ),
+            idempotent=False,
         )
     except Exception as exc:  # noqa: BLE001
         return json.dumps({"success": False, "error": f"seed_principal_workflow_traffic failed: {exc}"})

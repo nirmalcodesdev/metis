@@ -11,6 +11,7 @@ from agents.tool_context import ToolContext
 
 from metis.config import load_settings, loader
 from metis.config.settings import MailboxSettings
+from metis.runtime.caido_handle import SharedCaidoClient
 from metis.tools.email.tools import (
     _find_confirmation_url,
     _find_otp_code,
@@ -232,10 +233,10 @@ async def test_refresh_principal_session_script_execution(tmp_path: Any) -> None
         mock_path.return_value = mock_instance
 
         with patch(
-            "metis.tools.principals.tools._ctx_client",
+            "metis.tools.principals.tools._ctx_caido",
             new_callable=AsyncMock,
         ) as mock_ctx_client:
-            mock_ctx_client.return_value = MagicMock()
+            mock_ctx_client.return_value = SharedCaidoClient(MagicMock())
             with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_exec:
                 proc_mock = MagicMock()
                 proc_mock.returncode = 0

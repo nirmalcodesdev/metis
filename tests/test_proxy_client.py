@@ -9,12 +9,14 @@ call at a time against the shared client.
 from __future__ import annotations
 
 import asyncio
+import json
+import time
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from caido_sdk_client.errors import OperationUserError
 
-from metis.runtime.caido_handle import CaidoBootstrapHandle
+from metis.runtime.caido_handle import CaidoBootstrapHandle, SharedCaidoClient
 from metis.tools.proxy import caido_api, tools
 
 
@@ -129,7 +131,7 @@ async def test_call_with_client_serializes_concurrent_calls(
 
 
 async def test_host_call_serializes_concurrent_calls() -> None:
-    client = _FakeClient("host")
+    shared = SharedCaidoClient(cast("Any", _FakeClient("host")))
     state = {"active": 0, "max": 0}
 
     async def fn(_client: Any) -> str:
@@ -139,7 +141,7 @@ async def test_host_call_serializes_concurrent_calls() -> None:
         state["active"] -= 1
         return "ok"
 
-    await asyncio.gather(*(tools._call(cast("Any", client), fn) for _ in range(6)))
+    await asyncio.gather(*(tools._call(shared, fn) for _ in range(6)))
     assert state["max"] == 1
 
 
@@ -201,34 +203,41 @@ class _Ctx:
         self.context = context
 
 
-async def test_ctx_client_returns_client_when_present() -> None:
+async def test_ctx_caido_wraps_a_raw_client() -> None:
     client = _FakeClient("host")
-    got = await tools._ctx_client(cast("Any", _Ctx({"caido_client": client})))
-    assert got is client
+    got = await tools._ctx_caido(cast("Any", _Ctx({"caido_client": client})))
+    assert isinstance(got, SharedCaidoClient)
+    assert got.peek_client() is client
 
 
-async def test_ctx_client_returns_none_without_client() -> None:
-    assert await tools._ctx_client(cast("Any", _Ctx({}))) is None
-    assert await tools._ctx_client(cast("Any", _Ctx(None))) is None
+async def test_ctx_caido_passes_through_the_shared_holder() -> None:
+    shared = SharedCaidoClient(_FakeClient("host"))
+    got = await tools._ctx_caido(cast("Any", _Ctx({"caido_client": shared})))
+    assert got is shared
 
 
-async def test_ctx_client_resolves_bootstrap_handle() -> None:
-    client = _FakeClient("host")
+async def test_ctx_caido_returns_none_without_client() -> None:
+    assert await tools._ctx_caido(cast("Any", _Ctx({}))) is None
+    assert await tools._ctx_caido(cast("Any", _Ctx(None))) is None
+
+
+async def test_ctx_caido_resolves_bootstrap_handle() -> None:
+    shared = SharedCaidoClient(_FakeClient("host"))
 
     async def _bootstrap() -> Any:
-        return client
+        return shared
 
     handle = CaidoBootstrapHandle(asyncio.ensure_future(_bootstrap()))
-    got = await tools._ctx_client(cast("Any", _Ctx({"caido_client": handle})))
-    assert got is client
+    got = await tools._ctx_caido(cast("Any", _Ctx({"caido_client": handle})))
+    assert got is shared
 
 
-async def test_ctx_client_degrades_when_bootstrap_failed() -> None:
+async def test_ctx_caido_degrades_when_bootstrap_failed() -> None:
     async def _bootstrap() -> Any:
         raise RuntimeError("caido never came up")
 
     handle = CaidoBootstrapHandle(asyncio.ensure_future(_bootstrap()))
-    assert await tools._ctx_client(cast("Any", _Ctx({"caido_client": handle}))) is None
+    assert await tools._ctx_caido(cast("Any", _Ctx({"caido_client": handle}))) is None
 
 
 class _FakeGraphQL:
@@ -291,3 +300,157 @@ def test_err_logs_caido_errors_as_warnings(caplog: pytest.LogCaptureFixture) -> 
 
     [record] = caplog.records
     assert record.levelname == "WARNING"
+
+
+# ---------------------------------------------------------------------------
+# Transport-death classification and sandbox-path reconnect
+# ---------------------------------------------------------------------------
+
+
+def test_is_restartable_transport_error_matches_name_and_text() -> None:
+    class NetworkUserError(Exception):
+        pass
+
+    assert caido_api.is_restartable_transport_error(NetworkUserError("boom")) is True
+    assert caido_api.is_restartable_transport_error(RuntimeError("Connector is closed")) is True
+    assert caido_api.is_restartable_transport_error(RuntimeError("Server disconnected")) is True
+    assert (
+        caido_api.is_restartable_transport_error(RuntimeError("Transport is already connected"))
+        is True
+    )
+    assert caido_api.is_restartable_transport_error(ValueError("Invalid HTTPQL filter")) is False
+    assert caido_api.is_restartable_transport_error(TimeoutError("deadline")) is False
+
+
+def test_is_restartable_transport_error_walks_the_cause_chain() -> None:
+    # __cause__ chaining (raise ... from ...) is matched.
+    inner = ConnectionRefusedError(111, "Connection refused")
+    outer = RuntimeError("request failed")
+    outer.__cause__ = inner
+    assert caido_api.is_restartable_transport_error(outer) is True
+
+    # __context__ chaining (raise inside except) is matched too.
+    context_error = ConnectionResetError("Connection reset by peer")
+    chained = RuntimeError("request failed")
+    chained.__context__ = context_error
+    assert caido_api.is_restartable_transport_error(chained) is True
+
+
+async def test_call_with_client_rebuilds_and_retries_reads_after_transport_death(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dead = _FakeClient("dead")
+    fresh = _FakeClient("fresh")
+    caido_api._CLIENT_CACHE["default"] = cast("Any", dead)
+
+    async def _new() -> Any:
+        return fresh
+
+    monkeypatch.setattr(caido_api, "_new_client", _new)
+
+    calls: list[int] = []
+
+    async def fn(_client: Any) -> str:
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("Server disconnected")
+        return "ok"
+
+    assert await caido_api.call_with_client(fn) == "ok"
+    assert len(calls) == 2
+    assert caido_api._CLIENT_CACHE["default"] is fresh
+    assert dead.closed is True
+
+
+async def test_call_with_client_heals_but_reraises_mutations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dead = _FakeClient("dead")
+    fresh = _FakeClient("fresh")
+    caido_api._CLIENT_CACHE["default"] = cast("Any", dead)
+
+    async def _new() -> Any:
+        return fresh
+
+    monkeypatch.setattr(caido_api, "_new_client", _new)
+
+    calls: list[int] = []
+
+    async def fn(_client: Any) -> str:
+        calls.append(1)
+        raise RuntimeError("connection refused")
+
+    with pytest.raises(RuntimeError, match="connection refused"):
+        await caido_api.call_with_client(fn, idempotent=False)
+    assert len(calls) == 1
+    assert "default" not in caido_api._CLIENT_CACHE
+    assert dead.closed is True
+
+
+async def test_call_with_client_keeps_client_on_non_transport_error() -> None:
+    cached = _FakeClient("cached")
+    caido_api._CLIENT_CACHE["default"] = cast("Any", cached)
+
+    async def fn(_client: Any) -> str:
+        raise ValueError("Invalid HTTPQL filter")
+
+    with pytest.raises(ValueError, match="Invalid HTTPQL"):
+        await caido_api.call_with_client(fn)
+    assert caido_api._CLIENT_CACHE["default"] is cached
+
+
+# ---------------------------------------------------------------------------
+# Proxy-health advisory injection
+# ---------------------------------------------------------------------------
+
+
+def _unstable_ctx() -> Any:
+    shared = SharedCaidoClient(_FakeClient("host"), "p1")
+    shared._reconnect_times.extend([time.monotonic(), time.monotonic()])
+    return _Ctx({"caido_client": shared})
+
+
+async def test_proxy_health_hint_reads_the_shared_holder() -> None:
+    hint = tools._proxy_health_hint(cast("Any", _unstable_ctx()))
+    assert hint is not None
+    assert hint["status"] == "unstable"
+
+
+async def test_proxy_health_hint_none_when_healthy_or_raw_client() -> None:
+    healthy = SharedCaidoClient(_FakeClient("host"), "p1")
+    assert tools._proxy_health_hint(cast("Any", _Ctx({"caido_client": healthy}))) is None
+    assert tools._proxy_health_hint(cast("Any", _Ctx({"caido_client": _FakeClient("h")}))) is None
+    assert tools._proxy_health_hint(cast("Any", _Ctx({}))) is None
+    assert tools._proxy_health_hint(None) is None
+
+
+async def test_proxy_health_advisory_appends_field_when_unstable() -> None:
+    @tools._proxy_health_advisory
+    async def fake_tool(_ctx: Any) -> str:
+        return json.dumps({"success": True, "entries": [1, 2]})
+
+    raw = await fake_tool(_unstable_ctx())
+    payload = json.loads(raw)
+    assert payload["success"] is True
+    assert payload["entries"] == [1, 2]
+    assert payload["proxy_health"]["status"] == "unstable"
+
+
+async def test_proxy_health_advisory_leaves_healthy_payloads_untouched() -> None:
+    healthy = SharedCaidoClient(_FakeClient("host"), "p1")
+
+    @tools._proxy_health_advisory
+    async def fake_tool(_ctx: Any) -> str:
+        return json.dumps({"success": True})
+
+    raw = await fake_tool(cast("Any", _Ctx({"caido_client": healthy})))
+    assert json.loads(raw) == {"success": True}
+
+
+async def test_proxy_health_advisory_survives_non_json_result() -> None:
+    @tools._proxy_health_advisory
+    async def fake_tool(_ctx: Any) -> str:
+        return "plain text"
+
+    raw = await fake_tool(_unstable_ctx())
+    assert raw == "plain text"

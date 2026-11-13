@@ -19,7 +19,7 @@ from agents import RunContextWrapper, function_tool
 from metis.tools.primitives.tools import add_primitive
 from metis.tools.proxy import caido_api
 from metis.tools.proxy.tools import _call as _caido_call
-from metis.tools.proxy.tools import _ctx_client
+from metis.tools.proxy.tools import _ctx_caido
 
 
 logger = logging.getLogger(__name__)
@@ -249,8 +249,8 @@ async def adapt_400_request(
         request_id: Caido request ID (from ``list_requests``) of the rejected request.
         max_repair_iterations: Maximum consecutive auto-repair iterations to attempt (default 5).
     """
-    client = await _ctx_client(ctx)
-    if client is None:
+    caido = await _ctx_caido(ctx)
+    if caido is None:
         return json.dumps({"success": False, "error": "Caido client not available in run context"})
 
     async def _do_repair(caido_client: Any) -> dict[str, Any] | None:
@@ -391,7 +391,7 @@ async def adapt_400_request(
         }
 
     try:
-        res = await _caido_call(client, _do_repair)
+        res = await _caido_call(caido, _do_repair, idempotent=False)
     except Exception as exc:
         logger.exception("adapt_400_request error")
         return json.dumps({"success": False, "error": f"adapt_400_request failed: {exc!s}"})

@@ -1,10 +1,16 @@
-"""Caido client bootstrap.
+"""Caido client bootstrap and reconnect.
 
 The Caido CLI runs as an in-container sidecar listening on
-``127.0.0.1:48080`` *inside* the sandbox. We grab a guest token by
-``session.exec()``-ing curl from inside the container, then construct
-a host-side :class:`caido_sdk_client.Client` against the runtime's
-exposed-port URL for all subsequent SDK calls.
+``127.0.0.1:48080`` *inside* the sandbox, supervised by
+``containers/caido-supervisor.sh`` (restart on crash or listener stall). We
+grab a guest token by ``session.exec()``-ing curl from inside the container,
+then construct a host-side :class:`caido_sdk_client.Client` against the
+runtime's exposed-port URL for all subsequent SDK calls.
+
+``bootstrap_caido`` is used at scan bring-up. ``reconnect_caido`` rebuilds the
+client after the sidecar died mid-scan and re-selects the same project, so
+captured traffic (and the ``http_exchange_ids`` evidence checked by the
+anti-hallucination gate) survives a supervisor-driven restart.
 """
 
 from __future__ import annotations
@@ -28,6 +34,10 @@ _LOGIN_AS_GUEST_BODY = (
     '{"query":"mutation LoginAsGuest { loginAsGuest { token { accessToken } } }"}'
 )
 
+# One scan gets one dedicated container with its own caido-cli instance, so a
+# fixed project name cannot collide across scans.
+_SANDBOX_PROJECT_NAME = "sandbox"
+
 
 async def _login_as_guest(
     session: BaseSandboxSession,
@@ -37,9 +47,10 @@ async def _login_as_guest(
 ) -> str:
     """``session.exec`` curl to fetch a guest token; retry until ready.
 
-    Caido's GraphQL listener may not be up the instant the container
-    starts. The retry loop also doubles as the Caido readiness probe —
-    no separate TCP healthcheck needed.
+    Caido's GraphQL listener may not be up the instant the container starts.
+    The retry loop also doubles as the Caido readiness probe — no separate TCP
+    healthcheck needed. During a reconnect it waits through the supervisor's
+    restart gap instead.
     """
     last_err: str | None = None
     for i in range(1, attempts + 1):
@@ -78,31 +89,64 @@ async def _login_as_guest(
     raise RuntimeError(f"loginAsGuest failed after {attempts} attempts: {last_err}")
 
 
+async def _connect(
+    session: BaseSandboxSession,
+    *,
+    host_url: str,
+    container_url: str,
+    attempts: int = 10,
+) -> Client:
+    """Log in as guest and return a connected SDK client.
+
+    The login retry loop doubles as the readiness probe, so this call waits
+    through a sidecar restart gap when used during a reconnect.
+    """
+    # The Caido SDK (and its generated GraphQL schema) is slow to import and is
+    # only needed once a sandbox is actually being bootstrapped, so it is
+    # imported here rather than at module scope.
+    from caido_sdk_client import Client, TokenAuthOptions
+
+    access_token = await _login_as_guest(session, container_url=container_url, attempts=attempts)
+
+    client = Client(host_url, auth=TokenAuthOptions(token=access_token))
+    try:
+        # connect() is inside the guard as well: a cancellation there (scan
+        # teardown while the connect is still in flight) would otherwise
+        # leave the half-connected transport behind.
+        await client.connect()
+    except BaseException:
+        # The client never reaches the caller if connect fails, so close it
+        # here to avoid leaking the transport.
+        with contextlib.suppress(Exception):
+            await client.aclose()
+        raise
+    return client
+
+
 async def bootstrap_caido(
     session: BaseSandboxSession,
     *,
     host_url: str,
     container_url: str,
-) -> Client:
-    """Connect to the in-container Caido sidecar and select a fresh project."""
-    # The Caido SDK (and its generated GraphQL schema) is slow to import and is
-    # only needed once a sandbox is actually being bootstrapped, so it is
-    # imported here rather than at module scope.
-    from caido_sdk_client import Client, TokenAuthOptions
+) -> tuple[Client, str]:
+    """Connect to the in-container Caido sidecar and select a fresh project.
+
+    Returns ``(client, project_id)``.
+
+    The project is deliberately NOT temporary: a temporary project does not
+    survive a sidecar restart, which would lose every captured exchange and
+    defeat the ``http_exchange_ids`` anti-hallucination check after a
+    supervisor-driven restart. The project lives inside the scan's own
+    container and is destroyed together with it.
+    """
     from caido_sdk_client.types import CreateProjectOptions
 
     logger.info("Bootstrapping Caido client (host=%s, container=%s)", host_url, container_url)
 
-    access_token = await _login_as_guest(session, container_url=container_url)
-
-    client = Client(host_url, auth=TokenAuthOptions(token=access_token))
+    client = await _connect(session, host_url=host_url, container_url=container_url)
     try:
-        # connect() is inside the guard as well: a cancellation there (scan
-        # teardown while the bootstrap is still in flight) would otherwise
-        # leave the half-connected transport behind.
-        await client.connect()
         project = await client.project.create(
-            CreateProjectOptions(name="sandbox", temporary=True),
+            CreateProjectOptions(name=_SANDBOX_PROJECT_NAME, temporary=False),
         )
         await client.project.select(project.id)
     except BaseException:
@@ -112,4 +156,63 @@ async def bootstrap_caido(
             await client.aclose()
         raise
     logger.info("Caido project selected: %s", project.id)
-    return client
+    return client, str(project.id)
+
+
+async def reconnect_caido(
+    session: BaseSandboxSession,
+    *,
+    host_url: str,
+    container_url: str,
+    project_id: str | None,
+) -> tuple[Client, str]:
+    """Rebuild the Caido client after a sidecar restart and re-select the project.
+
+    Prefers the project captured before the restart so evidence ids keep
+    resolving; falls back to the scan's ``sandbox`` project by name, and
+    creates a fresh one when neither exists (e.g. the sidecar came back with
+    an empty data directory).
+    """
+    logger.info("Reconnecting Caido client (host=%s, container=%s)", host_url, container_url)
+
+    # Fewer attempts than bring-up: the supervisor usually restarts caido-cli
+    # within seconds, and a failed reconnect simply surfaces to the caller,
+    # which retries on its next tool call.
+    client = await _connect(session, host_url=host_url, container_url=container_url, attempts=6)
+    selected_id: str | None = None
+    try:
+        if project_id:
+            try:
+                await client.project.select(project_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Caido project %s is unavailable after restart (%s); "
+                    "falling back to the sandbox project",
+                    project_id,
+                    exc,
+                )
+            else:
+                selected_id = project_id
+                logger.info("Caido project re-selected after restart: %s", project_id)
+        if selected_id is None:
+            selected_id = await _select_sandbox_project(client)
+    except BaseException:
+        with contextlib.suppress(Exception):
+            await client.aclose()
+        raise
+    return client, selected_id
+
+
+async def _select_sandbox_project(client: Client) -> str:
+    """Select the scan's ``sandbox`` project by name, creating it if needed."""
+    from caido_sdk_client.types import CreateProjectOptions
+
+    for project in await client.project.list():
+        if getattr(project, "name", "") == _SANDBOX_PROJECT_NAME:
+            await client.project.select(project.id)
+            return str(project.id)
+    project = await client.project.create(
+        CreateProjectOptions(name=_SANDBOX_PROJECT_NAME, temporary=False),
+    )
+    await client.project.select(project.id)
+    return str(project.id)

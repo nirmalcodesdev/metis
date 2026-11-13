@@ -223,6 +223,7 @@ To execute invasive security testing safely without polluting the host machine, 
 
 ### 5.1. Docker Architecture & Security Isolation
 - **Base Image**: `kalilinux/kali-rolling` customized via `containers/Dockerfile`.
+- **Supervised Caido Sidecar**: `caido-cli` is launched under `containers/caido-supervisor.sh`, which restarts it on process exit or stalled GraphQL listener (consecutive-failure health probes, capped exponential backoff with a healthy-reset). The sidecar therefore recovers from crash/OOM/hang mid-scan instead of staying dead; the host-side client detects the restart and reconnects (see 6.3).
 - **User Demotion**: Runs as unprivileged user `pentester` with controlled `sudo` capabilities.
 - **Capabilities & Binaries**: Selected binary capabilities (e.g., `setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/nmap`) allow raw packet manipulation without full root container privileges.
 - **Workspace Isolation**: Host directories are mounted into `/workspace/<subdir>`. Sensitive metadata directories (`.git`, `.agents`, `.codex`) are automatically mounted **read-only**, protecting host repository version histories from tampering during automated patch application.
@@ -283,6 +284,15 @@ When an agent files a vulnerability via `create_vulnerability_report`:
 - If an agent hallucinates request IDs that never traversed the proxy, the report is rejected with:
   `"http_exchange_ids [...] do not exist in the proxy project"`.
 - This guarantees that every reported dynamic web vulnerability corresponds to real network traffic executed against the target.
+
+### 6.3. Sidecar Supervision & Client Reconnect
+
+A single `caido-cli` process handles ALL sandbox traffic, so heavy multi-agent scans can crash, OOM, or stall it. Metis keeps the proxy available through two cooperating layers:
+
+1. **In-container supervision** (`containers/caido-supervisor.sh`): restarts `caido-cli` whenever the process exits (capped exponential backoff, reset after a sustained healthy window) and force-recycles it when the GraphQL listener stalls for `CAIDO_HEALTH_FAILURES` consecutive probes. The bootstrap project is created NON-temporary so captured traffic persists across such restarts.
+2. **Host-side reconnect** (`metis/runtime/caido_handle.SharedCaidoClient` + `metis/runtime/caido_bootstrap.reconnect_caido`): every host-side proxy tool call runs serialized through the shared holder. Transport-shaped failures (server disconnected, connection refused, ...) trigger a rebuild — re-login as guest, re-select the SAME project id (falling back to the sandbox project by name, or a fresh project if neither exists) — and idempotent (read) calls are retried once on the healed client. Mutations (replay dispatch, scope create/update/delete) heal the client but re-raise instead of re-applying a side effect.
+
+Together these make a mid-scan sidecar restart transparent to agents: the restart gap is seconds, in-flight calls fail once and are retried, and evidence `http_exchange_ids` keep resolving against the re-selected project. On top of the reconnect, the shared holder exposes a rolling-window `health_hint()`: when the sidecar restarted inside the last 10 minutes, the core proxy tools inject a `proxy_health` advisory (status `degraded`/`unstable` with concrete throttling guidance) into their results, so agents re-verify sweeps that overlapped a death and throttle bulk load in real time.
 
 ---
 
@@ -505,7 +515,7 @@ This section provides an objective architectural assessment of Metis, highlighti
 4. **Context Window Preservation**: Bounded tool outputs with automatic workspace filesystem spilling (`.metis_spill/`) ensure that noisy fuzzer output never blows out the LLM context.
 
 ### 13.2. Current Architectural Bottlenecks & Limitations
-1. **Serialized Caido GraphQL Client**: In `metis/tools/proxy/tools.py`, all host-side proxy queries share a single `_CAIDO_CALL_LOCK = asyncio.Lock()`. When multiple parallel subagents simultaneously query the proxy (listing sitemaps, verifying request IDs), this lock becomes an IPC bottleneck.
+1. **Serialized Caido GraphQL Client**: In `metis/tools/proxy/tools.py`, all host-side proxy queries share a single `SharedCaidoClient` and its lock. When multiple parallel subagents simultaneously query the proxy (listing sitemaps, verifying request IDs), the lock serializes them — an intentional ceiling, because the underlying gql transport is not safe for concurrent use. Transport death no longer poisons the run (the holder reconnects and re-selects the same project), and the in-container supervisor restarts a crashed sidecar, but the single-flight lock remains the throughput bottleneck under many-agent load; a small client pool is the future fix vector.
 2. **LLM Deduplication Overhead**: Every candidate finding incurs an independent LLM invocation (`DEDUPE_SYSTEM_PROMPT`). In scans where fuzzers trigger numerous similar anomalies, deduplication latency and LLM costs scale linearly with finding count.
 3. **Strictly Hierarchical Tree Coordination**: Agent communication follows a strict parent-child tree. Subagents cannot dynamically subscribe to events (e.g., *"Agent A discovered valid admin credentials"*) via a pub/sub event bus; they must rely on the Root agent reading notes or relaying messages.
 4. **Container Host Dependency**: Self-hosted execution requires a local Docker daemon socket with elevated volume permissions. This creates deployment friction in unprivileged Kubernetes pods, serverless runners, or locked-down CI environments without Docker-in-Docker (DinD).

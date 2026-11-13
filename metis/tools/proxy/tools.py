@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 import functools
 import json
@@ -18,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from agents import RunContextWrapper, function_tool
 from caido_sdk_client import BaseError
 
-from metis.runtime.caido_handle import CaidoBootstrapHandle
+from metis.runtime.caido_handle import CaidoBootstrapHandle, SharedCaidoClient
 from metis.tools.callbacks.tools import (
     get_recorded_hits,
     register_callback_route,
@@ -55,30 +54,99 @@ ScopeAction = Literal["get", "list", "create", "update", "delete"]
 
 # All agents in a scan share one host-side Caido client whose GraphQL transport
 # is not concurrency-safe (parallel calls raise "Transport is already
-# connected"). Serialize every host-side proxy call through this lock.
-_CAIDO_CALL_LOCK = asyncio.Lock()
+# connected"). Every host-side proxy call runs through SharedCaidoClient.call,
+# which serializes on one lock and reconnects after a sidecar restart: reads
+# retry once on the healed client; mutations re-raise instead of re-applying.
 
 
-async def _ctx_client(ctx: RunContextWrapper | None) -> Client | None:
+async def _ctx_caido(ctx: RunContextWrapper | None) -> SharedCaidoClient | None:
+    """Resolve the scan's shared Caido client holder from the run context."""
     if ctx is None:
         return None
     inner: dict[str, Any] = (
         ctx.context if hasattr(ctx, "context") and isinstance(ctx.context, dict) else {}
     )
-    client: Client | CaidoBootstrapHandle | None = inner.get("caido_client")
-    if isinstance(client, CaidoBootstrapHandle):
+    caido: SharedCaidoClient | CaidoBootstrapHandle | Client | None = inner.get("caido_client")
+    if isinstance(caido, CaidoBootstrapHandle):
         try:
-            return await client.get()
+            return await caido.get()
         except Exception:  # noqa: BLE001
             logger.warning("Caido bootstrap failed; proxy tools unavailable", exc_info=True)
             return None
-    return client
+    if isinstance(caido, SharedCaidoClient):
+        return caido
+    if caido is not None:
+        # Legacy/test wiring: a raw SDK client stored directly in the context.
+        # Wrap it so every tool sees the same serialized call surface; there is
+        # no reconnect because we did not create this client.
+        return SharedCaidoClient(caido)
+    return None
 
 
-async def _call[T](client: Client, fn: Callable[[Client], Awaitable[T]]) -> T:
-    """Run ``fn`` against the shared client, serialized under ``_CAIDO_CALL_LOCK``."""
-    async with _CAIDO_CALL_LOCK:
-        return await fn(client)
+async def _call[T](
+    caido: SharedCaidoClient,
+    fn: Callable[[Client], Awaitable[T]],
+    *,
+    idempotent: bool = True,
+) -> T:
+    """Run ``fn`` against the shared client, serialized through its lock.
+
+    ``idempotent=False`` marks calls with target-visible side effects
+    (replay dispatch, scope mutations): the shared client still heals after a
+    transport death, but the call is re-raised instead of retried so the
+    effect is never applied twice.
+    """
+    return await caido.call(fn, idempotent=idempotent)
+
+
+def _proxy_health_hint(ctx: RunContextWrapper | None) -> dict[str, Any] | None:
+    """Non-blocking proxy-health advisory from the run context, or None.
+
+    Resolves the shared client holder without awaiting the bootstrap (at scan
+    start there is nothing to report anyway) so tool results never stall on it.
+    """
+    if ctx is None:
+        return None
+    inner: dict[str, Any] = (
+        ctx.context if hasattr(ctx, "context") and isinstance(ctx.context, dict) else {}
+    )
+    caido: SharedCaidoClient | CaidoBootstrapHandle | Client | None = inner.get("caido_client")
+    if isinstance(caido, SharedCaidoClient):
+        return caido.health_hint()
+    if isinstance(caido, CaidoBootstrapHandle):
+        shared = caido.peek()
+        if shared is not None:
+            return shared.health_hint()
+    return None
+
+
+def _proxy_health_advisory(
+    fn: Callable[..., Awaitable[str]],
+) -> Callable[..., Awaitable[str]]:
+    """Append a ``proxy_health`` advisory to a tool's JSON result when unstable.
+
+    Healthy runs return the payload byte-for-byte unchanged — the field only
+    appears once the sidecar restarted inside the recent window, so agents
+    react to real instability (re-run failed sweeps, throttle bulk load) in
+    real time instead of relying on static load rules.
+    """
+
+    @functools.wraps(fn)
+    async def wrapper(ctx: RunContextWrapper, *args: Any, **kwargs: Any) -> str:
+        result = await fn(ctx, *args, **kwargs)
+        hint = _proxy_health_hint(ctx)
+        if hint is None or not isinstance(result, str):
+            return result
+        try:
+            payload = json.loads(result)
+        except (json.JSONDecodeError, ValueError):
+            return result
+        if isinstance(payload, dict) and "proxy_health" not in payload:
+            payload["proxy_health"] = hint
+            return json.dumps(payload, ensure_ascii=False, default=str)
+        return result
+
+    return wrapper
 
 
 _REQUEST_EXISTS_QUERY = "query RequestExists($id: ID!) { request(id: $id) { id } }"
@@ -98,8 +166,8 @@ async def existing_request_ids(
     if not request_ids:
         return set()
 
-    client = await _ctx_client(ctx)
-    if client is None:
+    caido = await _ctx_caido(ctx)
+    if caido is None:
         raise RuntimeError("Caido client is not available")
 
     # Request IDs are not an HTTPQL field, so each one is resolved by id. Only
@@ -110,7 +178,7 @@ async def existing_request_ids(
         for attempt in range(1, _REQUEST_EXISTS_ATTEMPTS + 1):
             try:
                 exists = await _call(
-                    client,
+                    caido,
                     functools.partial(_request_exists, request_id=request_id),
                 )
             except Exception:
@@ -167,6 +235,7 @@ def _err(name: str, exc: Exception) -> str:
 
 
 @function_tool(timeout=120)
+@_proxy_health_advisory
 async def list_requests(
     ctx: RunContextWrapper,
     httpql_filter: str | None = None,
@@ -224,8 +293,8 @@ async def list_requests(
         sort_order: ``asc`` or ``desc``.
         scope_id: Restrict to a Caido scope (managed via ``scope_rules``).
     """
-    client = await _ctx_client(ctx)
-    if client is None:
+    caido = await _ctx_caido(ctx)
+    if caido is None:
         return _no_client()
 
     httpql_filter = clean_optional(httpql_filter)
@@ -234,7 +303,7 @@ async def list_requests(
 
     try:
         connection = await _call(
-            client,
+            caido,
             lambda client: caido_api.list_requests_with_client(
                 client,
                 httpql_filter=httpql_filter,
@@ -301,6 +370,7 @@ async def list_requests(
 
 
 @function_tool(timeout=60)
+@_proxy_health_advisory
 async def view_request(
     ctx: RunContextWrapper,
     request_id: str,
@@ -334,13 +404,13 @@ async def view_request(
         page: 1-indexed page number (only when no ``search_pattern``).
         page_size: Lines per page.
     """
-    client = await _ctx_client(ctx)
-    if client is None:
+    caido = await _ctx_caido(ctx)
+    if caido is None:
         return _no_client()
 
     try:
         result = await _call(
-            client,
+            caido,
             lambda client: caido_api.get_request_with_client(client, request_id, part=part),
         )
         if result is None:
@@ -510,6 +580,7 @@ async def _attempt_waf_recovery_replay(
 
 
 @function_tool(timeout=120, strict_mode=False)
+@_proxy_health_advisory
 async def repeat_request(
     ctx: RunContextWrapper,
     request_id: str,
@@ -547,8 +618,8 @@ async def repeat_request(
             - ``charset`` — optional charset override (e.g. ``"utf-8"``, ``"ibm500"``) for
               Content-Type header encoding evasion.
     """
-    client = await _ctx_client(ctx)
-    if client is None:
+    caido = await _ctx_caido(ctx)
+    if caido is None:
         return _no_client()
     mods = modifications or {}
 
@@ -597,7 +668,7 @@ async def repeat_request(
         return replay
 
     try:
-        replay = await _call(client, _do)
+        replay = await _call(caido, _do, idempotent=False)
         if replay is None:
             return json.dumps(
                 {"success": False, "error": f"Request {request_id} not found"},
@@ -652,6 +723,7 @@ def _format_replay_tool_result(replay: dict[str, Any]) -> str:
 
 
 @function_tool(timeout=60)
+@_proxy_health_advisory
 async def list_sitemap(
     ctx: RunContextWrapper,
     scope_id: str | None = None,
@@ -684,14 +756,14 @@ async def list_sitemap(
             (recursive subtree). Only meaningful with ``parent_id``.
         page: 1-indexed page (30 entries per page).
     """
-    client = await _ctx_client(ctx)
-    if client is None:
+    caido = await _ctx_caido(ctx)
+    if caido is None:
         return _no_client()
     scope_id = clean_optional(scope_id)
     parent_id = clean_optional(parent_id)
     try:
         payload = await _call(
-            client,
+            caido,
             lambda client: caido_api.list_sitemap_with_client(
                 client,
                 scope_id=scope_id,
@@ -706,6 +778,7 @@ async def list_sitemap(
 
 
 @function_tool(timeout=60)
+@_proxy_health_advisory
 async def view_sitemap_entry(
     ctx: RunContextWrapper,
     entry_id: str,
@@ -720,12 +793,12 @@ async def view_sitemap_entry(
     Args:
         entry_id: ID from ``list_sitemap`` (or any nested entry).
     """
-    client = await _ctx_client(ctx)
-    if client is None:
+    caido = await _ctx_caido(ctx)
+    if caido is None:
         return _no_client()
     try:
         payload = await _call(
-            client,
+            caido,
             lambda client: caido_api.view_sitemap_entry_with_client(client, entry_id),
         )
         return json.dumps(payload, ensure_ascii=False, default=str)
@@ -734,6 +807,7 @@ async def view_sitemap_entry(
 
 
 @function_tool(timeout=60)
+@_proxy_health_advisory
 async def scope_rules(
     ctx: RunContextWrapper,
     action: ScopeAction,
@@ -779,13 +853,13 @@ async def scope_rules(
         scope_id: Required for ``get`` / ``update`` / ``delete``.
         scope_name: Required for ``create`` / ``update``.
     """
-    client = await _ctx_client(ctx)
-    if client is None:
+    caido = await _ctx_caido(ctx)
+    if caido is None:
         return _no_client()
 
     try:
         if action == "list":
-            scopes = await _call(client, caido_api.scope_list)
+            scopes = await _call(caido, caido_api.scope_list)
             return json.dumps(
                 {"success": True, "scopes": [_to_tool_json(s) for s in scopes]},
                 ensure_ascii=False,
@@ -798,7 +872,7 @@ async def scope_rules(
                     ensure_ascii=False,
                     default=str,
                 )
-            scope = await _call(client, lambda client: caido_api.scope_get(client, scope_id))
+            scope = await _call(caido, lambda client: caido_api.scope_get(client, scope_id))
             return json.dumps(
                 {"success": True, "scope": _to_tool_json(scope)},
                 ensure_ascii=False,
@@ -812,10 +886,11 @@ async def scope_rules(
                     default=str,
                 )
             scope = await _call(
-                client,
+                caido,
                 lambda client: caido_api.scope_create(
                     client, name=scope_name, allowlist=allowlist, denylist=denylist
                 ),
+                idempotent=False,
             )
             return json.dumps(
                 {"success": True, "scope": _to_tool_json(scope)},
@@ -833,10 +908,11 @@ async def scope_rules(
                     default=str,
                 )
             scope = await _call(
-                client,
+                caido,
                 lambda client: caido_api.scope_update(
                     client, scope_id, name=scope_name, allowlist=allowlist, denylist=denylist
                 ),
+                idempotent=False,
             )
             return json.dumps(
                 {"success": True, "scope": _to_tool_json(scope)},
@@ -849,7 +925,7 @@ async def scope_rules(
                 ensure_ascii=False,
                 default=str,
             )
-        await _call(client, lambda client: caido_api.scope_delete(client, scope_id))
+        await _call(caido, lambda client: caido_api.scope_delete(client, scope_id), idempotent=False)
         return json.dumps(
             {
                 "success": True,
@@ -1781,6 +1857,7 @@ _STANDARD_ROOT_PROBES: tuple[tuple[str, str], ...] = (
 
 
 @function_tool(timeout=60)
+@_proxy_health_advisory
 async def extract_endpoints_from_js(
     ctx: RunContextWrapper,
     request_id: str | None = None,
@@ -1810,17 +1887,17 @@ async def extract_endpoints_from_js(
         remote_url = (script_url or url or "").strip()
         if not content and remote_url:
             from metis.tools.proxy.source_maps import _fetch_remote_content  # noqa: PLC0415
-            client = await _ctx_client(ctx)
-            content, _ = await _fetch_remote_content(client, remote_url)
+            caido = await _ctx_caido(ctx)
+            content, _ = await _fetch_remote_content(caido, remote_url)
             if not base_url:
                 base_url = remote_url
 
         if not content and request_id:
-            client = await _ctx_client(ctx)
-            if client is None:
+            caido = await _ctx_caido(ctx)
+            if caido is None:
                 return _no_client()
             result = await _call(
-                client,
+                caido,
                 lambda client: caido_api.get_request_with_client(
                     client, request_id, part="response"
                 ),
@@ -1993,7 +2070,7 @@ async def _process_js_edge(
     if probe_source_maps:
         try:
             from metis.tools.proxy.source_maps import (  # noqa: PLC0415
-                _fetch_url_via_caido,
+                _fetch_remote_content,
                 _scan_routes_and_secrets,
                 _scan_source_client_vulnerabilities,
                 extract_sourcemap_url_from_js,
@@ -2013,7 +2090,7 @@ async def _process_js_edge(
                     except (ValueError, UnicodeDecodeError):
                         map_data = None
                 elif caido_client is not None:
-                    raw_map = await _fetch_url_via_caido(caido_client, map_url)
+                    raw_map, _map_headers = await _fetch_remote_content(caido_client, map_url)
                     if raw_map:
                         map_data = parse_sourcemap_json(raw_map)
 
@@ -2052,6 +2129,7 @@ async def _process_js_edge(
 
 
 @function_tool(timeout=120)
+@_proxy_health_advisory
 async def discover_api_surface(
     ctx: RunContextWrapper,
     base_url: str | None = None,
@@ -2070,8 +2148,8 @@ async def discover_api_surface(
         max_js_files: Maximum number of JavaScript responses to fetch and analyze (default 30).
         probe_source_maps: Whether to automatically resolve and unpack .js.map source maps (default True).
     """
-    client = await _ctx_client(ctx)
-    if client is None:
+    caido = await _ctx_caido(ctx)
+    if caido is None:
         return _no_client()
 
     max_files = max(1, min(100, int(max_js_files)))
@@ -2162,9 +2240,9 @@ async def discover_api_surface(
             if not chunk_url.startswith(("http://", "https://")):
                 continue
             try:
-                from metis.tools.proxy.source_maps import _fetch_url_via_caido  # noqa: PLC0415
+                from metis.tools.proxy.source_maps import _fetch_remote_content  # noqa: PLC0415
 
-                chunk_body = await _fetch_url_via_caido(caido_client, chunk_url)
+                chunk_body, _chunk_headers = await _fetch_remote_content(caido_client, chunk_url)
                 if chunk_body and len(chunk_body.strip()) > 20:
                     fetched_chunks_count += 1
                     c_eps = set(_scan_js_endpoints(chunk_body, inferred_base))
@@ -2224,7 +2302,7 @@ async def discover_api_surface(
         }
 
     try:
-        res = await _call(client, _do_discover)
+        res = await _call(caido, _do_discover)
     except Exception as exc:  # noqa: BLE001
         return _err("discover_api_surface", exc)
 

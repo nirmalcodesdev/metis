@@ -34,7 +34,7 @@ from metis.tools.principals.tools import (
 )
 from metis.tools.proxy import caido_api
 from metis.tools.proxy.tools import _call as _caido_call
-from metis.tools.proxy.tools import _ctx_client
+from metis.tools.proxy.tools import _ctx_caido
 from metis.tools.race.h2_single_packet import execute_h2_single_packet_burst
 
 
@@ -357,8 +357,8 @@ async def _resolve_request_from_caido(
     ctx: RunContextWrapper,
     request_id: str,
 ) -> dict[str, Any] | None:
-    client = await _ctx_client(ctx)
-    if client is None:
+    caido = await _ctx_caido(ctx)
+    if caido is None:
         return None
 
     async def _fetch(caido_client: Any) -> dict[str, Any] | None:
@@ -375,7 +375,7 @@ async def _resolve_request_from_caido(
             "body": comp["body"],
         }
 
-    return await _caido_call(client, _fetch)
+    return await _caido_call(caido, _fetch)
 
 
 @function_tool(strict_mode=False)

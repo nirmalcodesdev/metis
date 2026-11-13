@@ -19,8 +19,8 @@ from agents.sandbox.manifest import Environment, Manifest
 
 from metis.config import load_settings
 from metis.runtime.backends import backend_supports_bind_mounts, get_backend
-from metis.runtime.caido_bootstrap import bootstrap_caido
-from metis.runtime.caido_handle import CaidoBootstrapHandle
+from metis.runtime.caido_bootstrap import bootstrap_caido, reconnect_caido
+from metis.runtime.caido_handle import CaidoBootstrapHandle, SharedCaidoClient
 from metis.runtime.deferred_session import DeferredSandboxClient, DeferredSandboxSession
 
 
@@ -37,6 +37,27 @@ logger = logging.getLogger(__name__)
 
 # In-container Caido sidecar port (matches the image's caido-cli bind).
 _CONTAINER_CAIDO_PORT = 48080
+
+# Host env vars forwarded into the sandbox to tune the in-container caido-cli
+# supervisor (containers/caido-supervisor.sh) when the operator sets them.
+_CAIDO_SUPERVISOR_ENV_VARS: tuple[str, ...] = (
+    "CAIDO_HEALTH_INTERVAL",
+    "CAIDO_HEALTH_TIMEOUT",
+    "CAIDO_HEALTH_FAILURES",
+    "CAIDO_RESTART_BACKOFF_MAX",
+    "CAIDO_HEALTHY_RESET_SECONDS",
+    "CAIDO_STARTUP_TIMEOUT",
+)
+
+
+def _caido_supervisor_env() -> dict[str, str]:
+    """Forward operator-set Caido supervisor knobs into the sandbox environment."""
+    forwarded: dict[str, str] = {}
+    for name in _CAIDO_SUPERVISOR_ENV_VARS:
+        value = os.environ.get(name, "").strip()
+        if value:
+            forwarded[name] = value
+    return forwarded
 
 # In-container noVNC gateway port for interactive browser access.
 _CONTAINER_NOVNC_PORT = 6080
@@ -349,6 +370,7 @@ async def create_or_reuse(  # noqa: PLR0915
                 "https_proxy": container_caido_url,
                 "ALL_PROXY": container_caido_url,
                 "NO_PROXY": "localhost,127.0.0.1",
+                **_caido_supervisor_env(),
             },
         ),
     )
@@ -390,11 +412,30 @@ async def create_or_reuse(  # noqa: PLR0915
         return host_caido_url
 
     def _caido(session: Any, host_caido_url: str) -> Any:
-        return bootstrap_caido(
-            session,
-            host_url=host_caido_url,
-            container_url=container_caido_url,
-        )
+        """Start the bootstrap that yields the scan's :class:`SharedCaidoClient`.
+
+        The reconnect closure lets the shared client rebuild itself when the
+        in-container supervisor restarts caido-cli mid-scan, re-selecting the
+        same project so captured traffic keeps resolving.
+        """
+
+        async def _reconnect(project_id: str | None) -> tuple[Any, str | None]:
+            return await reconnect_caido(
+                session,
+                host_url=host_caido_url,
+                container_url=container_caido_url,
+                project_id=project_id,
+            )
+
+        async def _start() -> SharedCaidoClient:
+            client, project_id = await bootstrap_caido(
+                session,
+                host_url=host_caido_url,
+                container_url=container_caido_url,
+            )
+            return SharedCaidoClient(client, project_id, reconnect=_reconnect)
+
+        return _start()
 
     if defer:
         bring_up = asyncio.create_task(_bring_up(), name=f"sandbox-bring-up-{scan_id}")

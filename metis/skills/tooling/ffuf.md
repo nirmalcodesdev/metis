@@ -58,6 +58,11 @@ Usage rules:
 - Start conservative (`-rate 20`, `-t 10`) on WAF-protected targets and scale only if target tolerance is known.
 - Do not use `-h`/`--help` during normal execution unless absolutely necessary.
 
+Proxy load discipline (every request already flows through the in-container Caido proxy):
+- All sandbox HTTP(S) traffic is intercepted, decrypted, and persisted by the Caido sidecar, so `-t 40 -rate 200` fuzzing multiplies proxy load by your thread count. Keep fuzzing at `-t 10 -rate 50` or below; scale up only after checking proxy health with `list_requests`.
+- If requests start failing with connection errors mid-run, the proxy is saturated or restarting — do NOT retry the same full sweep immediately. Reduce to `-t 5 -rate 20`, wait a few seconds, and resume with a narrowed wordlist.
+- Prefer `-ignore-body` and tight `-mc/-fc` filters on large sweeps: response bodies are stored per request, and byte volume is what stalls the proxy.
+
 Failure recovery:
 - If ffuf drops into interactive mode, send `C-c` and rerun with `-noninteractive`.
 - If response noise is too high, tighten `-mc/-fc/-fs` instead of increasing load.

@@ -14,6 +14,7 @@ from metis.agents.factory import (
     _DISCOVERY_EXCLUDED_TOOLS,
     _VALIDATION_EXCLUDED_TOOLS,
 )
+from metis.runtime.caido_handle import SharedCaidoClient
 from metis.tools.primitives.tools import (
     VALID_PRIMITIVE_TYPES,
     clear_primitives,
@@ -133,7 +134,10 @@ class TestEndToEndDynamicBypass:
 
         with (
             patch("metis.tools.proxy.caido_api.replay_send_raw", side_effect=mock_replay),
-            patch("metis.tools.proxy.schema_oracle._ctx_client", return_value=client_mock),
+            patch(
+                "metis.tools.proxy.schema_oracle._ctx_caido",
+                return_value=SharedCaidoClient(client_mock),
+            ),
         ):
             ctx = MagicMock()
             res_json = await adapt_400_request.on_invoke_tool(

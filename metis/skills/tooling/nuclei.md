@@ -60,6 +60,10 @@ Usage rules:
 - Keep retries conservative (`-retries 1`) unless transport instability is proven.
 - Do not use `-h`/`--help` for routine operation unless absolutely necessary.
 
+Proxy load discipline (every request already flows through the in-container Caido proxy):
+- All sandbox HTTP(S) traffic is intercepted and persisted by the Caido sidecar, so template sweeps multiply proxy load by `-c` × `-bs` workers. Stay at or below `-rl 50 -c 20`; if `list_requests` shows the proxy struggling, drop to `-rl 15 -c 5` before continuing.
+- If requests fail with connection errors mid-sweep, the proxy is saturated or restarting — pause a few seconds and resume with a narrowed template set instead of re-running the full sweep.
+
 Failure recovery:
 - If performance degrades, lower `-c/-bs` before lowering `-rl`.
 - If findings are unexpectedly empty, verify template selection (`-as` vs explicit `-t/-tags`).

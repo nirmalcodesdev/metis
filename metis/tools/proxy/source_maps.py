@@ -25,7 +25,7 @@ from metis.tools.proxy.tools import (
     _call as _caido_call,
 )
 from metis.tools.proxy.tools import (
-    _ctx_client,
+    _ctx_caido,
     _scan_dom_xss_sinks,
     _scan_postmessage_handlers,
 )
@@ -394,11 +394,11 @@ async def harvest_source_maps(
     if raw_source_map:
         map_data = parse_sourcemap_json(raw_source_map)
 
-    client = await _ctx_client(ctx)
+    caido = await _ctx_caido(ctx)
 
     # 2. Caido request_id resolution
-    if map_data is None and request_id and client is not None:
-        map_data, resolved_map_url = await _resolve_from_caido_request(client, request_id)
+    if map_data is None and request_id and caido is not None:
+        map_data, resolved_map_url = await _resolve_from_caido_request(caido, request_id)
 
     # 3. URL-based resolution
     if map_data is None and input_url:
@@ -407,14 +407,14 @@ async def harvest_source_maps(
 
         # Is it a direct .map or .js file?
         if path_lower.endswith((".map", ".js", ".mjs", ".ts", ".tsx")):
-            map_data, resolved_map_url = await _harvest_from_single_script(client, input_url)
+            map_data, resolved_map_url = await _harvest_from_single_script(caido, input_url)
         else:
             # It's an HTML page or root URL: discover script tags and scan bundles
-            html_content, _ = await _fetch_remote_content(client, input_url)
+            html_content, _ = await _fetch_remote_content(caido, input_url)
             if html_content:
                 script_urls = _extract_script_urls_from_html(html_content, input_url)
                 for s_url in script_urls[:15]:
-                    found_map, m_url = await _harvest_from_single_script(client, s_url)
+                    found_map, m_url = await _harvest_from_single_script(caido, s_url)
                     if found_map is not None:
                         discovered_maps.append({"map": found_map, "url": m_url})
 
