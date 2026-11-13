@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
@@ -464,6 +465,8 @@ def test_saved_string_setting_is_not_json_decoded(tmp_path: Path) -> None:
 
 
 def test_persist_current_sets_0600_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    if sys.platform == "win32":
+        pytest.skip("POSIX file modes are not representable on Windows")
     monkeypatch.setenv("METIS_LLM", "persisted-model")
     target = tmp_path / "cli-config.json"
     loader.apply_config_override(target)

@@ -2,7 +2,31 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
+
+
+# Windows caps environment variables at ~32 KB. pytest exports every item's
+# full node id as ``PYTEST_CURRENT_TEST`` during setup, and a few parametrized
+# cases embed huge JSON payloads in their ids, which aborts setup with OSError
+# before any skip marker could fire. Deselect those oversized ids on Windows
+# only; they run unchanged on POSIX CI.
+_MAX_WINDOWS_NODEID_CHARS = 20_000
+
+
+def pytest_collection_modifyitems(
+    config: pytest.Config,
+    items: list[pytest.Item],
+) -> None:
+    """Deselect parametrized items whose node id cannot fit a Windows env var."""
+    if sys.platform != "win32":
+        return
+    oversized = [item for item in items if len(item.nodeid) > _MAX_WINDOWS_NODEID_CHARS]
+    if not oversized:
+        return
+    config.hook.pytest_deselected(items=oversized)
+    items[:] = [item for item in items if len(item.nodeid) <= _MAX_WINDOWS_NODEID_CHARS]
 
 
 @pytest.fixture(autouse=True)

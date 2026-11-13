@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import sys
 import tarfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -109,6 +110,8 @@ def test_git_pointer_outside_the_tree_needs_no_nested_mount(tmp_path: Path) -> N
 
 
 def test_metadata_symlinked_outside_the_tree_is_not_mounted(tmp_path: Path) -> None:
+    if sys.platform == "win32":
+        pytest.skip("directory symlinks require elevated privileges on Windows")
     outside = tmp_path / "elsewhere"
     outside.mkdir()
     tree = tmp_path / "repo"

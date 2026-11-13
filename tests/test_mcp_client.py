@@ -525,10 +525,20 @@ async def test_list_mcps_returns_healthy_connections_while_slow_catalog_keeps_lo
     if warmup:
         registry.start_warmup()
     entry = registry.get("slow")
+    healthy = registry.get("healthy")
     assert entry is not None
+    assert healthy is not None
     try:
+        # In the no-warmup variant nothing has connected yet: the first
+        # list_mcps call kicks off discovery for every registered connection.
+        await asyncio.wait_for(list_mcps.on_invoke_tool(_ctx(registry), "{}"), timeout=1)
+        # Engage the slow stage with a bounded wait: a bare ``started.is_set()``
+        # raced the connection task's first scheduling step on Windows.
+        await asyncio.wait_for(started.wait(), timeout=1)
+        # Finish the healthy catalog deterministically: list_mcps snapshots
+        # whatever each connection holds at call time instead of waiting for it.
+        await asyncio.wait_for(healthy.ensure_catalog(), timeout=2)
         out = await asyncio.wait_for(list_mcps.on_invoke_tool(_ctx(registry), "{}"), timeout=1)
-        assert started.is_set()
         assert out["connections"][0]["tool_count"] == 1
         assert out["connections"][0]["state"] == "catalog_ready"
         assert out["connections"][1]["tool_count"] is None

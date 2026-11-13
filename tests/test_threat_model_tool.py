@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from typing import TYPE_CHECKING
 
@@ -47,7 +48,12 @@ self-scoped information leak. Low: verbose errors.
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["/usr/bin/env", "git", *args], cwd=repo, check=True)  # noqa: S603
+    # Resolve git from PATH: the old ``/usr/bin/env`` indirection is POSIX-only
+    # and broke every repo-backed test on Windows (WinError 2).
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("git is not available on PATH")
+    subprocess.run([git, *args], cwd=repo, check=True)  # noqa: S603
 
 
 def _make_repo(tmp_path: Path, name: str = "repo") -> Path:
