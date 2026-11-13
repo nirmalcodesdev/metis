@@ -66,6 +66,7 @@ Proxy load discipline (every request already flows through the in-container Caid
 
 Failure recovery:
 - If performance degrades, lower `-c/-bs` before lowering `-rl`.
+- If proxy tools report "no project selected", a database error, or a suddenly empty site map, call `repair_proxy_project` once and retry the sweep — the proxy state is restored in place and captured traffic (and evidence ids) survive. Do not try to drive `caido-cli` or its API by hand.
 - If findings are unexpectedly empty, verify template selection (`-as` vs explicit `-t/-tags`).
 - If scan duration grows, reduce target set and enforce stricter template/severity filters.
 

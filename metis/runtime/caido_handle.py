@@ -47,6 +47,52 @@ logger = logging.getLogger(__name__)
 # reconnects older than this window are considered settled history.
 _RECENT_RECONNECT_WINDOW_SECONDS = 600.0
 
+# Errors that mean "the connection is fine but no usable project is selected" —
+# typically a restarted sidecar came back with an empty/moved data directory, or
+# the project was deleted underneath us. A transport reconnect cannot fix these
+# (the socket answers), so they take the project-repair path instead.
+_PROJECT_LOSS_MARKERS: tuple[str, ...] = (
+    "no project",
+    "project not selected",
+    "select a project",
+    "project does not exist",
+    "project not found",
+    "unknown project",
+    "invalid project",
+    "database error",
+    "db error",
+    "unable to open database",
+    "database is locked",
+    "no such table",
+    "notinitialized",
+    "not initialized",
+)
+
+
+def is_project_loss_error(exc: BaseException) -> bool:
+    """Classify whether ``exc`` means Caido lost its selected/database state.
+
+    Distinct from :func:`is_restartable_transport_error`: here the GraphQL
+    transport is alive and answering, but the project the client holds is gone,
+    so every query fails until a project is re-selected. Walking the exception
+    chain keeps this free of SDK imports (this module ships in the sandbox).
+    """
+    stack: list[BaseException] = [exc]
+    seen: set[int] = set()
+    while stack:
+        current = stack.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        text = f"{type(current).__name__} {current}".lower()
+        if any(marker in text for marker in _PROJECT_LOSS_MARKERS):
+            return True
+        for attr in ("source", "__cause__", "__context__"):
+            inner = getattr(current, attr, None)
+            if isinstance(inner, BaseException):
+                stack.append(inner)
+    return False
+
 
 class SharedCaidoClient:
     """Serialized, reconnect-safe holder for the scan's live Caido client.
@@ -142,6 +188,15 @@ class SharedCaidoClient:
             try:
                 return await fn(self._client)
             except Exception as exc:
+                if is_project_loss_error(exc):
+                    # The socket is healthy but the project is gone: re-select
+                    # (or recreate) it in place instead of rebuilding the
+                    # transport, and retry the call on the repaired client.
+                    repaired = await self._repair_project()
+                    if repaired is None:
+                        raise
+                    logger.info("Caido project repaired (%s); retrying call", self._project_id)
+                    return await fn(self._client)
                 if self._reconnect is None or not is_restartable_transport_error(exc):
                     raise
                 logger.warning("Caido transport failure (%s); reconnecting the shared client", exc)
@@ -168,6 +223,62 @@ class SharedCaidoClient:
                 if not idempotent:
                     raise
                 return await fn(self._client)
+
+    async def _repair_project(self) -> str | None:
+        """Re-select (or recreate) the sandbox project on the live client.
+
+        Returns the now-selected project id, or ``None`` when repair is not
+        possible so the caller re-raises the original error.
+
+        Order: the project id captured at bootstrap is authoritative (its
+        evidence ids must keep resolving), then the ``sandbox`` project by
+        name, then a fresh one.
+        """
+        client = self._client
+        # Deferred: the generated SDK schema is slow to import and this module
+        # is on the scan bring-up path.
+        from caido_sdk_client.types import CreateProjectOptions  # noqa: PLC0415
+
+        try:
+            if self._project_id:
+                try:
+                    await client.project.select(self._project_id)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "Caido re-select of project %s failed (%s); searching by name",
+                        self._project_id,
+                        exc,
+                    )
+                else:
+                    return self._project_id
+            for project in await client.project.list():
+                if getattr(project, "name", "") == "sandbox":
+                    await client.project.select(project.id)
+                    self._project_id = str(project.id)
+                    return self._project_id
+            project = await client.project.create(
+                CreateProjectOptions(name="sandbox", temporary=False),
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "Caido project repair failed; surfacing the original error", exc_info=True
+            )
+            return None
+        else:
+            await client.project.select(project.id)
+            self._project_id = str(project.id)
+            return self._project_id
+
+    async def repair_project(self) -> str | None:
+        """Public project repair used by the ``repair_proxy_project`` tool.
+
+        Serialized under the call lock so a repair cannot interleave with an
+        in-flight proxy call on the same transport.
+        """
+        if self._closed:
+            raise RuntimeError("SharedCaidoClient is closed")
+        async with self._lock:
+            return await self._repair_project()
 
     async def aclose(self) -> None:
         """Mark the holder closed and close the current client best-effort."""

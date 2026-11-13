@@ -234,6 +234,72 @@ def _err(name: str, exc: Exception) -> str:
     )
 
 
+@function_tool(timeout=60, strict_mode=False)
+@_proxy_health_advisory
+async def repair_proxy_project(ctx: RunContextWrapper) -> str:
+    """Repair the Caido proxy when it reports no project, a DB error, or empty traffic.
+
+    Use this when proxy tools fail with a message like "no project selected",
+    "database error", "database is locked", or when a site map that should
+    hold captured traffic suddenly comes back empty. The client re-selects the
+    scan's existing project (keeping every captured exchange and
+    ``http_exchange_ids`` evidence), and only creates a fresh project when the
+    old one is genuinely gone. Most proxy calls repair themselves now; call
+    this when you want to confirm the proxy state explicitly or after a run of
+    proxy errors.
+
+    Args:
+        ctx: SDK run context.
+
+    Returns:
+        JSON string with the selected project id and whether it was re-selected
+        or recreated.
+    """
+    caido = await _ctx_caido(ctx)
+    if caido is None:
+        return json.dumps(
+            {
+                "success": False,
+                "error": "Caido proxy is not available in this run context.",
+            },
+            ensure_ascii=False,
+            default=str,
+        )
+
+    before = caido.project_id
+    repaired = await caido.repair_project()
+    if repaired is None:
+        return json.dumps(
+            {
+                "success": False,
+                "error": (
+                    "Could not restore a Caido project. The proxy sidecar may still "
+                    "be restarting — retry in a few seconds; if it persists, proxy "
+                    "capture is unavailable and evidence-based finding checks will "
+                    "fail. Continue testing and record evidence in notes."
+                ),
+                "project_id_before": before,
+            },
+            ensure_ascii=False,
+            default=str,
+        )
+
+    return json.dumps(
+        {
+            "success": True,
+            "project_id": repaired,
+            "project_id_before": before,
+            "outcome": "reselected" if repaired == before else "recreated",
+            "message": (
+                "Caido proxy project restored. Captured traffic is available again; "
+                "re-run any sweep that failed while the project was unavailable."
+            ),
+        },
+        ensure_ascii=False,
+        default=str,
+    )
+
+
 @function_tool(timeout=120)
 @_proxy_health_advisory
 async def list_requests(

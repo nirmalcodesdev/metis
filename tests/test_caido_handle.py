@@ -8,7 +8,11 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from metis.runtime.caido_handle import CaidoBootstrapHandle, SharedCaidoClient
+from metis.runtime.caido_handle import (
+    CaidoBootstrapHandle,
+    SharedCaidoClient,
+    is_project_loss_error,
+)
 
 
 if TYPE_CHECKING:
@@ -318,3 +322,144 @@ async def test_shared_health_hint_ignores_reconnects_outside_the_window() -> Non
     shared._reconnect_times.append(time.monotonic() - 900)
 
     assert shared.health_hint() is None
+
+
+class _ProjectLossClient:
+    """Fake SDK client whose project surface raises/behaves as configured."""
+
+    def __init__(
+        self,
+        *,
+        existing: list[tuple[str, str]] | None = None,
+        select_error: Exception | None = None,
+        fail_first_call_with: Exception | None = None,
+    ) -> None:
+        self.name = "project-loss"
+        self.closed = False
+        self.created: list[str] = []
+        self.selected: list[str] = []
+        self._existing = list(existing or [])
+        self._select_error = select_error
+        self._fail = fail_first_call_with
+        self.project = _FakeProjectSurface(self)
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class _FakeProject:
+    def __init__(self, project_id: str, name: str) -> None:
+        self.id = project_id
+        self.name = name
+
+
+class _CreatedProject:
+    def __init__(self, project_id: str, name: str) -> None:
+        self.id = project_id
+        self.name = name
+
+
+class _FakeProjectSurface:
+    def __init__(self, owner: _ProjectLossClient) -> None:
+        self._owner = owner
+
+    async def select(self, project_id: str) -> None:
+        if self._owner._select_error is not None:
+            raise self._owner._select_error
+        # A project that is not in the catalog cannot be selected — this is the
+        # state loss the repair path is meant to handle.
+        known = {pid for pid, _ in self._owner._existing}
+        if project_id not in known:
+            raise RuntimeError(f"project not found: {project_id}")
+        self._owner.selected.append(project_id)
+
+    async def list(self) -> list[_FakeProject]:
+        return [_FakeProject(pid, name) for pid, name in self._owner._existing]
+
+    async def create(self, options: Any) -> _CreatedProject:
+        name = getattr(options, "name", "sandbox")
+        project_id = f"new-{len(self._owner.created) + 1}"
+        self._owner.created.append(project_id)
+        self._owner._existing.append((project_id, name))
+        return _CreatedProject(project_id, name)
+
+
+def test_is_project_loss_error_classifies_state_loss_not_transport() -> None:
+    assert is_project_loss_error(RuntimeError("No project selected"))
+    assert is_project_loss_error(RuntimeError("GraphQL error: database error: unable to open"))
+    # A transport death is the other path's job, not this one.
+    assert not is_project_loss_error(RuntimeError("connection refused"))
+    # Chain walking still finds the root cause.
+    wrapped = RuntimeError("query failed")
+    wrapped.__cause__ = ValueError("project not found")
+    assert is_project_loss_error(wrapped)
+
+
+async def test_shared_call_repairs_project_and_retries_on_state_loss() -> None:
+    client = _ProjectLossClient(existing=[("p1", "sandbox")])
+    shared = _shared(client)
+    calls: list[int] = []
+
+    async def fn(_c: Any) -> str:
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("No project selected")
+        return "recovered"
+
+    assert await shared.call(fn) == "recovered"
+    assert calls == [1, 1]
+    assert client.selected == ["p1"]
+    assert shared.project_id == "p1"
+
+
+async def test_shared_call_recreates_project_when_by_name_and_id_are_gone() -> None:
+    client = _ProjectLossClient(existing=[])
+    shared = _shared(client, project_id="gone-project")
+
+    async def fn(_c: Any) -> str:
+        if not client.selected:
+            raise RuntimeError("database error: no such table: requests")
+        return "ok"
+
+    assert await shared.call(fn) == "ok"
+    assert client.created == ["new-1"]
+    assert shared.project_id == "new-1"
+
+
+async def test_repair_project_returns_none_when_client_surface_is_unusable() -> None:
+    """A client with no project surface at all cannot be repaired."""
+    client = _SharedFakeClient("no-project-surface")
+    shared = _shared(client)
+
+    assert await shared.repair_project() is None
+
+
+async def test_repair_project_reselects_without_recreating() -> None:
+    client = _ProjectLossClient(existing=[("p9", "sandbox")])
+    shared = _shared(client)
+
+    assert await shared.repair_project() == "p9"
+    assert client.created == []
+    assert client.selected == ["p9"]
+
+
+async def test_transport_failure_still_uses_reconnect_not_project_repair() -> None:
+    client = _SharedFakeClient("a")
+    reconnects: list[str | None] = []
+
+    async def reconnect(project_id: str | None) -> tuple[Any, str | None]:
+        reconnects.append(project_id)
+        return _SharedFakeClient("b"), "p2"
+
+    shared = _shared(client, reconnect=reconnect)
+    state = {"fail": True}
+
+    async def fn(_c: Any) -> str:
+        if state["fail"]:
+            state["fail"] = False
+            raise RuntimeError("Server disconnected")
+        return "ok"
+
+    assert await shared.call(fn) == "ok"
+    assert reconnects == ["p1"]
+    assert shared.project_id == "p2"
