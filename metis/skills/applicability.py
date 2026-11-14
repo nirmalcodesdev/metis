@@ -47,6 +47,13 @@ def collect_scan_signals() -> list[str]:
         texts.extend(note_texts())
     except Exception:  # noqa: BLE001
         logger.debug("notes unavailable as applicability signal", exc_info=True)
+    try:
+        from metis.recon.surface import get_global_surface, surface_is_bound
+
+        if surface_is_bound():
+            texts.extend(get_global_surface().signal_texts())
+    except Exception:  # noqa: BLE001
+        logger.debug("surface model unavailable as applicability signal", exc_info=True)
     return texts
 
 

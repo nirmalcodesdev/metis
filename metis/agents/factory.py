@@ -118,6 +118,7 @@ from metis.tools.reporting.tool import (
     list_reports,
     update_vulnerability_report,
 )
+from metis.tools.surface.tools import query_surface
 from metis.tools.thinking.tool import think
 from metis.tools.threat_model.tools import (
     amend_threat_model,
@@ -765,6 +766,7 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     record_coverage,
     update_coverage,
     list_coverage,
+    query_surface,
     create_hypothesis,
     update_hypothesis,
     list_hypotheses,

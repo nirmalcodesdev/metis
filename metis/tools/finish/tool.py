@@ -63,6 +63,59 @@ def _is_target_covered_or_ruled_out(target_class: str) -> bool:
     return False
 
 
+async def _check_surface_reconciliation(
+    ctx: RunContextWrapper, *, force: bool, is_budget_stopped: bool
+) -> str | None:
+    """Refuse finalization while declared API-spec endpoints were never exercised.
+
+    The attack-surface model holds every operation parsed from discovered
+    OpenAPI/Swagger contracts; reconciliation compares them against live proxy
+    history. When the proxy is unreachable the check degrades to a no-op rather
+    than blocking blind.
+    """
+    if force or is_budget_stopped:
+        return None
+    try:
+        from metis.recon.surface import (
+            compute_surface_gaps,
+            get_global_surface,
+            surface_gate_error,
+            surface_is_bound,
+        )
+
+        if not surface_is_bound():
+            return None
+        spec_endpoints = get_global_surface().snapshot()["spec_endpoints"]
+        if not spec_endpoints:
+            return None
+        from metis.tools.proxy.caido_api import list_sitemap_with_client
+        from metis.tools.proxy.tools import _ctx_caido
+
+        client = await _ctx_caido(ctx)
+        if client is None:
+            return None
+
+        crawled: list[tuple[str, str]] = []
+        page = 1
+        while page <= 20:
+            data = await list_sitemap_with_client(client, page=page, page_size=500)
+            for entry in data.get("entries") or []:
+                request = entry.get("request") or {}
+                url = entry.get("url") or request.get("url") or ""
+                method = request.get("method") or entry.get("method") or "GET"
+                if url:
+                    crawled.append((str(method).upper(), str(url)))
+            if not data.get("has_more"):
+                break
+            page += 1
+        gaps = compute_surface_gaps(spec_endpoints, crawled)
+    except Exception:  # noqa: BLE001
+        logger.debug("surface reconciliation failed (non-fatal)", exc_info=True)
+        return None
+
+    return surface_gate_error(gaps)
+
+
 def _check_unsettled_candidates(*, force: bool, is_budget_stopped: bool) -> str | None:
     """Refuse scan finalization while finding candidates await validation."""
     if force or is_budget_stopped:
@@ -498,6 +551,10 @@ async def finish_scan(
        surfaces have been thoroughly tested and proven absent, record
        coverage or hypotheses ruling them out before finishing, or
        provide force=True if all targets have been verified.
+    7. **Surface reconciliation.** If an API specification was discovered for
+       this target, every declared endpoint must appear in proxy traffic or be
+       explicitly skipped via coverage. Call ``query_surface(section="gaps")``
+       to list what is still missing.
 
     **Calling this multiple times overwrites the previous report.**
     Make the single call comprehensive.
@@ -634,6 +691,16 @@ async def finish_scan(
         )
 
     hunt_time_status = coordinator.get_hunt_time_status() if coordinator is not None else None
+
+    surface_gate = await _check_surface_reconciliation(
+        ctx, force=force, is_budget_stopped=is_budget_stopped
+    )
+    if surface_gate:
+        return json.dumps(
+            {"success": False, "scan_completed": False, "error": surface_gate},
+            ensure_ascii=False,
+            default=str,
+        )
 
     result = await asyncio.to_thread(
         _do_finish,

@@ -269,6 +269,9 @@ ignore = [
 # The registry is imported by the skills package __init__, so its own imports
 # of that package must stay inside functions to avoid an import cycle.
 "metis/skills/registry.py" = ["PLC0415"]
+# query_surface pulls the Caido client lazily so ASM-only reads never load the
+# proxy stack.
+"metis/tools/surface/tools.py" = ["PLC0415"]
 # Lazy imports of metis.tools.mcp.client avoid a circular import (client imports
 # the session module at module load).
 "metis/tools/mcp/session.py" = ["PLC0415"]

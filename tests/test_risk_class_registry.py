@@ -145,6 +145,7 @@ def test_methodology_classes_never_become_applicable() -> None:
 def test_unbound_stores_contribute_no_signals(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(notes_tools, "_notes_path", None)
     monkeypatch.setattr(threat_model_tools, "_store_path", None)
+    monkeypatch.setattr("metis.recon.surface._surface_path", None)
     assert collect_scan_signals() == []
 
 

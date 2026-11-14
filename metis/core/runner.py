@@ -314,6 +314,7 @@ async def run_metis_scan(
     if hunt_duration_s is not None and float(hunt_duration_s) > 0:
         coordinator.hunt_duration_seconds = float(hunt_duration_s)
 
+    from metis.recon.surface import hydrate_surface_from_disk
     from metis.tools.callbacks.tools import (
         hydrate_callbacks_from_disk,
         set_callback_targets,
@@ -334,6 +335,7 @@ async def run_metis_scan(
     hydrate_hypotheses_from_disk(state_dir)
     hydrate_principals_from_disk(state_dir)
     hydrate_primitives_from_disk(state_dir)
+    hydrate_surface_from_disk(state_dir)
     set_callback_targets(scan_config.get("targets") or [])
     hydrate_callbacks_from_disk(state_dir)
 
@@ -462,6 +464,22 @@ async def run_metis_scan(
     set_scan_phase("agent_setup")
 
     sandbox_session = bundle["session"]
+
+    if scan_config.get("targets"):
+        from metis.recon.bootstrap_probes import run_surface_probes
+
+        try:
+            probe_summary = await run_surface_probes(
+                sandbox_session, scan_config.get("targets") or []
+            )
+            if probe_summary.get("recorded"):
+                logger.info(
+                    "Surface bootstrap probes: %s probed, %s spec endpoints",
+                    probe_summary.get("recorded"),
+                    probe_summary.get("spec_endpoints"),
+                )
+        except Exception:  # noqa: BLE001
+            logger.debug("surface bootstrap probes failed (non-fatal)", exc_info=True)
 
     if scan_config.get("interactive_auth"):
         targets = scan_config.get("targets") or []
