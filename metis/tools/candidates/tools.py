@@ -69,9 +69,9 @@ async def submit_vulnerability_candidate(
     report lands in the finding bucket.
 
     After submitting, DO NOT re-submit the same finding and DO NOT try to
-    file it via any other tool — stay available for follow-up questions and
-    continue testing other surfaces. You cannot finish while your candidates
-    are awaiting validation.
+    file it via any other tool. You are never blocked on validation: the root
+    agent's validators settle your candidate while you keep testing or call
+    `agent_finish` whenever your task is done.
 
     Finding-class rule: rate limiting, brute force, CAPTCHA bypass, and
     enumeration observations are NOT findings. They are primitives — chain
@@ -218,7 +218,8 @@ async def submit_vulnerability_candidate(
             "message": (
                 f"Candidate {candidate['id']} routed to the root agent for "
                 "independent validation. Do NOT re-submit or file it yourself. "
-                "You cannot finish while this candidate is awaiting validation."
+                "You may keep testing or call `agent_finish`; validation proceeds "
+                "independently."
             ),
         },
         ensure_ascii=False,

@@ -831,32 +831,9 @@ async def agent_finish(
             default=str,
         )
 
-    # Candidate gate: a finder whose finding candidates are still awaiting
-    # validation stays available — the validator may need the original
-    # evidence, and finishing now would orphan the candidate.
-    from metis.report.candidates import get_global_candidate_registry  # noqa: PLC0415
-
-    unsettled = get_global_candidate_registry().unsettled_for(me)
-    if unsettled:
-        ids = ", ".join(str(c["id"]) for c in unsettled[:5])
-        return json.dumps(
-            {
-                "success": False,
-                "error": (
-                    f"CANDIDATES_UNSETTLED: you submitted {len(unsettled)} finding "
-                    f"candidate(s) still awaiting validation ({ids}). Stay "
-                    "available until the root agent's validation agents settle "
-                    "them — a validator may need your original evidence or a "
-                    "follow-up. Continue testing other surfaces in the "
-                    "meantime; your finish will be accepted once the candidates "
-                    "settle into validated reports or explicit rejections."
-                ),
-                "unsettled_candidates": [c["id"] for c in unsettled],
-            },
-            ensure_ascii=False,
-            default=str,
-        )
-
+    # Candidate gate removed: a finder may call agent_finish while its finding
+    # candidates are still awaiting validation — settlement is owned by the
+    # root agent's validators, and only finish_scan gates the scan on them.
     interactive = bool(inner.get("interactive", False))
     if interactive:
         async with coordinator._lock:

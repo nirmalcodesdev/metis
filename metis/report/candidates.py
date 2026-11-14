@@ -6,9 +6,10 @@ root agent, which spawns independent validation agent(s) (one or more per
 candidate). A candidate settles only when a validator files it (through the
 gated ``create_vulnerability_report``) or rejects it with a reason.
 
-Finish gates read this registry: an agent with unsettled candidates cannot
-call ``agent_finish``, and the scan cannot finalize while any candidate is
-unsettled.
+Only the scan-level finish gate reads this registry: ``finish_scan`` refuses
+to finalize while any candidate is unsettled (``force=True`` escape for
+budget-stopped runs). Agents may call ``agent_finish`` with unsettled
+candidates — settlement is owned by the root agent's validators.
 
 Chain safety: the finding-class validity check (``class_rejection_reason``)
 rejects *standalone* primitive findings — rate-limit / CAPTCHA / brute-force /
@@ -179,18 +180,6 @@ class CandidateRegistry:
             }
         )
         return candidate
-
-    def unsettled_for(self, agent_id: str | None) -> list[dict[str, Any]]:
-        """Candidates still ``pending`` that this agent submitted or validates."""
-        if not agent_id:
-            return []
-        with self._lock:
-            return [
-                candidate
-                for candidate in self._candidates.values()
-                if candidate["status"] == "pending"
-                and (candidate["finder_id"] == agent_id or agent_id in candidate["validators"])
-            ]
 
     def any_unsettled(self) -> list[dict[str, Any]]:
         with self._lock:

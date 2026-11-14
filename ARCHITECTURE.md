@@ -396,10 +396,11 @@ answers the hardcoded HumanReview gate — an 8-question required block on
 disjoint from the finder's, demonstrated impact, counterevidence pass,
 finding-class validity, scope, severity honesty, duplicate check) — before
 the finding enters the bucket; a failed clean reproduction settles the
-candidate as rejected via `reject_finding_candidate`. Finish gates read the
-candidate registry: an agent with unsettled candidates cannot call
-`agent_finish`, and `finish_scan` refuses while any candidate is unsettled
-(`force=True` escape for budget-stopped runs). Should a second validator ever
+candidate as rejected via `reject_finding_candidate`. Only the scan-level finish gate reads the
+candidate registry: `finish_scan` refuses while any candidate is unsettled
+(`force=True` escape for budget-stopped runs), while finder agents may call
+`agent_finish` with unsettled candidates — settlement is owned by the root
+agent's validators. Should a second validator ever
 file on an already-settled candidate (a root mistake), the extra run records a
 corroboration instead of creating a duplicate report.
 

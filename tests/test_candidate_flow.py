@@ -472,7 +472,10 @@ async def test_submit_rejects_standalone_primitive() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_agent_finish_refuses_finder_with_pending_candidate() -> None:
+async def test_agent_finish_allows_finder_with_pending_candidate() -> None:
+    """A finder may finish while its candidate awaits validation — settlement is
+    owned by the root agent's validators, and only the scan-level ``finish_scan``
+    gate refuses to finalize while anything is unsettled."""
     coordinator = AgentCoordinator()
     await coordinator.register("root", "metis", parent_id=None)
     await coordinator.register("finder-1", "Finder", parent_id="root")
@@ -488,8 +491,8 @@ async def test_agent_finish_refuses_finder_with_pending_candidate() -> None:
         json.dumps({"result_summary": "done"}),
     )
     result = json.loads(raw)
-    assert result["success"] is False
-    assert "CANDIDATES_UNSETTLED" in result["error"]
+    assert result["success"] is True
+    assert "CANDIDATES_UNSETTLED" not in json.dumps(result)
 
 
 async def test_agent_finish_allows_finder_after_verdict() -> None:
