@@ -1,8 +1,34 @@
 ---
 name: header-injection
 description: HTTP header injection testing covering CRLF / response splitting, cache poisoning, Host-header confusion, cookie fixation, and proxy / forwarding header smuggling
+class: header_injection
+tier: conditional
+display_name: HTTP Header Injection (CRLF, Response Splitting, Forwarded-Header Abuse)
+cwe:
+- 113
+- 444
+keywords:
+- header injection
+- crlf
+- response splitting
+- header smuggling
+- crlf injection
+triggers:
+- set-cookie reflection
+- location header
+- referer echo
+- x-forwarded
+- crlf
+- host header
+- forwarded header
+- user-agent echo
+- custom header
+- header value
+closure: user-controlled values cannot reach response headers unnormalized on any reachable path, or the split or fixation impact is proven
+aliases:
+- crlf
+- response_splitting
 ---
-
 # HTTP Header Injection
 
 Header injection turns user input into protocol-level control: response splitting, cache poisoning, session fixation, authentication bypass, and downstream parser confusion can trace back to a server-controlled header value that was not normalized. The bug usually lives in middle layers — frameworks that copy a request value into a response header, proxies that trust forwarded headers, caches keyed on something the attacker influences. Impact depends on which downstream component consumes the injected field and how.

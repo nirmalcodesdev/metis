@@ -1,8 +1,32 @@
 ---
 name: path-traversal-lfi-rfi
 description: Path traversal and file inclusion testing for local/remote file access and code execution
+class: path_traversal_lfi_rfi
+tier: conditional
+display_name: Path Traversal & File Inclusion (LFI/RFI, Arbitrary File Read)
+cwe:
+- 22
+- 23
+- 36
+keywords:
+- path traversal
+- directory traversal
+- lfi
+- rfi
+- file inclusion
+- arbitrary file read
+triggers:
+- download file
+- path parameter
+- file=
+- read file
+- include
+- filename
+- filepath
+- attachment path
+- template path
+closure: filesystem access normalizes or allowlists paths (no .. or absolute escape) on every reachable sink, or the out-of-root read is proven
 ---
-
 # Path Traversal / LFI / RFI
 
 Improper file path handling and dynamic inclusion enable sensitive file disclosure, config/source leakage, SSRF pivots, and code execution. Treat all user-influenced paths, names, and schemes as untrusted; normalize and bind them to an allowlist or eliminate user control entirely.

@@ -1,8 +1,10 @@
 ---
 name: browser-security
 description: Browser-internals security testing for browsing-context relationships, postMessage, client-side path traversal, XS-Leaks, service workers, Web Workers, navigation behavior, CSP interactions, caches, and cross-origin state machines
+class: browser_security
+tier: methodology
+display_name: Browser Security & DOM Testing (agent-browser Operation)
 ---
-
 # Browser Security
 
 Use this skill when exploitability depends on browser behavior beyond a basic HTML injection. Model origins, browsing contexts, navigation history, workers, caches, router decoding, request metadata, and user activation as explicit state.

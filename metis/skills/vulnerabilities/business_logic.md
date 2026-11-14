@@ -1,8 +1,27 @@
 ---
 name: business-logic
 description: Business logic testing for workflow bypass, state machine manipulation, domain invariant violations, and financial logic abuse
+class: business_logic
+tier: core
+display_name: Business Logic Flaws (Workflow Bypass, State Invariant Violations, Race Conditions)
+cwe:
+- 840
+- 841
+- 362
+- 799
+- 670
+keywords:
+- business logic
+- workflow bypass
+- domain invariant
+- race condition
+- state manipulation
+- double spending
+- price tampering
+- step skipping
+- coupon reuse
+closure: multi-step workflows replayed with skipped, reordered, and tampered states and finite-resource actions raced without violating stated invariants, or the invariant check is named
 ---
-
 # Business Logic Flaws Specialist Playbook
 
 Business logic vulnerabilities exploit intended functionality to violate core domain invariants: moving money without paying, exceeding quotas, retaining revoked privileges, skipping verification gates, or breaking multi-step state machines. Unlike traditional injection flaws, business logic flaws cannot be identified by static syntax scanners; they require formulating a cognitive model of the application's domain, deducing invariants, and executing state-transition attacks.

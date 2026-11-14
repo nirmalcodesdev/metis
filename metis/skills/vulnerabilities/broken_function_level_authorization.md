@@ -1,8 +1,31 @@
 ---
 name: broken-function-level-authorization
 description: BFLA testing for action-level authorization failures across endpoints, admin functions, and API operations
+class: broken_function_level_authorization
+tier: conditional
+display_name: BFLA (Broken Function Level Authorization / Vertical Privilege Escalation)
+cwe:
+- 285
+- 862
+keywords:
+- bfla
+- function level authorization
+- vertical privilege
+- admin bypass
+- role bypass
+triggers:
+- admin route
+- /admin
+- role
+- permission
+- privilege
+- panel
+- backoffice
+- staff endpoint
+requires:
+- two principals with distinct roles
+closure: privileged functions invoked with lowest-privilege tokens are denied by a named server-side role check on every reachable path
 ---
-
 # Broken Function Level Authorization (BFLA)
 
 BFLA is action-level authorization failure: callers invoke functions (endpoints, mutations, admin tools) they are not entitled to. It appears when enforcement differs across transports, gateways, roles, or when services trust client hints. Bind subject × action at the service that performs the action.

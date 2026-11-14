@@ -1,8 +1,30 @@
 ---
 name: subdomain-takeover
 description: Subdomain takeover testing for dangling DNS records and unclaimed cloud resources
+class: subdomain_takeover
+tier: conditional
+display_name: Subdomain Takeover (Dangling DNS, CNAME Claiming)
+cwe:
+- 350
+keywords:
+- subdomain takeover
+- cname takeover
+- dangling dns
+- dangling cname
+triggers:
+- cname
+- dangling dns
+- dns record
+- subdomain
+- heroku
+- github pages
+- s3 bucket
+- azure cdn
+- cloudfront
+- netlify
+- fastly
+closure: every in-scope DNS record resolves to a live, claimed service (no provider 404 or NX honor pages), or takeover is proven
 ---
-
 # Subdomain Takeover
 
 Subdomain takeover lets an attacker serve content from a trusted subdomain by claiming resources referenced by dangling DNS (CNAME/A/ALIAS/NS) or mis-bound provider configurations. Consequences include phishing on a trusted origin, cookie and CORS pivot, OAuth redirect abuse, and CDN cache poisoning.

@@ -1,8 +1,27 @@
 ---
 name: nosql-injection
 description: NoSQL injection testing covering MongoDB operator injection, authentication bypass, blind extraction, GraphQL variable injection, and Redis/DynamoDB/Elasticsearch/Neo4j-specific attack surfaces
+class: nosql_injection
+tier: conditional
+display_name: NoSQL Injection (Operator Injection, Document Store Query Flaws)
+cwe:
+- 943
+keywords:
+- nosql injection
+- mongodb injection
+- operator injection
+- nosql
+triggers:
+- mongodb
+- couchdb
+- firebase
+- nosql
+- document store
+- bson
+- $gt
+- $ne
+closure: document-store queries reject operator objects and type juggling on every reachable path, or extraction is proven
 ---
-
 # NoSQL Injection
 
 NoSQL injection exploits the mismatch between how applications pass user input to database queries and how the database engine interprets that input. Unlike SQL injection, NoSQL injection frequently involves operator injection (e.g., MongoDB's `$gt`, `$regex`, `$where`) or structure injection (embedding JSON sub-documents). The attack surface is broad: MongoDB is the dominant target, but Redis, Elasticsearch, DynamoDB, Cassandra, CouchDB, and Neo4j each have distinct injection surfaces. GraphQL resolvers passing variables directly into a backing NoSQL filter are a frequent cross-cutting vector.

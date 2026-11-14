@@ -8,6 +8,8 @@ from typing import Any
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from metis.skills import get_available_skills, load_skills, skill_search_dirs
+from metis.skills.applicability import evaluate_scan_applicability
+from metis.skills.registry import risk_class_registry
 from metis.utils.resource_paths import get_metis_resource_path
 
 
@@ -75,6 +77,61 @@ def _resolve_skills(
     return deduped
 
 
+def _risk_catalog_for_prompt() -> dict[str, dict[str, str]] | None:
+    """Skill name -> prompt-facing registry facts (tier + trigger summary).
+
+    ``None`` when the registry cannot be built: catalog failure degrades to the
+    plain skill list instead of breaking prompt rendering.
+    """
+    try:
+        registry = risk_class_registry()
+    except Exception:  # noqa: BLE001
+        logger.debug("risk catalog unavailable for prompt", exc_info=True)
+        return None
+    return {
+        spec.skill: {
+            "tier": spec.tier,
+            "display_name": spec.display_name,
+            "triggers": ", ".join(spec.triggers[:8]),
+        }
+        for spec in registry.values()
+    }
+
+
+def _applicable_classes_for_prompt() -> list[dict[str, str]] | None:
+    """Applicable risk classes for this render (core first, then conditionals).
+
+    Recomputed on every agent spawn so late recon discoveries (a CDN note, a
+    JWT in the threat model) promote their classes while the scan runs.
+    """
+    try:
+        applicable = evaluate_scan_applicability()
+        registry = risk_class_registry()
+    except Exception:  # noqa: BLE001
+        logger.debug("applicable risk classes unavailable for prompt", exc_info=True)
+        return None
+    ordered: list[dict[str, str]] = []
+    for spec in sorted(
+        registry.values(),
+        key=lambda s: (0 if s.tier == "core" else 1, s.display_name),
+    ):
+        reason = applicable.get(spec.key)
+        if reason is None:
+            continue
+        ordered.append(
+            {
+                "key": spec.key,
+                "skill": spec.skill,
+                "display_name": spec.display_name,
+                "tier": spec.tier,
+                "reason": reason,
+                "closure": spec.closure,
+                "requires": "; ".join(spec.requires),
+            }
+        )
+    return ordered
+
+
 def render_system_prompt(
     *,
     skills: list[str] | None = None,
@@ -130,6 +187,8 @@ def render_system_prompt(
             shared_skill_names=[name for name in skill_content if name in shared],
             requested_skill_names=[name for name in skill_content if name not in shared],
             available_skills=get_available_skills(),
+            risk_catalog=_risk_catalog_for_prompt(),
+            applicable_classes=_applicable_classes_for_prompt(),
             interactive=interactive,
             is_root=is_root,
             system_prompt_context=system_prompt_context or {},

@@ -1,8 +1,32 @@
 ---
 name: idor
 description: Insecure Direct Object Reference (IDOR/BOLA) testing for horizontal and cross-tenant access
+class: idor
+tier: core
+display_name: IDOR/BOLA (Insecure Direct Object Reference / Broken Object Level Authorization)
+cwe:
+- 639
+- 284
+- 285
+- 862
+- 863
+- 915
+keywords:
+- idor
+- bola
+- bfla
+- object level
+- direct object
+- authorization bypass
+- broken authorization
+- privilege escalation
+- access control
+- mass assignment
+- mass_assignment
+requires:
+- two authenticated principals registered via Phase 1.5
+closure: cross-principal replay across every object-bearing endpoint consistently denies foreign identifiers with a named, paired control on each reachable path
 ---
-
 # Insecure Direct Object Reference (IDOR / BOLA) Specialist Playbook
 
 Insecure Direct Object References (IDOR), also known as Broken Object Level Authorization (BOLA),

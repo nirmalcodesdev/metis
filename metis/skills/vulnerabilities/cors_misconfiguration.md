@@ -1,8 +1,24 @@
 ---
 name: cors_misconfiguration
 description: Cross-Origin Resource Sharing (CORS) trust-boundary evaluation, credentialed origin reflection, and cross-origin data exposure verification
+class: cors_misconfiguration
+tier: conditional
+display_name: CORS Misconfiguration (Origin Reflection, Credential Exfiltration)
+cwe:
+- 942
+keywords:
+- cors
+- origin reflection
+- allow-origin
+- cross origin
+triggers:
+- cors
+- access-control-allow-origin
+- cross origin
+- origin header
+- cors policy
+closure: ACAO/ACAC behavior enumerated across attacker origins with no credential-bearing reflection, or exfiltration is proven
 ---
-
 # CORS Misconfiguration
 
 Cross-Origin Resource Sharing (CORS) vulnerabilities occur when an application dynamically reflects or overly broadens `Access-Control-Allow-Origin` (ACAO) on authenticated or sensitive endpoints — particularly alongside `Access-Control-Allow-Credentials: true` — allowing an untrusted origin to read confidential responses across origin boundaries.

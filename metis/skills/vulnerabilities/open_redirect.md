@@ -1,8 +1,27 @@
 ---
 name: open-redirect
 description: Open redirect testing for phishing pivots, OAuth token theft, and allowlist bypass
+class: open_redirect
+tier: conditional
+display_name: Open Redirect (Unvalidated Redirect, Redirect Chain Abuse)
+cwe:
+- 601
+keywords:
+- open redirect
+- unvalidated redirect
+- redirect abuse
+triggers:
+- redirect
+- returnurl
+- next=
+- url=
+- goto
+- target=
+- '302'
+- continue=
+- rurl
+closure: redirect targets validated against an allowlist on every accepting parameter, or the off-domain redirect is proven
 ---
-
 # Open Redirect
 
 Open redirects enable phishing, OAuth/OIDC code and token theft, and allowlist bypass in server-side fetchers that follow redirects. Treat every redirect target as untrusted: canonicalize and enforce exact allowlists per scheme, host, and path.

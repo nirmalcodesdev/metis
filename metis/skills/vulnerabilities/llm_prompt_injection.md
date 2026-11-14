@@ -1,8 +1,28 @@
 ---
 name: llm-prompt-injection
-description: "Deep testing for OWASP LLM01:2026 prompt injection in LLM, RAG, multimodal, memory, and tool-using applications, including direct/indirect injection, jailbreaks, instruction smuggling, and downstream impact validation. Use llm_applications for full OWASP 2026 LLM01-LLM10 coverage."
+description: Deep testing for OWASP LLM01:2026 prompt injection in LLM, RAG, multimodal, memory, and tool-using applications, including direct/indirect injection, jailbreaks, instruction smuggling, and downstream impact validation. Use llm_applications for full OWASP 2026 LLM01-LLM10 coverage.
+class: llm_prompt_injection
+tier: conditional
+display_name: LLM Prompt Injection (Direct & Indirect Instruction Injection)
+cwe:
+- 74
+keywords:
+- prompt injection
+- llm
+- system prompt extraction
+- instruction injection
+triggers:
+- llm
+- gpt
+- ai
+- chatbot
+- prompt
+- copilot
+- assistant
+- rag
+- embedding
+closure: LLM surfaces tested for direct and indirect injection with tool and output boundaries proven, or the enforcing control named
 ---
-
 # LLM Prompt Injection
 
 Prompt injection occurs when attacker-influenced content changes model behavior contrary to an application's intended policy. Passing untrusted text to a model is an attack surface, not proof of a vulnerability. Define the violated data, action, output, or decision invariant and validate the effect outside the model transcript.

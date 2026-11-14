@@ -1,8 +1,30 @@
 ---
 name: mfa-bypass
 description: MFA/2FA bypass testing — step skipping, OTP replay and race, response manipulation, prefix oracles, backup factors, recovery flows, and device trust
+class: mfa_bypass
+tier: conditional
+display_name: MFA/2FA Bypass (OTP Flaws, Step-Skip, Response Tampering)
+cwe:
+- 308
+keywords:
+- mfa bypass
+- otp
+- 2fa
+- totp
+- multi factor
+- two factor
+triggers:
+- mfa
+- 2fa
+- otp
+- totp
+- authenticator
+- verification code
+- one-time code
+requires:
+- live OTP via wait_for_user or check_mailbox when needed
+closure: pre-MFA tokens cannot reach post-auth APIs, OTP replay and race fail, and response tampering flips nothing, or bypass is proven
 ---
-
 # MFA Bypass
 
 MFA enforcement fails when the check lives in the UI instead of the server, when codes are validated weakly, or when a side door (recovery, backup, trusted device) never sees the second factor. Try workflow bypasses before brute force — they are faster and more likely to succeed.

@@ -1,8 +1,28 @@
 ---
 name: agentic-system-security
 description: Security testing for authorized AI agents and MCP-style tool ecosystems, covering effective authority, tool/resource/prompt inventory, confused-deputy behavior, side-effect authorization, cross-tenant isolation, executable component supply chain, shadow integrations, and repeatable safety regression
+class: agentic_system_security
+tier: conditional
+display_name: Agentic System Security (LLM Tool Abuse, Agentic Flow Flaws)
+cwe:
+- 74
+keywords:
+- agentic
+- llm agent
+- tool abuse
+- agentic system
+- autonomous agent
+triggers:
+- llm
+- ai feature
+- chatbot
+- copilot
+- assistant
+- agent endpoint
+- ai api
+- gpt
+closure: agentic flows (tool selection, memory, delegation) tested for cross-user influence and injection with boundaries named
 ---
-
 # Agentic System Security
 
 Use this skill when an AI system can select tools, retrieve resources, invoke remote/local services, maintain memory, delegate to other agents, or install skills/plugins. Pair it with `llm_prompt_injection` for instruction attacks and classic vulnerability skills for the downstream HTTP, cloud, filesystem, identity, or code-execution sink.

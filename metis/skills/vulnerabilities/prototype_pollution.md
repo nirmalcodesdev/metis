@@ -1,8 +1,27 @@
 ---
 name: prototype-pollution
 description: Client and server prototype pollution testing covering JavaScript object merge bugs, Node.js RCE chains, and filter bypasses
+class: prototype_pollution
+tier: conditional
+display_name: Prototype Pollution (Client & Server, __proto__/constructor Paths)
+cwe:
+- 1321
+keywords:
+- prototype pollution
+- proto pollution
+- __proto__
+- constructor prototype
+triggers:
+- __proto__
+- constructor
+- deep merge
+- json merge
+- lodash
+- object merge
+- qs library
+- query parser
+closure: merge and query parsers guard __proto__, constructor, and prototype keys on every reachable path, or pollution into a sink is proven
 ---
-
 # Prototype Pollution
 
 Prototype pollution corrupts shared object prototypes (`Object.prototype`, `Array.prototype`, etc.), leading to application logic bypass, denial of service, and — on Node.js — remote code execution via gadget chains. Test anywhere user input merges into objects without safe key filtering.

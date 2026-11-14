@@ -1,8 +1,30 @@
 ---
 name: ssti
 description: Server-side template injection across Jinja / Mako / Velocity / Freemarker / Thymeleaf / Twig / Handlebars / EJS / ERB with engine fingerprinting, sandbox escape, and RCE gadget chains
+class: ssti
+tier: conditional
+display_name: SSTI (Server-Side Template Injection, Sandbox Escape)
+cwe:
+- 1336
+keywords:
+- ssti
+- template injection
+- server-side template
+- sandbox escape
+triggers:
+- template render
+- jinja
+- twig
+- freemarker
+- velocity
+- erb
+- mustache
+- handlebars
+- smarty
+- thymeleaf
+- pebble
+closure: template engines render user input only as data (no expression evaluation) on every reachable render path, or execution is proven
 ---
-
 # Server-Side Template Injection
 
 SSTI happens when user input reaches a template engine as syntax instead of as data — `{{user_input}}` rendered through Jinja, `${user_input}` through Velocity / SpEL, `<%= user_input %>` through ERB / EJS. The eventual impact is almost always RCE because template engines are designed to evaluate expressions and most leak access to the host language's runtime (Python builtins, Java reflection, JavaScript prototypes). The discovery cost is low — a `{{7*7}}` probe — but the gadget chain to RCE differs sharply per engine, so engine fingerprinting is the load-bearing step.

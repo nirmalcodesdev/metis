@@ -1,8 +1,21 @@
 ---
 name: ssrf
 description: Server-Side Request Forgery (SSRF) testing covering cloud metadata, allowlist bypasses, and internal services
+class: ssrf
+tier: core
+display_name: SSRF (Server-Side Request Forgery - Cloud Metadata, Internal Pivot)
+cwe:
+- 918
+keywords:
+- ssrf
+- server-side request forgery
+- server side request forgery
+- metadata injection
+- 169.254.169.254
+- internal port scan
+- internal network access
+closure: every URL-fetch sink enforces an allowlist that blocks metadata, RFC1918, and loopback targets on all reachable paths, or the fetch is proven
 ---
-
 # Server-Side Request Forgery (SSRF) Specialist Playbook
 
 Server-Side Request Forgery occurs when a server application makes HTTP requests to an arbitrary

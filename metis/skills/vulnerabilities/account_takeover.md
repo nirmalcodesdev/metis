@@ -1,8 +1,36 @@
 ---
 name: account_takeover
 description: Account takeover (ATO) and authentication vulnerability testing covering password reset poisoning, OAuth hijacking, MFA bypass, and session tampering
+class: account_takeover_auth
+tier: core
+display_name: Account Takeover and Authentication Flaws (OAuth/SSO, Password Reset Poisoning, CORS Exfiltration, Session Hijacking)
+cwe:
+- 287
+- 306
+- 384
+- 640
+- 601
+- 942
+- 798
+keywords:
+- account takeover
+- ato
+- oauth
+- password reset
+- password_reset
+- cors
+- session fixation
+- token leakage
+- host header injection
+- jwt bypass
+- sso bypass
+- magic link
+- authentication bypass
+- broken authentication
+requires:
+- destructive authentication tests target user_c only
+closure: password reset, OAuth/SSO, session, and CORS credential flows verified attacker-acquisition-safe or the enforcing control named on every reachable path
 ---
-
 # Account Takeover (ATO) & Authentication Specialist Playbook
 
 Account Takeover (ATO) encompasses vulnerabilities that allow an attacker to gain unauthorized control of a victim user's account. In Metis, the ATO Coordinator (`role="coordinator"`) and its leaf solvers (`role="solver"`) systematically evaluate authentication flows, identity lifecycles, and credential recovery mechanisms.

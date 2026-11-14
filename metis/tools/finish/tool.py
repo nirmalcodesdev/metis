@@ -5,219 +5,35 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 from typing import Any
 
 from agents import RunContextWrapper, function_tool
 
 from metis.core.agents import coordinator_from_context
+from metis.skills.registry import risk_class_registry
 
 
 logger = logging.getLogger(__name__)
 
-_CORE_HIGH_IMPACT_CLASSES: dict[str, dict[str, Any]] = {
-    "idor": {
-        "display_name": (
-            "IDOR/BOLA (Insecure Direct Object Reference / Broken Object Level Authorization)"
-        ),
-        "cwe_numbers": frozenset({"639", "284", "285", "862", "863", "915"}),
-        "keywords": (
-            "idor",
-            "bola",
-            "bfla",
-            "object level",
-            "direct object",
-            "authorization bypass",
-            "broken authorization",
-            "privilege escalation",
-            "access control",
-            "mass assignment",
-            "mass_assignment",
-        ),
-    },
-    "account_takeover_auth": {
-        "display_name": (
-            "Account Takeover and Authentication Flaws (OAuth/SSO, Password Reset Poisoning, CORS Exfiltration, Session Hijacking)"
-        ),
-        "cwe_numbers": frozenset({"287", "306", "384", "640", "601", "942", "798"}),
-        "keywords": (
-            "account takeover",
-            "ato",
-            "oauth",
-            "password reset",
-            "password_reset",
-            "cors",
-            "session fixation",
-            "token leakage",
-            "host header injection",
-            "jwt bypass",
-            "sso bypass",
-            "magic link",
-            "authentication bypass",
-            "broken authentication",
-        ),
-    },
-    "sqli": {
-        "display_name": ("SQL Injection (SQLi - Blind, Error-based, Time-based, In-band)"),
-        "cwe_numbers": frozenset({"89", "564", "943"}),
-        "keywords": (
-            "sqli",
-            "sql injection",
-            "sql_injection",
-            "database injection",
-            "blind sql",
-            "time-based sql",
-            "boolean-based sql",
-            "union select",
-        ),
-    },
-    "xss": {
-        "display_name": "XSS (Cross-Site Scripting - Reflected, Stored, DOM)",
-        "cwe_numbers": frozenset({"79", "80", "83", "87"}),
-        "keywords": (
-            "xss",
-            "cross-site scripting",
-            "cross site scripting",
-            "stored xss",
-            "reflected xss",
-            "dom xss",
-            "script injection",
-        ),
-    },
-    "rce": {
-        "display_name": (
-            "RCE (Remote Code Execution / Command Injection / SSTI / Deserialization)"
-        ),
-        "cwe_numbers": frozenset({"78", "94", "95", "1336", "502"}),
-        "keywords": (
-            "rce",
-            "remote code execution",
-            "command injection",
-            "code injection",
-            "ssti",
-            "template injection",
-            "deserialization",
-        ),
-    },
-    "ssrf": {
-        "display_name": ("SSRF (Server-Side Request Forgery - Cloud Metadata, Internal Pivot)"),
-        "cwe_numbers": frozenset({"918"}),
-        "keywords": (
-            "ssrf",
-            "server-side request forgery",
-            "server side request forgery",
-            "metadata injection",
-            "169.254.169.254",
-            "internal port scan",
-            "internal network access",
-        ),
-    },
-    "business_logic": {
-        "display_name": (
-            "Business Logic Flaws (Workflow Bypass, State Invariant Violations, Race Conditions)"
-        ),
-        "cwe_numbers": frozenset({"840", "841", "362", "799", "670"}),
-        "keywords": (
-            "business logic",
-            "workflow bypass",
-            "domain invariant",
-            "race condition",
-            "state manipulation",
-            "double spending",
-            "price tampering",
-            "step skipping",
-            "coupon reuse",
-        ),
-    },
-    "secrets_exposed_assets": {
-        "display_name": (
-            "Secrets and Exposed Assets (Information Disclosure, Credential Leakage, "
-            "Exposed Backups/Admin)"
-        ),
-        "cwe_numbers": frozenset({"200", "540", "552", "538", "798"}),
-        "keywords": (
-            "exposed asset",
-            "exposed assets",
-            "secret leakage",
-            "leaked secret",
-            "credential leakage",
-            "sensitive information disclosure",
-            "information disclosure",
-            "exposed git",
-            "exposed env",
-            "backup file",
-            "source map",
-            "api key exposure",
-            "token leakage",
-        ),
-    },
-    "mass_assignment_api_exposure": {
-        "display_name": (
-            "Mass Assignment and API Over-exposure (Object Injection, Shadow APIs, "
-            "Excessive Data Exposure)"
-        ),
-        "cwe_numbers": frozenset({"915", "213", "1059"}),
-        "keywords": (
-            "mass assignment",
-            "api over-exposure",
-            "api overexposure",
-            "excessive data exposure",
-            "object injection",
-            "parameter binding",
-            "shadow api",
-            "undocumented endpoint",
-            "zombie api",
-        ),
-    },
-}
+# The mandatory risk-class set moved to the skill catalog front-matter
+# (metis/skills/vulnerabilities/*.md) and is read through metis.skills.registry.
+# The nine legacy gate keys (idor, sqli, xss, rce, ssrf, business_logic,
+# account_takeover_auth, secrets_exposed_assets, mass_assignment_api_exposure)
+# survive as front-matter `class` values so gate errors keep their meaning.
 
 
 def _matches_target_class(item: dict[str, Any], target_class: str) -> bool:
-    spec = _CORE_HIGH_IMPACT_CLASSES.get(target_class)
-    if not spec:
+    """True when a finding/coverage/hypothesis item belongs to the registry class."""
+    spec = risk_class_registry().get(target_class)
+    if spec is None:
         return False
-
-    cwe_val = str(item.get("cwe") or "")
-    cwe_nums = set(re.findall(r"\d+", cwe_val))
-    if cwe_nums & spec["cwe_numbers"]:
-        return True
-
-    finding_class = (
-        str(item.get("finding_class") or item.get("vulnerability_class") or "").strip().lower()
-    )
-    if finding_class and any(kw in finding_class for kw in spec["keywords"]):
-        return True
-
-    text_corpus = " ".join(
-        str(item.get(field) or "").lower()
-        for field in (
-            "title",
-            "description",
-            "technical_analysis",
-            "target",
-            "poc_description",
-            "surface",
-            "vulnerability_class",
-            "hypothesis",
-            "falsification_test",
-            "preconditions",
-            "evidence",
-            "risk_area",
-        )
-    )
-    for kw in spec["keywords"]:
-        if len(kw) <= 4:
-            if re.search(rf"\b{re.escape(kw)}\b", text_corpus):
-                return True
-        elif kw in text_corpus:
-            return True
-
-    return False
+    return spec.matches_item(item)
 
 
 def _is_target_covered_or_ruled_out(target_class: str) -> bool:
-    spec = _CORE_HIGH_IMPACT_CLASSES.get(target_class)
-    if not spec:
+    """True when hypotheses or the coverage ledger legitimately close the class."""
+    spec = risk_class_registry().get(target_class)
+    if spec is None:
         return False
 
     try:
@@ -225,9 +41,7 @@ def _is_target_covered_or_ruled_out(target_class: str) -> bool:
 
         hyps = get_hypotheses_snapshot()
         for hyp in hyps.values():
-            if hyp.get("status") in {"ruled_out", "refuted"} and _matches_target_class(
-                hyp, target_class
-            ):
+            if hyp.get("status") in {"ruled_out", "refuted"} and spec.matches_item(hyp):
                 return True
     except (ImportError, AttributeError):
         pass
@@ -236,30 +50,7 @@ def _is_target_covered_or_ruled_out(target_class: str) -> bool:
         from metis.tools.coverage.tools import get_coverage_entries
 
         entries = get_coverage_entries()
-        matching_surfaces: set[str] = set()
-        for entry in entries:
-            if entry.get("outcome") in {
-                "no_issue_found",
-                "ruled_out",
-                "not_applicable",
-                "reported",
-            }:
-                cwe_val = str(entry.get("cwe") or "")
-                cwe_nums = set(re.findall(r"\d+", cwe_val))
-                matched = bool(cwe_nums & spec["cwe_numbers"])
-                if not matched:
-                    text = f"{entry.get('risk_area', '')} {entry.get('surface', '')}".lower()
-                    for kw in spec["keywords"]:
-                        if len(kw) <= 4:
-                            if re.search(rf"\b{re.escape(kw)}\b", text):
-                                matched = True
-                                break
-                        elif kw in text:
-                            matched = True
-                            break
-                if matched:
-                    surface_name = str(entry.get("surface") or entry.get("risk_area") or "")
-                    matching_surfaces.add(surface_name)
+        matching_surfaces = spec.matched_closed_surfaces(entries)
 
         # If total coverage entries across target > 3, require at least 2 distinct surfaces
         # to consider the vulnerability class addressed.
@@ -296,6 +87,30 @@ def _check_unsettled_candidates(*, force: bool, is_budget_stopped: bool) -> str 
     )
 
 
+def _applicable_risk_classes(report_state: Any) -> dict[str, str]:
+    """Applicable registry keys for this scan; core-only when the mapper fails.
+
+    Signals: recon sources (threat model, notes) plus this run's target
+    descriptors. Closure evidence is never a signal — see the applicability
+    mapper's module docs.
+    """
+    targets_info = None
+    run_record = getattr(report_state, "run_record", None)
+    if isinstance(run_record, dict):
+        targets_info = run_record.get("targets_info")
+    try:
+        from metis.skills.applicability import applicable_with_targets
+
+        return applicable_with_targets(targets_info)
+    except Exception:  # noqa: BLE001
+        logger.debug("applicability evaluation failed; enforcing core classes", exc_info=True)
+        return {
+            spec.key: "core tier — mandatory on every scan"
+            for spec in risk_class_registry().values()
+            if spec.tier == "core"
+        }
+
+
 def _check_mandatory_high_impact_targets(
     report_state: Any,
     agent_graph: dict[str, Any],
@@ -311,26 +126,39 @@ def _check_mandatory_high_impact_targets(
     if not vulns and len(agent_names) <= 1:
         return None
 
+    registry = risk_class_registry()
+    applicable = _applicable_risk_classes(report_state)
+
     found_targets = {
-        cls_key
-        for cls_key in _CORE_HIGH_IMPACT_CLASSES
-        if any(_matches_target_class(v, cls_key) for v in vulns)
+        cls_key for cls_key in applicable if any(_matches_target_class(v, cls_key) for v in vulns)
     }
 
-    missing_targets: list[str] = []
-    for cls_key, spec in _CORE_HIGH_IMPACT_CLASSES.items():
-        if cls_key not in found_targets and not _is_target_covered_or_ruled_out(cls_key):
-            missing_targets.append(str(spec["display_name"]))
+    missing_specs = sorted(
+        (
+            registry[cls_key]
+            for cls_key in applicable
+            if cls_key in registry
+            and cls_key not in found_targets
+            and not _is_target_covered_or_ruled_out(cls_key)
+        ),
+        key=lambda spec: (0 if spec.tier == "core" else 1, spec.display_name),
+    )
 
-    if missing_targets:
-        names_str = "; ".join(missing_targets)
+    if missing_specs:
+        names_str = "; ".join(spec.display_name for spec in missing_specs)
+        closures = " ".join(
+            f"[{spec.display_name}] close when {spec.closure} (playbook `{spec.skill}`)."
+            for spec in missing_specs
+        )
         return (
             "MANDATORY_TARGETS_INCOMPLETE: Cannot finalize scan. Metis mandates thorough investigation "
-            "and testing for primary high-impact targets (IDOR/BOLA, Account Takeover & Authentication, SQLi, XSS, RCE, SSRF, "
-            "Business Logic, Secrets & Exposed Assets, Mass Assignment & API Over-exposure) "
-            f"before finishing. Missing target investigations: [{names_str}]. Even if other high/critical findings exist, "
-            "you MUST NOT leave these major attack classes uninvestigated! Deploy specialized subagents to vigorously "
-            "test these attack surfaces. If these surfaces have been exhaustively tested and "
+            "and testing for every applicable risk class before finishing. "
+            f"Missing target investigations: [{names_str}]. Even if other high/critical findings exist, "
+            "you MUST NOT leave these major attack classes uninvestigated! Attach each class playbook "
+            "to a specialist via create_agent(skills=[...]) (or load_skill it into your own context) "
+            "and dispatch vigorous testing. Closure criteria: "
+            f"{closures} "
+            "If these surfaces have been exhaustively tested and "
             "proven absent on this target, record explicit coverage (record_coverage with "
             "outcome='no_issue_found' or 'ruled_out') or resolve hypotheses ruling them out. "
             "If you have verified all surfaces, you may call finish_scan with force=True."

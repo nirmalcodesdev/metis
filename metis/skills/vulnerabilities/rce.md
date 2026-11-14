@@ -1,8 +1,25 @@
 ---
 name: rce
 description: Remote Code Execution (RCE) testing covering OS command injection, SSTI, dynamic evaluation, Server-Side Prototype Pollution, and argument injection
+class: rce
+tier: core
+display_name: RCE (Remote Code Execution / Command Injection / SSTI / Deserialization)
+cwe:
+- 78
+- 94
+- 95
+- 1336
+- 502
+keywords:
+- rce
+- remote code execution
+- command injection
+- code injection
+- ssti
+- template injection
+- deserialization
+closure: every execution sink (command, template, deserialization) shows allowlisting or context isolation on reachable paths, or execution is proven
 ---
-
 # Remote Code Execution (RCE) Specialist Playbook
 
 Remote Code Execution is the most critical vulnerability class in web applications and cloud architectures, granting an attacker arbitrary code execution on the underlying host, container, or serverless function. On modern bug bounty platforms (HackerOne, Bugcrowd, YesWeHack), RCE findings consistently command the highest bounty tiers ($5,000–$50,000+).

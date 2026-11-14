@@ -1,8 +1,30 @@
 ---
 name: shadow-api
 description: Shadow and zombie API hunting — old API versions and undocumented routes that miss security fixes, found by behavioral diffing between versions
+class: shadow_api
+tier: conditional
+display_name: Shadow & Zombie APIs (Undocumented Endpoints, Version Drift)
+cwe:
+- 213
+keywords:
+- shadow api
+- undocumented endpoint
+- zombie api
+- deprecated api
+triggers:
+- swagger
+- openapi
+- api docs
+- debug route
+- actuator
+- graphql introspection
+- api version
+- v1
+- v2
+- v3
+- postman
+closure: declared spec vs deployed surface diffed (old versions retired, debug endpoints closed) or the undocumented route is proven impactful
 ---
-
 # Shadow / Zombie APIs
 
 Old API versions and internal routes stay reachable after being forgotten — and they stop receiving the security fixes the current version gets, because nobody tracks that they still exist. The bug is in the **delta**: what the old version enforces versus what the current version enforces on the same operation.

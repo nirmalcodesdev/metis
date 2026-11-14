@@ -108,6 +108,23 @@ def _persist() -> None:
         logger.exception("notes persist to %s failed", path)
 
 
+def note_texts() -> list[str]:
+    """Title and content of every shared note (applicability signal source).
+
+    Contributes signals only once the store is bound to this run via
+    :func:`hydrate_notes_from_disk` — an unbound store is runtime residue, not
+    scan knowledge, and must never make a risk class applicable.
+    """
+    if _notes_path is None:
+        return []
+    with _notes_lock:
+        return [
+            f"{note.get('title') or ''} {note.get('content') or ''}".strip()
+            for note in _notes_storage.values()
+            if note.get("title") or note.get("content")
+        ]
+
+
 def _filter_notes(
     category: str | None = None,
     tags: list[str] | None = None,

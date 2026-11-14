@@ -1,8 +1,26 @@
 ---
 name: insecure-file-uploads
 description: File upload security testing covering extension bypass, content-type manipulation, and path traversal
+class: insecure_file_uploads
+tier: conditional
+display_name: Insecure File Uploads (Unrestricted Upload, Content-Type Confusion)
+cwe:
+- 434
+keywords:
+- file upload
+- unrestricted upload
+- upload bypass
+- arbitrary file
+triggers:
+- upload
+- file upload
+- attachment
+- avatar
+- import file
+- media upload
+- dropzone
+closure: upload handling validates content, extension, storage location, and serving headers on every path, or code or layout execution is proven
 ---
-
 # Insecure File Uploads
 
 Upload surfaces are high risk: server-side execution (RCE), stored XSS, malware distribution, storage takeover, and DoS. Modern stacks mix direct-to-cloud uploads, background processors, and CDNs—authorization and validation must hold across every step.

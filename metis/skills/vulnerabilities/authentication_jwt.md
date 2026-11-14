@@ -1,13 +1,30 @@
 ---
-
 name: authentication_jwt
-
 description: Authentication and JWT security testing covering token forgery, algorithm confusion, and session bypass
-
+class: authentication_jwt
+tier: conditional
+display_name: JWT & Token Mechanism Flaws (alg:none, kid Confusion, Weak HMAC)
+cwe:
+- 347
+keywords:
+- jwt
+- json web token
+- jws
+- jwe
+- alg none
+- kid
+- token signing
+- jwk
+triggers:
+- jwt
+- json web token
+- bearer token
+- id token
+- access token
+- kid header
+- jwks
+closure: token verification rejects alg-none, kid-traversal, and weak-HMAC variants with audience and expiry enforced on every accepting endpoint
 ---
-
-
-
 # Authentication & Broken Auth Specialist Playbook
 
 

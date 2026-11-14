@@ -1,8 +1,10 @@
 ---
 name: attack_chaining
 description: Multi-step exploit chain synthesis and execution combining low-severity primitives into high-impact vulnerabilities (XBOW methodology)
+class: attack_chaining
+tier: methodology
+display_name: Attack Chaining (Multi-Primitive Exploit Synthesis)
 ---
-
 # Multi-Step Attack Chaining (XBOW Methodology)
 
 Real-world high-impact vulnerabilities rarely present as standalone, unauthenticated single-step bugs. Like state-of-the-art autonomous systems (XBOW, Google Project Zero Naptime), Metis uses an active **Exploit Primitive Blackboard** (`record_primitive`, `list_primitives`) and **Chain Synthesis Engine** (`synthesize_attack_chains`) to systematically combine lower-severity building blocks into devastating Critical and High vulnerabilities.

@@ -1,8 +1,32 @@
 ---
 name: crypto_timing_oracles
 description: Cryptographic implementation flaws, padding and timing oracles, weak PRNG tokens, and nonce/key reuse
+class: crypto_timing_oracles
+tier: conditional
+display_name: Cryptographic & Timing Oracles (Padding, MAC, Comparison Leaks)
+cwe:
+- 208
+keywords:
+- timing attack
+- timing oracle
+- padding oracle
+- length extension
+- mac verification
+triggers:
+- hmac
+- mac verification
+- padding
+- decrypt
+- encrypt
+- crypto
+- token compare
+- ciphertext
+- signature check
+closure: comparison and decryption paths show constant-time or authenticated verification, or the oracle is proven byte-by-byte
+aliases:
+- padding_oracle
+- length_extension
 ---
-
 # Cryptographic & Timing Oracles
 
 Cryptographic vulnerabilities in web applications rarely require breaking primitives mathematically; they stem from **side-channel leaks** (padding error discrepancies, non-constant-time comparisons), **mode misuse** (ECB block shuffling, CBC IV reuse, GCM nonce reuse, unauthenticated encryption), or **predictable entropy** in security tokens.

@@ -1,8 +1,27 @@
 ---
 name: argument-injection
 description: Test shell-free command argument injection across argv builders and CLI parsers, including option smuggling, response/config-file parsing, argument-boundary reparsing, and Windows Unicode-to-ANSI Best-Fit transformations
+class: argument_injection
+tier: conditional
+display_name: Argument Injection (CLI/Process Argument Manipulation)
+cwe:
+- 88
+keywords:
+- argument injection
+- argv injection
+- command-line argument
+- option injection
+triggers:
+- subprocess
+- command builder
+- exec argv
+- cli tool invocation
+- wrapper script
+- git command
+- ffmpeg
+- imagemagick
+closure: argument boundaries (leading dashes, -- terminator, quoting) enforced on every process spawn reachable from user input
 ---
-
 # Argument Injection
 
 Use this skill when attacker-influenced data reaches a trusted command-line program, even when no shell is involved. The security question is whether the input changes the program's **option set, operands, configuration, subcommand, or downstream parser state**.

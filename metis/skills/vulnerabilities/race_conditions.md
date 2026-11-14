@@ -1,8 +1,33 @@
 ---
 name: race-conditions
 description: Race condition testing for TOCTOU flaws, concurrent state manipulation, HTTP/2 single-packet attacks, and double-spending
+class: race_conditions
+tier: conditional
+display_name: Race Conditions & TOCTOU (Single-Packet Attacks, Limit Bypass)
+cwe:
+- 362
+- 367
+keywords:
+- race condition
+- toctou
+- double spend
+- single packet attack
+- race burst
+triggers:
+- limited stock
+- coupon
+- voucher
+- one time
+- nonce
+- redeem
+- withdraw
+- transfer
+- concurrency
+- rate limit
+- invitation
+- referral
+closure: finite-resource actions synchronize state checks under burst concurrency (barrier or serialized store), or the double-use is proven
 ---
-
 # Race Conditions & Concurrency Specialist Playbook
 
 Race conditions occur when an application processes multiple concurrent requests against shared, non-atomic resources—creating a Time-Of-Check to Time-Of-Use (TOCTOU) window. In web applications and cloud architectures, race conditions frequently enable high-severity financial fraud, authorization bypasses, rate-limit circumvention, and duplicate asset consumption (such as double-spending gift cards, redeeming single-use promo codes dozens of times, or bypassing transfer quotas).

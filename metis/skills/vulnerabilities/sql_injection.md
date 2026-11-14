@@ -1,8 +1,24 @@
 ---
 name: sql_injection
 description: SQL injection testing covering boolean differential, statistical timing, union extraction, modern ORMs, and WAF evasion
+class: sqli
+tier: core
+display_name: SQL Injection (SQLi - Blind, Error-based, Time-based, In-band)
+cwe:
+- 89
+- 564
+- 943
+keywords:
+- sqli
+- sql injection
+- sql_injection
+- database injection
+- blind sql
+- time-based sql
+- boolean-based sql
+- union select
+closure: every reachable query sink shows parameterization or allowlisting under boolean- and time-based differentials, or injection is proven with a working PoC
 ---
-
 # SQL Injection (SQLi) Specialist Playbook
 
 SQL injection occurs when untrusted input is interpolated directly into database queries, allowing an attacker to manipulate query structure, bypass authentication, extract confidential data, alter database state, or escalate to remote command execution. On modern bug bounty platforms (HackerOne, Bugcrowd, YesWeHack), classic raw SQL injections are hardened by ORM layers and WAFs. High-bounty SQLi vulnerabilities today focus on **ORM escape hatches, JSON/document SQL operators, dynamic ORDER BY clauses, second-order injections in asynchronous report generators, and GraphQL database resolvers**.

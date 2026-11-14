@@ -1,8 +1,10 @@
 ---
 name: semantic-confusion
 description: Cross-component semantic confusion testing for parser differentials, normalization mismatches, overloaded fields, lifecycle state drift, internal redirects, protocol translation, and validator-to-sink inconsistencies
+class: semantic_confusion
+tier: methodology
+display_name: Semantic Confusion & Parser Differential Techniques
 ---
-
 # Semantic Confusion
 
 Use this skill when two or more components consume the same attacker-influenced value. The central question is not merely whether input is validated, but whether every consumer assigns the same meaning to the value at the moment it makes a security decision.

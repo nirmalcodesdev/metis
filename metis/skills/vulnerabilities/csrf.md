@@ -1,8 +1,25 @@
 ---
 name: csrf
 description: CSRF testing covering token bypass, SameSite cookies, CORS misconfigurations, and state-changing request abuse
+class: csrf
+tier: conditional
+display_name: CSRF (Cross-Site Request Forgery / State-Change Forgery)
+cwe:
+- 352
+keywords:
+- csrf
+- cross-site request forgery
+- xsrf
+- anti-csrf
+triggers:
+- csrf token
+- form post
+- state changing
+- state-changing
+- xsrf
+- form submission
+closure: every state-changing endpoint enforces SameSite plus a CSRF token (or is verifiably safe), or forgery is proven
 ---
-
 # CSRF
 
 Cross-site request forgery abuses ambient authority (cookies, HTTP auth) across origins. Do not rely on CORS alone; enforce non-replayable tokens and strict origin checks for every state change.

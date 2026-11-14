@@ -1,8 +1,30 @@
 ---
 name: http-request-smuggling
 description: HTTP request smuggling testing covering CL.TE, TE.CL, H2.CL, H2.TE, and HTTP/2 desync techniques with practical detection and exploitation methodology
+class: http_request_smuggling
+tier: conditional
+display_name: HTTP Request Smuggling (CL.TE / TE.CL / TE.TE Desync)
+cwe:
+- 444
+keywords:
+- request smuggling
+- http smuggling
+- desync
+- cl te
+- te cl
+- transfer encoding
+triggers:
+- content-length
+- transfer-encoding
+- te cl
+- cl te
+- proxy chain
+- load balancer
+- reverse proxy
+- front end
+- backend pool
+closure: front-end and back-end framing agreement verified with differential probes and no smuggled prefix accepted, or the smuggled request is proven
 ---
-
 # HTTP Request Smuggling
 
 HTTP request smuggling (HRS) exploits disagreements between a front-end proxy and a back-end server about where one HTTP request ends and the next begins. When the two systems parse `Content-Length` and `Transfer-Encoding` headers differently, an attacker can prefix a hidden request to the back-end's socket, which is then prepended to the next legitimate user's request. The impact ranges from bypassing front-end security controls to full cross-user session hijacking.

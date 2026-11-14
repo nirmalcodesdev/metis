@@ -1,8 +1,29 @@
 ---
 name: weak-password-detection
 description: Weak password detection, credential stuffing, and brute-force testing using common passwords, system-generated credentials, and HTTP fuzzing / NSE brute-force tooling
+class: weak_password_detection
+tier: conditional
+display_name: Weak Passwords & Credential Defenses (Policy, Lockout, Enumeration)
+cwe:
+- 521
+keywords:
+- weak password
+- default credential
+- password policy
+- credential stuffing
+- brute force
+triggers:
+- login
+- sign in
+- password
+- authentication form
+- registration
+- signup
+closure: password policy, lockout and throttling, and enumeration responses meet the target's stated baseline across auth flows, or the gap is proven impactful
+aliases:
+- passwords
+- credentials
 ---
-
 # Weak Password Detection / Credential Brute-Force
 
 Weak or default credentials remain one of the most prevalent and high-impact vulnerabilities. This skill covers systematic detection of weak passwords through dictionary attacks, credential stuffing, system-generated password prediction, and brute-force tooling.

@@ -1,8 +1,24 @@
 ---
 name: xss
 description: Cross-Site Scripting (XSS) testing covering reflected, stored, DOM-based, CSP bypasses, prototype pollution, CSTI, and browser validation
+class: xss
+tier: core
+display_name: XSS (Cross-Site Scripting - Reflected, Stored, DOM)
+cwe:
+- 79
+- 80
+- 83
+- 87
+keywords:
+- xss
+- cross-site scripting
+- cross site scripting
+- stored xss
+- reflected xss
+- dom xss
+- script injection
+closure: every reflection context and DOM sink shows contextual encoding or a named sanitizer on all attacker-reachable paths, or execution is proven
 ---
-
 # Cross-Site Scripting (XSS) Specialist Playbook
 
 Cross-Site Scripting occurs when an application receives untrusted input and includes it in a web page or client-side execution context without proper validation or contextual escaping. On modern bug bounty platforms (HackerOne, Bugcrowd, YesWeHack), trivial reflected XSS on static pages is increasingly rare due to browser defenses and modern web frameworks. High-paying XSS bounties today focus on **DOM XSS in Single-Page Applications (React, Vue, Next.js), Client-Side Prototype Pollution (CSPP), insecure postMessage messaging, Client-Side Template Injection (CSTI), Mutation XSS (mXSS), and stored XSS in multi-tenant collaborative SaaS features**.

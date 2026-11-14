@@ -1,8 +1,26 @@
 ---
 name: ldap_xpath_injection
 description: LDAP and XPath filter injection, authentication bypass, and blind boolean attribute extraction
+class: ldap_xpath_injection
+tier: conditional
+display_name: LDAP & XPath Injection (Directory/Query Language Injection)
+cwe:
+- 90
+- 643
+keywords:
+- ldap injection
+- xpath injection
+- ldap
+- xpath
+triggers:
+- ldap
+- xpath
+- directory search
+- active directory
+- xml query
+- xml database
+closure: directory and XML queries parameterize or escape filter metacharacters on every reachable path, or injection is proven
 ---
-
 # LDAP & XPath Injection
 
 LDAP and XPath injections arise when user-controlled input is concatenated directly into directory search filters (`(&(uid=...)(userPassword=...))`) or XML document queries (`//users/user[username/text()='...']`) without escaping metacharacters.

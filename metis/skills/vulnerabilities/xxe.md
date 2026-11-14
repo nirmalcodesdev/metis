@@ -1,8 +1,29 @@
 ---
 name: xxe
 description: XXE testing for external entity injection, file disclosure, and SSRF via XML parsers
+class: xxe
+tier: conditional
+display_name: XXE (XML External Entity, SSRF/File Read via XML)
+cwe:
+- 611
+- 776
+keywords:
+- xxe
+- xml external entity
+- dtd
+- xinclude
+triggers:
+- xml
+- soap
+- dtd
+- svg upload
+- docx
+- xlsx
+- rss
+- xml parser
+- saml
+closure: XML parsers reject external entities and DOCTYPE (or resolve locally only) on every accepting endpoint, or the file-read or SSRF is proven
 ---
-
 # XXE
 
 XML External Entity injection is a parser-level failure that enables local file reads, SSRF to internal control planes, denial-of-service via entity expansion, and in some stacks, code execution through XInclude/XSLT or language-specific wrappers. Treat every XML input as untrusted until the parser is proven hardened.

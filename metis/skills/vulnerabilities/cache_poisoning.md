@@ -1,8 +1,37 @@
 ---
 name: cache-poisoning
 description: Web cache poisoning and cache deception — unkeyed input stored for other users, and path confusion that caches private responses
+class: cache_poisoning
+tier: conditional
+display_name: Web Cache Poisoning & Deception (Unkeyed Input, Path Confusion)
+cwe:
+- 444
+keywords:
+- cache poisoning
+- web cache poisoning
+- cache deception
+- unkeyed header
+- cache key
+triggers:
+- x-cache
+- cf-cache-status
+- age header
+- cache-control
+- vary
+- cdn
+- cloudflare
+- fastly
+- akamai
+- varnish
+- squid
+- proxy cache
+- edge cache
+- caching
+closure: cache key behavior enumerated (unkeyed inputs, Vary handling) with no attacker-controlled value stored for other users, or the poisoned response is proven
+aliases:
+- cache
+- webcache
 ---
-
 # Web Cache Poisoning & Deception
 
 Two related classes: **poisoning** stores attacker-controlled content under a cache key other users hit; **deception** tricks the cache into storing a private response that should never have been cached. Both need the cache's key (and what it ignores) understood before claiming anything.

@@ -2,12 +2,14 @@ import logging
 import re
 from collections import Counter
 from collections.abc import Iterator
+from difflib import get_close_matches
 from pathlib import Path
-from typing import TypeGuard
+from typing import Any, TypeGuard
 
 import yaml
 from jinja2 import Environment, StrictUndefined
 
+from metis.skills.registry import infer_registry_skills
 from metis.utils.resource_paths import get_metis_resource_path
 
 
@@ -27,7 +29,7 @@ _INTERNAL_SKILL_CATEGORIES: frozenset[str] = frozenset({"scan_modes", "coordinat
 _ROOT_SKILL_CATEGORY = "root"
 
 _EXTRA_SKILL_DIRS: list[Path] = []
-_SKILL_METADATA_CACHE: dict[tuple[Path, int, int], dict[str, str]] = {}
+_SKILL_METADATA_CACHE: dict[tuple[Path, int, int], dict[str, Any]] = {}
 
 
 def _is_frontmatter_mapping(value: object) -> TypeGuard[dict[object, object]]:
@@ -165,8 +167,13 @@ def _bare_skill_files(skill_name: str) -> list[Path]:
     return candidates
 
 
-def _parse_skill_content(content: str, source: Path | None = None) -> tuple[dict[str, str], str]:
-    """Parse skill frontmatter once and return metadata plus markdown body."""
+def _parse_skill_content(content: str, source: Path | None = None) -> tuple[dict[str, Any], str]:
+    """Parse skill frontmatter once and return metadata plus markdown body.
+
+    Metadata values keep their parsed YAML types (lists for ``cwe``/
+    ``keywords``/``triggers``/``requires``/``aliases``), except ``None`` which
+    normalizes to ``""`` so scalar readers can treat everything as text.
+    """
     frontmatter = _FRONTMATTER_PATTERN.match(content)
     if frontmatter is None:
         return {}, content.lstrip()
@@ -180,11 +187,11 @@ def _parse_skill_content(content: str, source: Path | None = None) -> tuple[dict
         logger.warning("Skill frontmatter is not a mapping: %s", source or "<content>")
         return {}, content[frontmatter.end() :].lstrip()
 
-    metadata = {str(key): "" if value is None else str(value) for key, value in parsed.items()}
+    metadata = {str(key): "" if value is None else value for key, value in parsed.items()}
     return metadata, content[frontmatter.end() :].lstrip()
 
 
-def _read_skill_metadata(file_path: Path) -> dict[str, str]:
+def _read_skill_metadata(file_path: Path) -> dict[str, Any]:
     try:
         stat = file_path.stat()
     except OSError:
@@ -204,6 +211,14 @@ def _read_skill_metadata(file_path: Path) -> dict[str, str]:
     return metadata
 
 
+def get_skill_metadata(category: str, name: str) -> dict[str, Any]:
+    """Full parsed frontmatter of one skill, typed values included."""
+    file_path = _qualified_skill_file_for_name(f"{category}/{name}")
+    if file_path is None:
+        return {}
+    return _read_skill_metadata(file_path)
+
+
 def get_available_skills() -> dict[str, list[dict[str, str]]]:
     grouped: dict[str, list[dict[str, str]]] = {}
     for category, name in _iter_user_skill_files():
@@ -216,7 +231,7 @@ def get_available_skills() -> dict[str, list[dict[str, str]]]:
             )
             continue
         metadata = _read_skill_metadata(file_path)
-        description = " ".join(metadata.get("description", "").split())
+        description = " ".join(str(metadata.get("description", "")).split())
         grouped.setdefault(category, []).append({"name": name, "description": description})
     return grouped
 
@@ -312,6 +327,31 @@ _SKILL_KEYWORD_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
+def _frontmatter_aliases() -> dict[str, str]:
+    """Aliases declared in skill frontmatter (``aliases: [...]``), any category.
+
+    Frontmatter aliases take precedence over the built-in ``_SKILL_ALIASES``
+    map: a skill author who declares an alias means it.
+    """
+    aliases: dict[str, str] = {}
+    for category, name in _iter_user_skill_files():
+        file_path = _qualified_skill_file_for_name(f"{category}/{name}")
+        if file_path is None:
+            continue
+        raw = _read_skill_metadata(file_path).get("aliases")
+        if isinstance(raw, str):
+            parts: list[str] = [part.strip() for part in raw.split(",")]
+        elif isinstance(raw, (list, tuple, set, frozenset)):
+            parts = [str(part).strip() for part in raw]
+        else:
+            continue
+        for part in parts:
+            alias = part.lower()
+            if alias and alias not in aliases:
+                aliases[alias] = name
+    return aliases
+
+
 def normalize_skill_name(skill_name: str) -> str | None:
     """Normalize a skill name, resolving known aliases to canonical skill names."""
     if not isinstance(skill_name, str):
@@ -324,9 +364,9 @@ def normalize_skill_name(skill_name: str) -> str | None:
     if cleaned in available or cleaned in available_keys:
         return cleaned
     bare = cleaned.split("/")[-1]
-    if bare in _SKILL_ALIASES:
-        canonical = _SKILL_ALIASES[bare]
-        if canonical in available or canonical in available_keys:
+    for alias_map in (_frontmatter_aliases(), _SKILL_ALIASES):
+        canonical = alias_map.get(bare)
+        if canonical and (canonical in available or canonical in available_keys):
             return canonical
     return None
 
@@ -409,7 +449,12 @@ def resolve_related_skills(skills: list[str], max_skills: int = 3) -> list[str]:
 
 
 def infer_skills_from_context(name: str, task: str, max_skills: int = 3) -> list[str]:
-    """Infer the most relevant specialist skills and their related synergistic skills from context."""
+    """Infer the most relevant specialist skills and their related synergistic skills from context.
+
+    Keyword patterns run first; then the risk-class registry contributes any
+    obligation class whose keywords or triggers appear in the free text, so a
+    specialist spawned without explicit skills still carries its playbook.
+    """
     combined = f"{name or ''} {task or ''}".strip()
     if not combined:
         return []
@@ -420,6 +465,10 @@ def infer_skills_from_context(name: str, task: str, max_skills: int = 3) -> list
             matched.append(skill)
             if len(matched) >= max_skills:
                 break
+    if len(matched) < max_skills:
+        for skill in infer_registry_skills(combined, limit=max_skills * 2):
+            if skill in available and skill not in matched and len(matched) < max_skills:
+                matched.append(skill)
     return resolve_related_skills(matched, max_skills=max_skills)
 
 
@@ -444,7 +493,18 @@ def validate_requested_skills(skill_list: list[str], max_skills: int = 5) -> str
         if normalized is None and s not in available and s not in available_keys:
             invalid.append(s)
     if invalid:
-        return f"Invalid skill name(s): {sorted(set(invalid))}. Available skills: {sorted(available)}"
+        suggestions = sorted(
+            {
+                match
+                for s in invalid
+                for match in get_close_matches(s.lower(), sorted(available), n=3, cutoff=0.4)
+            }
+        )
+        suggestion_note = f" Closest matches: {suggestions}." if suggestions else ""
+        return (
+            f"Invalid skill name(s): {sorted(set(invalid))}.{suggestion_note} "
+            f"Available skills: {sorted(available)}"
+        )
     ambiguous = sorted({s for s in skill_list if "/" not in s} & _get_ambiguous_skill_names())
     if ambiguous:
         return (

@@ -1,8 +1,36 @@
 ---
 name: 403-waf-bypass
 description: Autonomous 403 Forbidden, Access Denied, WAF block, and 400 Bad Request error oracle bypass testing — path normalization desyncs, reverse proxy trust spoofing, HTTP verb tampering, and schema auto-repair
+class: 403_waf_bypass
+tier: conditional
+display_name: WAF & Access-Control Bypass (403 Bypass, Origin Discovery, Parser Desync)
+cwe:
+- 942
+- 284
+keywords:
+- 403 bypass
+- waf bypass
+- origin ip
+- path desync
+- x-original-url
+- verb tampering
+- edge block
+triggers:
+- waf
+- cloudflare
+- akamai
+- aws waf
+- access denied
+- forbidden
+- '403'
+- ip block
+- rate limited
+- rate limit
+- edge security
+closure: 4-Quadrant mutation suite (path desyncs, proxy headers, verb tampering, client context) exhausted on the 403 surface with the denying control named
+aliases:
+- bypass
 ---
-
 # 403 Forbidden, WAF & Dynamic Obstacle Bypass Playbook
 
 In mature bug bounty programs and enterprise architectures, commercial Web Application Firewalls (Cloudflare, Akamai, AWS WAF) and reverse proxy access control layers (Nginx, Envoy, Spring Security, Apache) sit in front of backend applications.

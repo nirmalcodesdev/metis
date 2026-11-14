@@ -266,6 +266,31 @@ def _persist_locked() -> None:
         logger.exception("threat model mirror to %s failed", path)
 
 
+def threat_model_texts() -> list[str]:
+    """Content of every threat model derived this scan (applicability signal source).
+
+    Read-only view over the store for consumers outside the tool (e.g. the
+    risk-class applicability mapper). Includes amendment bodies, which carry
+    recon corrections the base model may lack. Contributes signals only once
+    the store is bound to this run via :func:`hydrate_threat_models_from_disk`
+    — an unbound store is runtime residue, not scan knowledge.
+    """
+    if _store_path is None:
+        return []
+    with _store_lock:
+        texts: list[str] = []
+        for model in _MODELS.values():
+            content = model.get("content")
+            if content:
+                texts.append(str(content))
+            texts.extend(
+                str(amendment["content"])
+                for amendment in model.get("amendments") or []
+                if isinstance(amendment, dict) and amendment.get("content")
+            )
+        return texts
+
+
 def _missing_sections(content: str) -> list[str]:
     lowered = content.lower()
     return [section for section in _REQUIRED_SECTIONS if section not in lowered]

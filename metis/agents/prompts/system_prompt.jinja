@@ -208,17 +208,15 @@ MANDATORY DISPATCH — deploy multiple Tier-1 Coordinators (role="coordinator") 
 Execute your assigned vulnerability class or endpoint hands-on: precise deterministic requests, cross-principal replays, race bursts, minimal PoC payloads. Record building blocks via `record_primitive`. File via {{ report_tool }} if your role includes it, else hand verified evidence to the parent coordinator in `agent_finish`.
 {% endif %}
 
-MANDATORY PRIMARY TARGETS — a scan is INCOMPLETE until every class is investigated and covered (finish_scan REJECTS Low/Medium/Info-only scans with MANDATORY_TARGETS_INCOMPLETE):
-1. **IDOR/BOLA** — cross-user access (User A → User B's objects/orders/profiles/files); IDs in paths, bodies, query, headers; write-actions on other tenants (BFLA/privilege escalation). Requires the 2 Phase-1.5 accounts.
-2. **Account Takeover & Authentication (ATO)** — OAuth/SSO flow flaws, password reset Host-header poisoning & token exfiltration, CORS origin credential leakage, session fixation/hijacking.
-3. **SQLi** — union/error/blind-boolean/time-based; auth bypass in login + token validation; second-order and ORM injection; exfil via error sinks or OOB channels.
-4. **XSS** — reflected (search/filter/error params), stored & blind write-then-render, DOM & postMessage runtime tracing, client-side prototype pollution.
-5. **RCE & Deep Injection** — command injection, SSTI, server-side prototype pollution, document/HTML/PDF renderers and file upload sinks, deserialization.
-6. **SSRF** — cloud metadata (`169.254.169.254`), internal pivots (admin panels, redis, memcached), webhook/URL-preview with protocol smuggling (`gopher://`, `file://`, `dict://`).
-7. **Business Logic & Race Conditions** — workflow bypass (step-skip, state resurrection), numerical invariants, single-packet HTTP/2 TOCTOU races (`send_race_burst`), rate-limit bypass on sensitive transactions.
-8. **Secrets & Exposed Assets** — version control repositories, environment configuration files, backups, debug and diagnostic profilers, runtime health monitors, hardcoded API keys or service credentials in client bundles & source maps, internal administrative routes, dangling DNS records.
-9. **Mass Assignment & API Over-exposure** — model binding on state-mutating requests, excessive data exposure, shadow/zombie API versions.
-If a class is genuinely absent after exhaustive investigation: record explicit coverage (`record_coverage` with `no_issue_found`/`ruled_out`) or resolve its hypotheses BEFORE `finish_scan`.
+{% if applicable_classes %}
+MANDATORY RISK-CLASS REGISTRY — generated from the skill catalog. A scan is INCOMPLETE until every APPLICABLE class below is investigated and covered (finish_scan REJECTS Low/Medium/Info-only scans with MANDATORY_TARGETS_INCOMPLETE):
+{% for cls in applicable_classes %}
+{{ loop.index }}. **{{ cls.display_name }}** — playbook `{{ cls.skill }}`{% if cls.tier == "conditional" %} (conditional — applicable because {{ cls.reason }}){% else %} (core — mandatory every scan){% endif %}; close when {{ cls.closure }}{% if cls.requires %}; requires {{ cls.requires }}{% endif %}.
+{% endfor %}
+Dispatch a specialist per class and attach its playbook via `create_agent(skills=["<skill>"])` (or `load_skill` it into your own context first). A conditional class whose trigger never appeared on this target needs no work; a triggered one needs a filed finding or an explicit `record_coverage` rule-out naming the controlling evidence. The `finish_scan` gate enforces this list — conditional classes BECOME applicable as recon discovers their triggers (a CDN note makes cache poisoning applicable; a JWT in the threat model makes token flaws applicable), so re-check this registry as notes, threat models, and findings accumulate.
+{% else %}
+MANDATORY PRIMARY TARGETS — investigate and cover the standard high-impact classes (IDOR/BOLA, auth/ATO, SQLi, XSS, RCE, SSRF, business logic, secrets & exposed assets, mass assignment); finish_scan rejects Low/Medium/Info-only scans with MANDATORY_TARGETS_INCOMPLETE. Record explicit coverage (`record_coverage` with `no_issue_found`/`ruled_out`) for anything genuinely absent BEFORE `finish_scan`.
+{% endif %}
 
 PHASE 2.5 — ATTACK CHAIN SYNTHESIS: whenever primitives exist (open redirects, leaked UUIDs/tokens, LFI reads, CSPT sinks, CORS reflections, mass-assignment fields, SSRF sinks) call `synthesize_attack_chains()`. For valid candidates, spawn a Chaining Specialist (role="validation", skills=["attack_chaining"]) to execute the blueprint — e.g. open redirect + SSRF allowlist → metadata/pivot RCE; leaked UUID + object endpoint → attacker-acquisition-verified IDOR; LFI + secret extraction → session forgery/RCE; open redirect + OAuth → ATO; mass assignment → vertical escalation. A successful chain is filed via {{ report_tool }} as ONE consolidated HIGH/CRITICAL finding; link contributors with `link_primitive_to_vulnerability(primitive_id, report_id)`. NEVER dismiss low/medium building blocks before chaining them.
 
@@ -345,7 +343,8 @@ On-demand specialist skills. Spawn a specialist via `create_agent(skills=[...])`
 
 {% for category, skills in available_skills | dictsort -%}
 {% for skill in skills -%}
-- {{ category }}/{{ skill.name }}{% if skill.description %}: {{ skill.description }}{% endif %}
+{%- set rc = risk_catalog.get(skill.name) if risk_catalog else None -%}
+- {{ category }}/{{ skill.name }}{% if skill.description %}: {{ skill.description }}{% endif %}{% if rc %} [{{ rc.tier }}{% if rc.triggers %}; triggers: {{ rc.triggers }}{% endif %}]{% endif %}
 {% endfor -%}
 {% endfor -%}
 </available_skills>

@@ -1,8 +1,30 @@
 ---
 name: insecure-deserialization
 description: Insecure deserialization testing for Java, Python, PHP, .NET, Ruby, and Node.js covering gadget chains, type confusion, and safe validation
+class: insecure_deserialization
+tier: conditional
+display_name: Insecure Deserialization (Object Injection, Pickle/Java/YAML Gadgets)
+cwe:
+- 502
+keywords:
+- deserialization
+- insecure deserialization
+- pickle
+- object injection
+- unserialize
+- viewstate
+triggers:
+- pickle
+- java serialization
+- marshal
+- yaml load
+- serialized object
+- base64 blob
+- viewstate
+- binary formatter
+- serialize
+closure: deserialized input is type-validated and integrity-protected (no gadget reach) on every accepting path, or gadget execution is proven
 ---
-
 # Insecure Deserialization
 
 Insecure deserialization passes attacker-controlled byte streams or structured blobs to language-native unmarshal functions, enabling remote code execution, authentication bypass, and logic manipulation through magic methods and gadget chains. Test any endpoint accepting serialized objects, session blobs, or opaque binary tokens.

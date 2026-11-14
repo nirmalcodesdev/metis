@@ -262,6 +262,13 @@ ignore = [
 "metis/tools/notes/tools.py" = ["PLC0415", "TC002"]
 "metis/tools/finish/tool.py" = ["PLC0415", "TC002"]
 "metis/tools/reporting/tool.py" = ["PLC0415", "TC002"]
+# The applicability mapper reads the notes/threat-model stores lazily: prompt
+# rendering and the finish gate call it per spawn, and a top-level import would
+# pull both tool packages into every agent construction path.
+"metis/skills/applicability.py" = ["PLC0415"]
+# The registry is imported by the skills package __init__, so its own imports
+# of that package must stay inside functions to avoid an import cycle.
+"metis/skills/registry.py" = ["PLC0415"]
 # Lazy imports of metis.tools.mcp.client avoid a circular import (client imports
 # the session module at module load).
 "metis/tools/mcp/session.py" = ["PLC0415"]

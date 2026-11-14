@@ -1,8 +1,26 @@
 ---
 name: host-header
 description: Host header injection testing — password reset poisoning, web cache poisoning, host-based SSRF routing, path-override headers, and OAuth issuer poisoning
+class: host_header
+tier: conditional
+display_name: Host Header Attacks (Reset Poisoning, Cache/Routing Confusion)
+cwe:
+- 444
+- 640
+keywords:
+- host header injection
+- host header poisoning
+- password reset poisoning
+- host override
+triggers:
+- host header
+- password reset link
+- absolute url
+- generated link
+- webhost
+- http host
+closure: server-generated URLs derive the host from trusted configuration (or validate it) on every flow that emits links, or poisoning is proven
 ---
-
 # Host Header Injection
 
 When an application, proxy, or mailer builds absolute URLs or routes requests from the `Host` header (or its many aliases) without validating it, attacker-controlled values reach password-reset links, cache keys, upstream routing, and OAuth configuration.

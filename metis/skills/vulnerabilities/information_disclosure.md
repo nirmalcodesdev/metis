@@ -1,8 +1,31 @@
 ---
 name: information-disclosure
 description: Information disclosure testing covering source maps, exposed assets, credential leakage, debug endpoints, and secret verification
+class: secrets_exposed_assets
+tier: core
+display_name: Secrets and Exposed Assets (Information Disclosure, Credential Leakage, Exposed Backups/Admin)
+cwe:
+- 200
+- 540
+- 552
+- 538
+- 798
+keywords:
+- exposed asset
+- exposed assets
+- secret leakage
+- leaked secret
+- credential leakage
+- sensitive information disclosure
+- information disclosure
+- exposed git
+- exposed env
+- backup file
+- source map
+- api key exposure
+- token leakage
+closure: repository, config, backup, debug, and client-bundle surfaces enumerated with no restricted-access secret reachable, or exposure is proven with restricted access
 ---
-
 # Secrets and Exposed Assets Specialist Playbook
 
 Information disclosure and asset exposure vulnerabilities provide attackers with the building blocks for high-severity exploitation: source code reconstruction, configuration secrets, internal API keys, database credentials, staging environments, and undocumented administrative endpoints. On bug bounty platforms (HackerOne, Bugcrowd, YesWeHack), exposing critical cloud keys (AWS, GCP, Azure), database connection strings, or production source maps often commands high or critical severity payouts.
