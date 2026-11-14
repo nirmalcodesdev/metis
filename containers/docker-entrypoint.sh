@@ -137,6 +137,11 @@ sudo -u pentester certutil -A -n "Testing Root CA" -t "C,," -i /app/certs/ca.crt
 rm -f /tmp/nss_empty_pwd 2>/dev/null || true
 echo "✅ CA added to browser trust store"
 
+# Normalize agent-browser proxy bypass flags to avoid multi-target headless Chromium abort (exit code 13)
+if [ -f /etc/profile.d/agent-browser.sh ]; then
+  sed -i 's/,challenges.cloudflare.com/;challenges.cloudflare.com/g; s/,\*\.kasada\.io/;*.kasada.io/g; s/,client\.datadome\.co/;client.datadome.co/g; s/,\*\.perimeterx\.net/;*.perimeterx.net/g; s/,\*\.humansecurity\.com/;*.humansecurity.com/g; s/,\*\.akamaized\.net/;*.akamaized.net/g; s/,geo\.captcha-delivery\.com/;geo.captcha-delivery.com/g; s/,\*\.arkoselabs\.com/;*.arkoselabs.com/g; s/,\*\.recaptcha\.net/;*.recaptcha.net/g; s/,\*\.hcaptcha\.com/;*.hcaptcha.com/g' /etc/profile.d/agent-browser.sh 2>/dev/null || true
+fi
+
 mkdir -p /workspace/.agent-browser-screenshots
 mkdir -p /workspace/.metis/profiles/user_a /workspace/.metis/profiles/user_b /workspace/.metis/profiles/unauth
 

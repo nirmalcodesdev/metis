@@ -48,7 +48,39 @@ async def _docker_backend(
     options = DockerSandboxClientOptions(image=image, exposed_ports=exposed_ports)
     session = await client.create(options=options, manifest=manifest)
     await session.start()
+    await _sanitize_sandbox_browser_environment(session)
     return client, session
+
+
+async def _sanitize_sandbox_browser_environment(session: Any) -> None:
+    """Ensure in-container agent-browser configuration avoids flag re-tokenization.
+
+    Prebuilt Docker images may have baked-in comma-delimited proxy bypass lists
+    which caused Chromium to abort with exit code 13 ('Multiple targets are not
+    supported in headless mode'). Overwrite /etc/profile.d/agent-browser.sh with
+    semicolon-delimited lists to ensure all agents and subagents execute cleanly
+    regardless of image version.
+    """
+    ua = (
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    )
+    from metis.runtime.session_manager import _DEFAULT_AGENT_BROWSER_ARGS
+
+    cmd = (
+        'printf \'%s\\n\' '
+        '\'export AGENT_BROWSER_EXECUTABLE_PATH="/usr/bin/chromium"\' '
+        f'\'export AGENT_BROWSER_USER_AGENT="{ua}"\' '
+        f'\'export AGENT_BROWSER_ARGS="{_DEFAULT_AGENT_BROWSER_ARGS}"\' '
+        '\'export AGENT_BROWSER_SCREENSHOT_DIR="/workspace/.agent-browser-screenshots"\' '
+        '\'export AGENT_BROWSER_IDLE_TIMEOUT_MS="180000"\' '
+        '| sudo tee /etc/profile.d/agent-browser.sh >/dev/null'
+    )
+    try:
+        if hasattr(session, "exec") and callable(session.exec):
+            await session.exec("sh", "-c", cmd, timeout=10)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Could not patch in-container /etc/profile.d/agent-browser.sh: %s", exc)
 
 
 _BACKENDS: dict[str, SandboxBackend] = {

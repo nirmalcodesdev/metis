@@ -49,6 +49,19 @@ _CAIDO_SUPERVISOR_ENV_VARS: tuple[str, ...] = (
     "CAIDO_STARTUP_TIMEOUT",
 )
 
+_DEFAULT_AGENT_BROWSER_ARGS = (
+    "--disable-blink-features=AutomationControlled,"
+    "--no-first-run,"
+    "--no-default-browser-check,"
+    "--lang=en-US,"
+    "--enable-webgl,"
+    "--ignore-gpu-blocklist,"
+    "--use-gl=angle,"
+    "--use-angle=swiftshader,"
+    "--enable-unsafe-swiftshader,"
+    "--proxy-bypass-list=<-loopback>;challenges.cloudflare.com;*.kasada.io;client.datadome.co;*.perimeterx.net;*.humansecurity.com;*.akamaized.net;geo.captcha-delivery.com;*.arkoselabs.com;*.recaptcha.net;*.hcaptcha.com"
+)
+
 
 def _caido_supervisor_env() -> dict[str, str]:
     """Forward operator-set Caido supervisor knobs into the sandbox environment."""
@@ -370,6 +383,7 @@ async def create_or_reuse(  # noqa: PLR0915
                 "https_proxy": container_caido_url,
                 "ALL_PROXY": container_caido_url,
                 "NO_PROXY": "localhost,127.0.0.1",
+                "AGENT_BROWSER_ARGS": _DEFAULT_AGENT_BROWSER_ARGS,
                 **_caido_supervisor_env(),
             },
         ),
