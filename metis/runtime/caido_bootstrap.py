@@ -161,6 +161,20 @@ async def bootstrap_caido(
             await client.aclose()
         raise
     logger.info("Caido project selected: %s", project.id)
+    try:
+        from metis.tools.proxy.caido_api import sync_caido_upstream_proxy
+        from metis.tools.proxy_manager.engine import get_proxy_manager
+
+        mgr = get_proxy_manager()
+        if mgr.enabled:
+            eff_proxy = mgr.get_effective_proxy_url(with_auth=True)
+            sync_caido_upstream_proxy(
+                effective_proxy_url=eff_proxy,
+                enabled=True,
+                caido_base_url=host_url,
+            )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Could not sync upstream proxy on Caido bootstrap: %s", exc)
     return client, str(project.id)
 
 
@@ -205,6 +219,22 @@ async def reconnect_caido(
         with contextlib.suppress(Exception):
             await client.aclose()
         raise
+
+    try:
+        from metis.tools.proxy.caido_api import sync_caido_upstream_proxy
+        from metis.tools.proxy_manager.engine import get_proxy_manager
+
+        mgr = get_proxy_manager()
+        if mgr.enabled:
+            eff_proxy = mgr.get_effective_proxy_url(with_auth=True)
+            sync_caido_upstream_proxy(
+                effective_proxy_url=eff_proxy,
+                enabled=True,
+                caido_base_url=host_url,
+            )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Could not sync upstream proxy on Caido reconnect: %s", exc)
+
     return client, selected_id
 
 

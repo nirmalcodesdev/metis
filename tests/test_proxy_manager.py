@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from agents.tool_context import ToolContext
 
 from metis.config import load_settings, loader
 from metis.config.settings import ProxySettings
+from metis.tools.proxy.caido_api import sync_caido_upstream_proxy
 from metis.tools.proxy_manager.engine import (
     ProxyManager,
     get_proxy_manager,
@@ -153,3 +154,83 @@ async def test_manage_proxy_tool_invocation() -> None:
     raw_dis = await manage_proxy.on_invoke_tool(tctx, json.dumps(args_disable))
     dis_data = json.loads(raw_dis)
     assert dis_data["enabled"] is False
+
+
+def test_proxy_manager_rotate_failure_handling() -> None:
+    manager = get_proxy_manager()
+    manager.enabled = True
+    manager.current_egress_ip = "1.1.1.1"
+
+    # Simulate connection failure (e.g. 407 or timeout)
+    mock_fail = {
+        "success": False,
+        "error": "Proxy authentication failed (HTTP 407 Proxy Authentication Required)",
+        "latency_ms": 300,
+    }
+    with patch.object(manager, "test_connection", return_value=mock_fail):
+        res = manager.rotate()
+        assert res["success"] is False
+        assert res["action"] == "rotate"
+        assert res["previous_ip"] == "1.1.1.1"
+        assert res["new_ip"] is None
+        assert "407" in res["error"]
+        # Make sure current_egress_ip was not set to "unknown" or corrupted
+        assert manager.current_egress_ip == "1.1.1.1"
+
+
+def test_sync_caido_upstream_proxy() -> None:
+    def _mock_http_resp(data: dict) -> MagicMock:
+        mock = MagicMock()
+        mock.__enter__.return_value.read.return_value = json.dumps(data).encode("utf-8")
+        return mock
+
+    # 1. Unreachable Caido should not raise
+    with patch("urllib.request.urlopen", side_effect=ConnectionRefusedError("Connection refused")):
+        res = sync_caido_upstream_proxy("http://u:p@proxy.local:8080", enabled=True)
+        assert res["synced"] is False
+        assert "not reachable" in res["reason"]
+
+    # 2. Successful sync when enabled
+    mock_responses = [
+        # loginAsGuest
+        _mock_http_resp({"data": {"loginAsGuest": {"token": {"accessToken": "fake_tok"}}}}),
+        # upstreamProxiesHttp list
+        _mock_http_resp({"data": {"upstreamProxiesHttp": [{"id": "99"}]}}),
+        # deleteUpstreamProxyHttp
+        _mock_http_resp({"data": {"deleteUpstreamProxyHttp": {"deletedId": "99"}}}),
+        # createUpstreamProxyHttp
+        _mock_http_resp({
+            "data": {
+                "createUpstreamProxyHttp": {
+                    "proxy": {
+                        "id": "100",
+                        "enabled": True,
+                        "connection": {"host": "proxy.local", "port": 8080, "isTLS": False},
+                    }
+                }
+            }
+        }),
+    ]
+    with patch("urllib.request.urlopen", side_effect=mock_responses):
+        res_ok = sync_caido_upstream_proxy("http://u:p@proxy.local:8080", enabled=True)
+        assert res_ok["synced"] is True
+        assert res_ok["active"] is True
+        assert res_ok["proxy_id"] == "100"
+        assert res_ok["host"] == "proxy.local"
+        assert res_ok["has_auth"] is True
+
+    # 3. Successful sync when disabled
+    mock_responses_dis = [
+        # loginAsGuest
+        _mock_http_resp({"data": {"loginAsGuest": {"token": {"accessToken": "fake_tok"}}}}),
+        # upstreamProxiesHttp list
+        _mock_http_resp({"data": {"upstreamProxiesHttp": [{"id": "100"}]}}),
+        # deleteUpstreamProxyHttp
+        _mock_http_resp({"data": {"deleteUpstreamProxyHttp": {"deletedId": "100"}}}),
+    ]
+    with patch("urllib.request.urlopen", side_effect=mock_responses_dis):
+        res_dis = sync_caido_upstream_proxy(enabled=False)
+        assert res_dis["synced"] is True
+        assert res_dis["active"] is False
+        assert res_dis["cleared"] == 1
+

@@ -14,6 +14,7 @@ from urllib.parse import quote, urlparse, urlunparse
 import httpx
 
 from metis.config import load_settings
+from metis.tools.proxy.caido_api import sync_caido_upstream_proxy
 
 
 logger = logging.getLogger(__name__)
@@ -92,19 +93,29 @@ class ProxyManager:
             return urlunparse(parsed._replace(netloc=safe_netloc))
         return raw
 
-    def enable(self) -> dict[str, Any]:
+    def enable(self, test: bool = False) -> dict[str, Any]:
         """Activate proxy routing."""
         with self._lock:
             self.enabled = True
         self._sync_workspace_state()
-        return self.get_status()
+        if test:
+            test_res = self.test_connection()
+            if test_res.get("success") and test_res.get("egress_ip"):
+                with self._lock:
+                    self.current_egress_ip = test_res.get("egress_ip")
+        status = self.get_status()
+        status["success"] = True
+        return status
 
     def disable(self) -> dict[str, Any]:
         """Deactivate proxy routing."""
         with self._lock:
             self.enabled = False
+            self.current_egress_ip = None
         self._sync_workspace_state()
-        return self.get_status()
+        status = self.get_status()
+        status["success"] = True
+        return status
 
     def rotate(self, session_nonce: str | None = None) -> dict[str, Any]:
         """Rotate to a fresh egress IP address by renewing the session nonce."""
@@ -116,14 +127,28 @@ class ProxyManager:
 
         self._sync_workspace_state()
         test_res = self.test_connection()
+        if not test_res.get("success"):
+            return {
+                "success": False,
+                "action": "rotate",
+                "provider": self.provider,
+                "error": test_res.get("error", "Proxy connection test failed"),
+                "previous_ip": old_ip,
+                "new_ip": None,
+                "session_nonce": self.current_session_nonce,
+                "proxy": self.get_safe_proxy_url(),
+                "latency_ms": test_res.get("latency_ms"),
+            }
+
         new_ip = test_res.get("egress_ip") or "unknown"
-        self.current_egress_ip = new_ip
+        with self._lock:
+            self.current_egress_ip = new_ip
 
         return {
             "success": True,
             "action": "rotate",
             "provider": self.provider,
-            "previous_ip": old_ip,
+            "previous_ip": old_ip or "uninitialized",
             "new_ip": new_ip,
             "session_nonce": self.current_session_nonce,
             "proxy": self.get_safe_proxy_url(),
@@ -159,7 +184,7 @@ class ProxyManager:
                         try:
                             data = resp.json()
                             ip = data.get("ip") or data.get("origin")
-                        except Exception:
+                        except Exception:  # noqa: BLE001
                             ip = resp.text.strip()
 
                         if ip:
@@ -174,7 +199,7 @@ class ProxyManager:
                                 "proxy_active": bool(proxy_url),
                                 "service": svc,
                             }
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 last_error = exc
                 logger.debug("IP test failed against %s: %s", svc, exc)
                 continue
@@ -183,7 +208,15 @@ class ProxyManager:
         err_msg = "Failed to connect to IP check services"
         if last_error:
             if "407" in str(last_error):
-                err_msg = f"Proxy authentication failed (HTTP 407 Proxy Authentication Required): {last_error}"
+                if self.provider == "webshare":
+                    err_msg = (
+                        f"Proxy authentication failed (HTTP 407 Proxy Authentication Required): {last_error}. "
+                        "Note: On Webshare, datacenter proxies (p.webshare.io) only accept '-rotate' and reject "
+                        "'-session-<nonce>', while residential proxies (residential.webshare.io) require a valid "
+                        "Residential subscription."
+                    )
+                else:
+                    err_msg = f"Proxy authentication failed (HTTP 407 Proxy Authentication Required): {last_error}"
             else:
                 err_msg = f"Failed to connect to IP check services: {last_error}"
 
@@ -195,14 +228,20 @@ class ProxyManager:
         }
 
     def _sync_workspace_state(self) -> None:
-        """Persist active proxy state for sandbox scripts and child processes."""
+        """Persist active proxy state for sandbox scripts and child processes, and sync with Caido."""
+        eff_url = self.get_effective_proxy_url(with_auth=True)
         try:
             state = self.get_status()
-            state["effective_proxy_url"] = self.get_effective_proxy_url(with_auth=True)
+            state["effective_proxy_url"] = eff_url
             self._workspace_config_path.parent.mkdir(parents=True, exist_ok=True)
             self._workspace_config_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.debug("Could not write /workspace/.metis/proxy.json: %s", exc)
+
+        try:
+            sync_caido_upstream_proxy(effective_proxy_url=eff_url, enabled=self.enabled)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Could not sync Caido upstream proxy: %s", exc)
 
 
 # Singleton ProxyManager instance

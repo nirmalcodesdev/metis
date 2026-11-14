@@ -116,7 +116,7 @@ RUN npm install -g retire@latest && \
 
 ENV AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium
 ENV AGENT_BROWSER_USER_AGENT="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-ENV AGENT_BROWSER_ARGS="--disable-blink-features=AutomationControlled,--no-first-run,--no-default-browser-check,--lang=en-US,--enable-webgl,--ignore-gpu-blocklist,--use-gl=angle,--use-angle=swiftshader,--enable-unsafe-swiftshader,--proxy-bypass-list=<-loopback>,challenges.cloudflare.com,*.kasada.io,client.datadome.co,*.perimeterx.net,*.humansecurity.com,*.akamaized.net,geo.captcha-delivery.com,*.arkoselabs.com,*.recaptcha.net,*.hcaptcha.com"
+ENV AGENT_BROWSER_ARGS="--disable-blink-features=AutomationControlled,--no-first-run,--no-default-browser-check,--lang=en-US,--enable-webgl,--ignore-gpu-blocklist,--use-gl=angle,--use-angle=swiftshader,--enable-unsafe-swiftshader,--proxy-bypass-list=<-loopback>;challenges.cloudflare.com;*.kasada.io;client.datadome.co;*.perimeterx.net;*.humansecurity.com;*.akamaized.net;geo.captcha-delivery.com;*.arkoselabs.com;*.recaptcha.net;*.hcaptcha.com"
 ENV AGENT_BROWSER_SCREENSHOT_DIR=/workspace/.agent-browser-screenshots
 ENV AGENT_BROWSER_IDLE_TIMEOUT_MS=180000
 USER root

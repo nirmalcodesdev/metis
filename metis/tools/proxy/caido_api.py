@@ -14,7 +14,7 @@ import threading
 import time
 import urllib.request
 from typing import TYPE_CHECKING, Any, Literal
-from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qs, unquote, urlencode, urlparse, urlunparse
 
 
 # The generated Caido GraphQL schema module is slow to import and is only needed
@@ -1513,6 +1513,138 @@ async def view_sitemap_entry(entry_id: str) -> dict[str, Any]:
     return await call_with_client(lambda client: view_sitemap_entry_with_client(client, entry_id))
 
 
+def sync_caido_upstream_proxy(
+    effective_proxy_url: str | None = None,
+    enabled: bool = True,
+    *,
+    denylist: list[str] | None = None,
+    caido_base_url: str | None = None,
+) -> dict[str, Any]:
+    """Synchronize external upstream proxy configuration with Caido's GraphQL engine.
+
+    When enabled, configures Caido to route all intercepted traffic through the upstream proxy,
+    chaining local sandbox requests to the external proxy network while bypassing challenge endpoints.
+    When disabled or empty, removes all upstream proxies from Caido so traffic egresses directly.
+    """
+    base_url = (caido_base_url or caido_url()).rstrip("/")
+    graphql_url = f"{base_url}/graphql"
+
+    try:
+        req = urllib.request.Request(  # noqa: S310
+            graphql_url,
+            data=json.dumps({"query": "mutation LoginAsGuest { loginAsGuest { token { accessToken } } }"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310
+            data = json.loads(resp.read())
+        token = data["data"]["loginAsGuest"]["token"]["accessToken"]
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Caido upstream sync skipped (not reachable at %s): %s", graphql_url, exc)
+        return {"synced": False, "reason": "Caido not reachable", "error": str(exc)}
+
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {token}",
+    }
+
+    def _exec(query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload: dict[str, Any] = {"query": query}
+        if variables:
+            payload["variables"] = variables
+        r = urllib.request.Request(graphql_url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")  # noqa: S310
+        with urllib.request.urlopen(r, timeout=5) as resp:  # noqa: S310
+            return json.loads(resp.read())
+
+    try:
+        list_res = _exec("{ upstreamProxiesHttp { id } }")
+        existing = [p["id"] for p in list_res.get("data", {}).get("upstreamProxiesHttp", []) if isinstance(p, dict) and "id" in p]
+        del_mut = "mutation DeleteUpstream($id: ID!) { deleteUpstreamProxyHttp(id: $id) { deletedId } }"
+        for pid in existing:
+            _exec(del_mut, {"id": pid})
+
+        if not enabled or not effective_proxy_url:
+            return {"synced": True, "active": False, "cleared": len(existing)}
+
+        parsed = urlparse(effective_proxy_url)
+        host = parsed.hostname
+        if not host:
+            return {"synced": False, "error": f"Invalid proxy URL: {effective_proxy_url}"}
+
+        scheme = parsed.scheme.lower() if parsed.scheme else "http"
+        port = parsed.port or (443 if scheme == "https" else 80)
+        is_tls = scheme == "https"
+
+        auth_input = None
+        if parsed.username:
+            auth_input = {
+                "basic": {
+                    "username": unquote(parsed.username),
+                    "password": unquote(parsed.password or ""),
+                }
+            }
+
+        effective_denylist = denylist if denylist is not None else [
+            "challenges.cloudflare.com",
+            "*.kasada.io",
+            "client.datadome.co",
+            "*.perimeterx.net",
+            "*.humansecurity.com",
+            "*.akamaized.net",
+            "geo.captcha-delivery.com",
+            "*.arkoselabs.com",
+            "*.recaptcha.net",
+            "*.hcaptcha.com",
+        ]
+
+        create_mut = """
+        mutation CreateUpstream($input: CreateUpstreamProxyHttpInput!) {
+          createUpstreamProxyHttp(input: $input) {
+            proxy {
+              id
+              enabled
+              connection {
+                host
+                port
+                isTLS
+              }
+            }
+          }
+        }
+        """
+        inp: dict[str, Any] = {
+            "enabled": True,
+            "connection": {
+                "host": host,
+                "port": port,
+                "isTLS": is_tls,
+            },
+            "allowlist": [],
+            "denylist": effective_denylist,
+        }
+        if auth_input:
+            inp["auth"] = auth_input
+
+        create_res = _exec(create_mut, {"input": inp})
+        proxy_obj = create_res.get("data", {}).get("createUpstreamProxyHttp", {}).get("proxy")
+        if not proxy_obj:
+            err_msg = create_res.get("errors") or "Failed to create upstream proxy in Caido"
+            return {"synced": False, "error": str(err_msg)}
+
+        return {
+            "synced": True,
+            "active": True,
+            "proxy_id": proxy_obj["id"],
+            "host": host,
+            "port": port,
+            "isTLS": is_tls,
+            "has_auth": bool(auth_input),
+        }
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Failed executing Caido upstream sync: %s", exc)
+        return {"synced": False, "error": str(exc)}
+
+
 __all__ = [
     "RequestPart",
     "ScopeAction",
@@ -1525,6 +1657,7 @@ __all__ = [
     "list_sitemap",
     "repeat_request",
     "scope_rules",
+    "sync_caido_upstream_proxy",
     "view_request",
     "view_sitemap_entry",
 ]

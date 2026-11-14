@@ -694,7 +694,7 @@ CHROMIUM_FLAGS=(
 # When proxy interception is not explicitly enabled in /workspace/.metis/proxy.json, Chromium
 # MUST use --no-proxy-server to prevent inheriting container-wide proxy environment variables (Caido)
 # that result in broken TLS handshakes or unhandled database connection errors.
-CHALLENGE_BYPASS_LIST="<-loopback>,challenges.cloudflare.com,*.kasada.io,client.datadome.co,*.perimeterx.net,*.humansecurity.com,*.akamaized.net,geo.captcha-delivery.com,*.arkoselabs.com,*.recaptcha.net,*.hcaptcha.com"
+CHALLENGE_BYPASS_LIST="<-loopback>;challenges.cloudflare.com;*.kasada.io;client.datadome.co;*.perimeterx.net;*.humansecurity.com;*.akamaized.net;geo.captcha-delivery.com;*.arkoselabs.com;*.recaptcha.net;*.hcaptcha.com"
 
 if [ -f "/workspace/.metis/proxy.json" ]; then
     EFF_PROXY=$(grep -o '"effective_proxy_url": "[^"]*"' /workspace/.metis/proxy.json 2>/dev/null | cut -d'"' -f4)
