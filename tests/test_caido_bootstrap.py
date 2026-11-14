@@ -157,8 +157,11 @@ async def test_bootstrap_returns_project_id_and_persistent_project(
     )
     assert resolved is client
     assert project_id == "p-1"
-    # Non-temporary: captured traffic must survive a supervisor-driven restart.
-    assert project_api.create_calls == [{"name": "sandbox", "temporary": False}]
+    # TEMPORARY: the sidecar runs with --allow-guests, and a guest login may
+    # only create temporary projects — asking for a persistent one is refused
+    # with PermissionDeniedUserError and leaves every traffic query failing.
+    # Restart survival comes from re-using the catalog entry instead.
+    assert project_api.create_calls == [{"name": "sandbox", "temporary": True}]
     assert project_api.selected == ["p-1"]
 
 
@@ -232,7 +235,7 @@ async def test_reconnect_creates_a_project_when_none_survive(
         project_id="gone",
     )
     assert project_id == "p-new"
-    assert project_api.create_calls == [{"name": "sandbox", "temporary": False}]
+    assert project_api.create_calls == [{"name": "sandbox", "temporary": True}]
 
 
 async def test_reconnect_failure_closes_the_client(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -253,3 +256,54 @@ async def test_reconnect_failure_closes_the_client(monkeypatch: pytest.MonkeyPat
             project_id="p-1",
         )
     assert client.closed is True
+
+
+async def test_bootstrap_reuses_an_existing_sandbox_project(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A restart keeps --data-path, so the catalog entry (and its traffic) is
+    re-used instead of replaced. Replacing it would detach every evidence id
+    already filed."""
+    existing = _FakeProject("p-existing", "sandbox")
+    project_api = _FakeProjectAPI([existing], _FakeProject("p-unused", "sandbox"))
+    client = _FakeProjectClient(project_api)
+    _install_project_sdk(monkeypatch, client)
+
+    _, project_id = await bootstrap_caido(
+        _FakeSession(),  # type: ignore[arg-type]
+        host_url="http://host",
+        container_url="http://container",
+    )
+
+    assert project_id == "p-existing"
+    assert project_api.create_calls == [], "must not create a second project"
+    assert project_api.selected == ["p-existing"]
+
+
+async def test_project_creation_is_guest_compatible(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guests may only create TEMPORARY projects.
+
+    Verified against a real caido-cli with --allow-guests: temporary=False
+    raises PermissionDeniedUserError. Requesting a persistent project used to
+    fail bring-up and left every traffic query answering "Could not acquire a
+    connection to the database".
+    """
+    project_api = _FakeProjectAPI([], _FakeProject("p-1", "sandbox"))
+    client = _FakeProjectClient(project_api)
+    _install_project_sdk(monkeypatch, client)
+
+    await bootstrap_caido(
+        _FakeSession(),  # type: ignore[arg-type]
+        host_url="http://host",
+        container_url="http://container",
+    )
+    await reconnect_caido(
+        _FakeSession(),  # type: ignore[arg-type]
+        host_url="http://host",
+        container_url="http://container",
+        project_id="missing",
+    )
+
+    assert all(call["temporary"] is True for call in project_api.create_calls)

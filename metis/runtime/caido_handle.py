@@ -59,6 +59,13 @@ _PROJECT_LOSS_MARKERS: tuple[str, ...] = (
     "project not found",
     "unknown project",
     "invalid project",
+    # Real caido-cli texts observed on an image smoke test when no project is
+    # selected: "Failed to get requests\nCaused by:\n 0: Repository operation
+    # failed\n 1: Could not acquire a connection to the database".
+    "repository operation failed",
+    "could not acquire a connection to the database",
+    "acquire a connection",
+    "failed to get requests",
     "database error",
     "db error",
     "unable to open database",
@@ -257,7 +264,7 @@ class SharedCaidoClient:
                     self._project_id = str(project.id)
                     return self._project_id
             project = await client.project.create(
-                CreateProjectOptions(name="sandbox", temporary=False),
+                CreateProjectOptions(name="sandbox", temporary=True),
             )
         except Exception:  # noqa: BLE001
             logger.warning(

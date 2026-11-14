@@ -23,6 +23,8 @@ from typing import TYPE_CHECKING
 
 
 if TYPE_CHECKING:
+    from typing import Any
+
     from agents.sandbox.session import BaseSandboxSession
     from caido_sdk_client import Client
 
@@ -129,25 +131,28 @@ async def bootstrap_caido(
     host_url: str,
     container_url: str,
 ) -> tuple[Client, str]:
-    """Connect to the in-container Caido sidecar and select a fresh project.
+    """Connect to the in-container Caido sidecar and select the scan's project.
 
     Returns ``(client, project_id)``.
 
-    The project is deliberately NOT temporary: a temporary project does not
-    survive a sidecar restart, which would lose every captured exchange and
-    defeat the ``http_exchange_ids`` anti-hallucination check after a
-    supervisor-driven restart. The project lives inside the scan's own
-    container and is destroyed together with it.
-    """
-    from caido_sdk_client.types import CreateProjectOptions
+    Projects are created TEMPORARY because the sidecar runs with
+    ``--allow-guests`` and a guest login may only create temporary projects;
+    asking for a persistent project is rejected with
+    ``PermissionDeniedUserError``, which used to make bring-up fail and left
+    every traffic query answering "Could not acquire a connection to the
+    database".
 
+    Survival across a sidecar restart is provided by the project catalog
+    instead of by the persistent flag: an existing project is re-used (matched
+    by name) before a new one is created, and the supervisor restarts
+    ``caido-cli`` against the same ``--data-path``, so the catalog and its
+    captured traffic survive. ``reconnect_caido`` re-selects the same id.
+    """
     logger.info("Bootstrapping Caido client (host=%s, container=%s)", host_url, container_url)
 
     client = await _connect(session, host_url=host_url, container_url=container_url)
     try:
-        project = await client.project.create(
-            CreateProjectOptions(name=_SANDBOX_PROJECT_NAME, temporary=False),
-        )
+        project = await _reuse_or_create_sandbox_project(client)
         await client.project.select(project.id)
     except BaseException:
         # The client never reaches the session bundle if connect or project
@@ -203,16 +208,31 @@ async def reconnect_caido(
     return client, selected_id
 
 
-async def _select_sandbox_project(client: Client) -> str:
-    """Select the scan's ``sandbox`` project by name, creating it if needed."""
+async def _reuse_or_create_sandbox_project(client: Client) -> Any:
+    """Return the scan's ``sandbox`` project, re-using an existing one first.
+
+    Re-use matters for two reasons: a guest may only create TEMPORARY
+    projects (so a persistent one is impossible), and a sidecar restart keeps
+    ``--data-path``, so the project created before the restart is still in the
+    catalog with its captured traffic. Creating a fresh project on every
+    bring-up would silently detach the evidence ids filed so far.
+    """
     from caido_sdk_client.types import CreateProjectOptions
 
-    for project in await client.project.list():
-        if getattr(project, "name", "") == _SANDBOX_PROJECT_NAME:
-            await client.project.select(project.id)
-            return str(project.id)
+    with contextlib.suppress(Exception):
+        for project in await client.project.list():
+            if getattr(project, "name", "") == _SANDBOX_PROJECT_NAME:
+                logger.info("Re-using existing Caido project: %s", project.id)
+                return project
     project = await client.project.create(
-        CreateProjectOptions(name=_SANDBOX_PROJECT_NAME, temporary=False),
+        CreateProjectOptions(name=_SANDBOX_PROJECT_NAME, temporary=True),
     )
+    logger.info("Created Caido project: %s", project.id)
+    return project
+
+
+async def _select_sandbox_project(client: Client) -> str:
+    """Select the scan's ``sandbox`` project, creating it if needed."""
+    project = await _reuse_or_create_sandbox_project(client)
     await client.project.select(project.id)
     return str(project.id)
