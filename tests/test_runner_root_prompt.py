@@ -26,9 +26,11 @@ from metis.core import runner
 from metis.core.agents import AgentCoordinator
 from metis.core.inputs import make_model_settings
 from metis.runtime import session_manager
+from metis.runtime.session_manager import _CONTAINER_CAIDO_PORT
 from metis.tools.load_skill.tool import load_skill
 from metis.tools.mcp import BearerAuth, McpConnectionConfig, McpConnectionRequest
 from metis.tools.mcp import client as mcp_client
+from metis.utils.resource_paths import get_metis_resource_path
 
 
 _test_mcp_client = importlib.import_module("tests.test_mcp_client")
@@ -352,3 +354,32 @@ def test_cache_point_marker_is_removed_without_cache_points() -> None:
     prompt = "shared\n<cache_point>\ntargets"
 
     assert _split_cached_prefix(prompt, "go", settings) == ("shared\n\ntargets", "go")
+
+
+def test_prompt_proxy_port_matches_the_container_port() -> None:
+    """The prompt must never name a proxy port the sandbox does not listen on.
+
+    Regression: the prompt told agents the Caido proxy runs on 8080 while the
+    image binds 48080, so an agent testing "is the proxy up?" checked a dead
+    port and concluded the proxy was broken.
+    """
+
+    prompt = render_system_prompt(is_root=True)
+    assert prompt, "prompt must render"
+
+    assert f"port {_CONTAINER_CAIDO_PORT}" in prompt
+    # The old, wrong port must not appear as the proxy's port.
+    assert "Caido proxy run on port 8080" not in prompt
+    assert "Caido proxy listen on port 8080" not in prompt
+
+
+def test_proxy_tooling_skills_use_the_container_port() -> None:
+    """Tooling examples must point at the real proxy port, not :8080."""
+
+    skills = get_metis_resource_path("skills", "tooling")
+    for name in ("httpx.md", "katana.md", "ffuf.md"):
+        text = (skills / name).read_text(encoding="utf-8")
+        if "127.0.0.1:" not in text:
+            continue
+        assert f"127.0.0.1:{_CONTAINER_CAIDO_PORT}" in text, f"{name} must name the real port"
+        assert "127.0.0.1:8080" not in text, f"{name} still references the stale port"
