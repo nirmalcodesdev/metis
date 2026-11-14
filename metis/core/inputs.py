@@ -95,33 +95,59 @@ def build_leaf_worker_brief(
     if skills:
         lines.append(f"Loaded Specialist Skills: {', '.join(skills)}")
 
+    # 1. Inject Principal Vault sessions & ERG entities (essential for IDOR, BOLA, auth bypass)
     try:
-        from metis.tools.principals.tools import list_principals  # noqa: PLC0415
+        from metis.tools.principals.erg import get_erg_snapshot  # noqa: PLC0415
+        from metis.tools.principals.tools import get_principals_snapshot  # noqa: PLC0415
 
-        principals_json = list_principals()
-        principals_data = json.loads(principals_json)
-        if principals_data.get("success") and principals_data.get("principals"):
-            pr_list = [
-                f"- {p.get('name')} (role: {p.get('role')})"
-                for p in principals_data["principals"]
-            ]
-            lines.append("\nAvailable Vaulted Principals (for cross-principal authz testing):")
-            lines.extend(pr_list)
+        principals = get_principals_snapshot()
+        if principals:
+            p_lines = ["\n== Active Principal Vault Sessions =="]
+            for name_key, p in sorted(principals.items()):
+                role = p.get("role", "unknown")
+                sessions_by_origin = p.get("sessions_by_origin") or {}
+                origins = (
+                    sorted(sessions_by_origin.keys())
+                    if isinstance(sessions_by_origin, dict)
+                    else []
+                )
+                origin_str = ", ".join(origins) if origins else "default"
+                canaries = p.get("owned_canaries") or []
+                p_lines.append(
+                    f"- Principal `{name_key}` (role={role}, origins=[{origin_str}], "
+                    f"canaries={len(canaries)})"
+                )
+            p_lines.append(
+                "Use `get_principal_credentials(name=...)` or `replay_across_principals(...)` "
+                "to test cross-account boundaries."
+            )
+            erg_snap = get_erg_snapshot()
+            erg_entities = erg_snap.get("entities") or []
+            if erg_entities:
+                p_lines.append("Recorded Entity Relationship Graph (ERG) objects:")
+                p_lines.extend(
+                    f"  * {ent.get('entity_type', 'object')}:{ent.get('id')} "
+                    f"(principal={ent.get('principal')})"
+                    for ent in erg_entities[:10]
+                )
+            lines.append("\n".join(p_lines))
     except Exception as exc:  # noqa: BLE001
         logger.debug("Failed loading vaulted principals for brief: %s", exc)
 
+    # 2. Inject Chainable Primitives (essential for chaining low-severity leads)
     try:
-        from metis.tools.primitives.tools import list_primitives  # noqa: PLC0415
+        from metis.tools.primitives.tools import get_primitives_snapshot  # noqa: PLC0415
 
-        prims_json = list_primitives()
-        prims_data = json.loads(prims_json)
-        if prims_data.get("success") and prims_data.get("primitives"):
-            p_list = [
-                f"- [{p.get('type')}] {p.get('value')} ({p.get('source_surface')})"
-                for p in prims_data["primitives"][:8]
-            ]
-            lines.append("\nHarvested Attack Primitives (stepping stones for chaining):")
-            lines.extend(p_list)
+        primitives = get_primitives_snapshot()
+        if primitives:
+            prim_lines = ["\n== Discovered Attack Primitives (Available for Chaining) =="]
+            for p in list(primitives.values())[:8]:
+                prim_type = p.get("primitive_type") or p.get("type") or "unknown"
+                prim_lines.append(
+                    f"- [{p.get('id')}] {prim_type} at `{p.get('source_surface')}`: "
+                    f"{str(p.get('value') or '')[:80]} — {str(p.get('description') or '')[:120]}"
+                )
+            lines.append("\n".join(prim_lines))
     except Exception as exc:  # noqa: BLE001
         logger.debug("Failed loading attack primitives for brief: %s", exc)
 
@@ -625,6 +651,7 @@ def child_initial_input(
     task: str,
     parent_history: list[Any],
     skills: list[str] | None = None,
+    interactive: bool = True,
     max_inherited_chars: int = DEFAULT_MAX_INHERITED_CONTEXT_CHARS,
 ) -> list[dict[str, Any]]:
     """Build the initial input for a child agent as a single user message.
@@ -658,23 +685,41 @@ def child_initial_input(
             "== Assigned Specialist Skills ==\n"
             "Your specialized domain knowledge is ACTIVE and preloaded in your system prompt:\n"
             f"{skill_bullets}\n"
-            "You must strictly follow the offensive methodology, payloads, edge cases, and verification rules defined in your loaded skills.\n"
-            "If your mission requires guidance for any additional vulnerability class, protocol, or framework, invoke `load_skill(skills=['<skill_name>'])` as your first step before sending requests."
+            "You must strictly follow the offensive methodology, payloads, edge cases, and "
+            "verification rules defined in your loaded skills.\n"
+            "If your mission requires guidance for any additional vulnerability class, protocol, "
+            "or framework, invoke `load_skill(skills=['<skill_name>'])` as your first step "
+            "before sending requests."
         )
     else:
         parts.append(
             "== Specialist Skills ==\n"
-            "No specific vulnerability skills were preloaded. If your assigned task targets a specific vulnerability class, protocol, or framework, invoke `load_skill(skills=['<skill_name>'])` on your very first turn before proceeding."
+            "No specific vulnerability skills were preloaded. If your assigned task targets a "
+            "specific vulnerability class, protocol, or framework, invoke "
+            "`load_skill(skills=['<skill_name>'])` on your very first turn before proceeding."
         )
 
-    parts.append(
-        f"You are agent {name} ({child_id}); your parent is {parent_id}. "
-        "Maintain your own identity. "
-        "IMPORTANT: If you encounter an authentication, 2FA/OTP, or CAPTCHA prompt, "
-        "DO NOT quit or mark your task complete claiming lack of access. In interactive mode, "
-        "the user is available to assist you — call wait_for_user to ask for the live "
-        "code or help! Call agent_finish only when your assigned security testing is "
-        "genuinely complete.",
-    )
+    if interactive:
+        parts.append(
+            f"You are agent {name} ({child_id}); your parent is {parent_id}. "
+            "Maintain your own identity. "
+            "IMPORTANT: If you encounter an authentication, 2FA/OTP, or CAPTCHA prompt, "
+            "DO NOT quit or mark your task complete claiming lack of access. In interactive mode, "
+            "the user is available to assist you — call wait_for_user to ask for the live "
+            "code or help! Call agent_finish only when your assigned security testing is "
+            "genuinely complete.",
+        )
+    else:
+        parts.append(
+            f"You are agent {name} ({child_id}); your parent is {parent_id}. "
+            "Maintain your own identity. "
+            "IMPORTANT: Running in headless autonomous mode "
+            "(interactive user prompts are unavailable). "
+            "If you encounter an authentication or 2FA/OTP gate, DO NOT quit or claim lack of "
+            "access — first test pre-MFA step-skipping and response manipulation, inspect vaulted "
+            "principals (`list_principals`), check email/OTP via `check_mailbox`, or compute codes "
+            "via `generate_totp_code`. Call agent_finish only when your assigned security testing "
+            "is genuinely complete.",
+        )
     parts.append(task)
     return [{"role": "user", "content": "\n\n".join(parts)}]

@@ -449,6 +449,7 @@ async def spawn_child_agent(
             task=task,
             parent_history=parent_history,
             skills=resolved_skills,
+            interactive=interactive,
         ),
         event_sink=event_sink,
         hooks=hooks,

@@ -150,30 +150,176 @@ def encode_request_headers(
     return bytes(out)
 
 
+# RFC 7541 Appendix B Huffman codes for HTTP status digits and common ASCII header tokens.
+_HPACK_HUFFMAN_SYMBOLS: dict[str, tuple[int, int]] = {
+    "0": (0x00, 5),
+    "1": (0x01, 5),
+    "2": (0x02, 5),
+    "a": (0x03, 5),
+    "c": (0x04, 5),
+    "e": (0x05, 5),
+    "i": (0x06, 5),
+    "o": (0x07, 5),
+    "s": (0x08, 5),
+    "t": (0x09, 5),
+    " ": (0x14, 6),
+    "%": (0x15, 6),
+    "-": (0x16, 6),
+    ".": (0x17, 6),
+    "/": (0x18, 6),
+    "3": (0x19, 6),
+    "4": (0x1A, 6),
+    "5": (0x1B, 6),
+    "6": (0x1C, 6),
+    "7": (0x1D, 6),
+    "8": (0x1E, 6),
+    "9": (0x1F, 6),
+    "=": (0x20, 6),
+    "A": (0x21, 6),
+    "_": (0x22, 6),
+    "b": (0x23, 6),
+    "d": (0x24, 6),
+    "f": (0x25, 6),
+    "g": (0x26, 6),
+    "h": (0x27, 6),
+    "l": (0x28, 6),
+    "m": (0x29, 6),
+    "n": (0x2A, 6),
+    "p": (0x2B, 6),
+    "r": (0x2C, 6),
+    "u": (0x2D, 6),
+    ":": (0x5C, 7),
+}
+_HPACK_HUFFMAN_DECODE_TABLE: dict[tuple[int, int], str] = {
+    (code, bit_len): ch for ch, (code, bit_len) in _HPACK_HUFFMAN_SYMBOLS.items()
+}
+
+
+def encode_hpack_huffman(text: str) -> bytes:
+    """Encode an ASCII string using RFC 7541 Appendix B Huffman codes."""
+    acc = 0
+    acc_bits = 0
+    out = bytearray()
+    for ch in text:
+        sym = _HPACK_HUFFMAN_SYMBOLS.get(ch)
+        if sym is None:
+            raise ValueError(f"Unsupported character for minimal HPACK Huffman encoder: {ch!r}")
+        code, bit_len = sym
+        acc = (acc << bit_len) | code
+        acc_bits += bit_len
+        while acc_bits >= 8:
+            acc_bits -= 8
+            out.append((acc >> acc_bits) & 0xFF)
+            acc &= (1 << acc_bits) - 1
+    if acc_bits > 0:
+        pad_bits = 8 - acc_bits
+        out.append(((acc << pad_bits) | ((1 << pad_bits) - 1)) & 0xFF)
+    return bytes(out)
+
+
+def decode_hpack_huffman(data: bytes) -> str:
+    """Decode an RFC 7541 Appendix B Huffman-encoded HPACK string literal."""
+    out: list[str] = []
+    acc = 0
+    acc_bits = 0
+    max_code_len = max(bit_len for _, bit_len in _HPACK_HUFFMAN_DECODE_TABLE)
+
+    for byte in data:
+        for shift in range(7, -1, -1):
+            acc = (acc << 1) | ((byte >> shift) & 1)
+            acc_bits += 1
+            ch = _HPACK_HUFFMAN_DECODE_TABLE.get((acc, acc_bits))
+            if ch is not None:
+                out.append(ch)
+                acc = 0
+                acc_bits = 0
+            elif acc_bits > max_code_len:
+                return ""
+
+    if acc_bits > 0:
+        # RFC 7541 §5.2: trailing padding must be <= 7 bits and all 1s (EOS prefix).
+        eos_mask = (1 << acc_bits) - 1
+        if acc_bits >= 8 or acc != eos_mask:
+            return ""
+    return "".join(out)
+
+
+def _decode_hpack_int(data: bytes, pos: int, prefix_bits: int) -> tuple[int, int]:
+    """Decode an RFC 7541 §5.1 integer at ``pos`` with ``prefix_bits``."""
+    if pos >= len(data):
+        return 0, pos
+    mask = (1 << prefix_bits) - 1
+    value = data[pos] & mask
+    pos += 1
+    if value < mask:
+        return value, pos
+    shift = 0
+    while pos < len(data):
+        b = data[pos]
+        pos += 1
+        value += (b & 0x7F) << shift
+        if (b & 0x80) == 0:
+            break
+        shift += 7
+    return value, pos
+
+
+def _decode_hpack_str(data: bytes, pos: int) -> tuple[str, int]:
+    """Decode an RFC 7541 §5.2 string literal (raw or Huffman)."""
+    if pos >= len(data):
+        return "", pos
+    is_huffman = bool(data[pos] & 0x80)
+    str_len, pos = _decode_hpack_int(data, pos, 7)
+    end = min(len(data), pos + str_len)
+    raw = data[pos:end]
+    if is_huffman:
+        return decode_hpack_huffman(raw), end
+    return raw.decode("ascii", errors="ignore"), end
+
+
 def decode_status_from_hpack(hpack_bytes: bytes) -> int:
     """Extract HTTP status code integer from response HPACK block."""
-    status_map = {
-        0x80 | STATIC_INDEX_STATUS_200: 200,
-        0x80 | STATIC_INDEX_STATUS_204: 204,
-        0x80 | STATIC_INDEX_STATUS_206: 206,
-        0x80 | STATIC_INDEX_STATUS_304: 304,
-        0x80 | STATIC_INDEX_STATUS_400: 400,
-        0x80 | STATIC_INDEX_STATUS_404: 404,
-        0x80 | STATIC_INDEX_STATUS_500: 500,
+    if not hpack_bytes:
+        return 0
+
+    static_status_indices: dict[int, int] = {
+        STATIC_INDEX_STATUS_200: 200,
+        STATIC_INDEX_STATUS_204: 204,
+        STATIC_INDEX_STATUS_206: 206,
+        STATIC_INDEX_STATUS_304: 304,
+        STATIC_INDEX_STATUS_400: 400,
+        STATIC_INDEX_STATUS_404: 404,
+        STATIC_INDEX_STATUS_500: 500,
     }
-    for b in hpack_bytes:
-        if b in status_map:
-            return status_map[b]
+    status_name_indices = set(static_status_indices)
 
-    for i in range(len(hpack_bytes) - 4):
-        if hpack_bytes[i] in {0x08, 0x48, 0x58, 0x78}:
-            val_len = hpack_bytes[i + 1] & 0x7F
-            if val_len == 3:
-                raw_code = hpack_bytes[i + 2 : i + 5].decode("ascii", errors="ignore")
-                if raw_code.isdigit():
-                    return int(raw_code)
+    pos = 0
+    n = len(hpack_bytes)
+    while pos < n:
+        first = hpack_bytes[pos]
+        if first & 0x80:
+            # Indexed Header Field Representation (RFC 7541 §6.1)
+            idx, pos = _decode_hpack_int(hpack_bytes, pos, 7)
+            if idx in static_status_indices:
+                return static_status_indices[idx]
+        elif (first & 0xE0) == 0x20:
+            # Dynamic Table Size Update (RFC 7541 §6.3)
+            _, pos = _decode_hpack_int(hpack_bytes, pos, 5)
+        else:
+            # Literal Header Field: 0x40 (6-bit), 0x00/0x10 (4-bit)
+            prefix_bits = 6 if (first & 0xC0) == 0x40 else 4
+            name_idx, pos = _decode_hpack_int(hpack_bytes, pos, prefix_bits)
+            if name_idx == 0:
+                name, pos = _decode_hpack_str(hpack_bytes, pos)
+            else:
+                name = ":status" if name_idx in status_name_indices else ""
+            val, pos = _decode_hpack_str(hpack_bytes, pos)
+            if name == ":status" and len(val) == 3 and val.isdigit():
+                code = int(val)
+                if 100 <= code <= 599:
+                    return code
 
-    return 200
+    return 0
 
 
 async def _connect_h2(
@@ -225,11 +371,16 @@ async def _stage_h2_streams(
     headers: dict[str, str],
     body_bytes: bytes,
     stream_requests: list[dict[str, Any]] | None = None,
-) -> None:
-    """Pre-warm HTTP/2 connection with preface and open streams without END_STREAM."""
+) -> dict[int, bytes]:
+    """Pre-warm HTTP/2 connection with preface and open streams without END_STREAM.
+
+    Returns a mapping from ``stream_id`` to the withheld final byte (empty for
+    bodyless requests) to be flushed together in a single TCP segment.
+    """
     writer.write(H2_PREFACE + pack_h2_frame(FRAME_SETTINGS, 0x00, 0, b""))
     await writer.drain()
 
+    final_bytes_by_stream: dict[int, bytes] = {}
     for idx, sid in enumerate(stream_ids):
         if stream_requests and idx < len(stream_requests):
             s_req = stream_requests[idx]
@@ -257,10 +408,15 @@ async def _stage_h2_streams(
         )
         writer.write(pack_h2_frame(FRAME_HEADERS, FLAG_END_HEADERS, sid, h_block))
         if s_body:
-            writer.write(pack_h2_frame(FRAME_DATA, 0x00, sid, s_body))
+            if len(s_body) > 1:
+                writer.write(pack_h2_frame(FRAME_DATA, 0x00, sid, s_body[:-1]))
+            final_bytes_by_stream[sid] = s_body[-1:]
+        else:
+            final_bytes_by_stream[sid] = b""
 
     await writer.drain()
     await asyncio.sleep(0.04)
+    return final_bytes_by_stream
 
 
 async def _read_h2_responses(
@@ -351,7 +507,7 @@ async def execute_h2_single_packet_burst(
     stream_ids = [(2 * i) + 1 for i in range(bounded_n)]
 
     try:
-        await _stage_h2_streams(
+        final_bytes_by_stream = await _stage_h2_streams(
             writer,
             stream_ids,
             method,
@@ -362,10 +518,17 @@ async def execute_h2_single_packet_burst(
             stream_requests=stream_requests,
         )
 
-        # Single-Packet delivery: combine all final frames into one TCP buffer
+        # Single-Packet delivery: release final withheld byte + END_STREAM in one TCP buffer
         single_packet = bytearray()
         for sid in stream_ids:
-            single_packet.extend(pack_h2_frame(FRAME_DATA, FLAG_END_STREAM, sid, b""))
+            single_packet.extend(
+                pack_h2_frame(
+                    FRAME_DATA,
+                    FLAG_END_STREAM,
+                    sid,
+                    final_bytes_by_stream.get(sid, b""),
+                )
+            )
 
         t_release = time.perf_counter()
         writer.write(bytes(single_packet))
@@ -378,7 +541,9 @@ async def execute_h2_single_packet_burst(
     elapsed_ms = round((time.perf_counter() - t_release) * 1000.0, 2)
     completed_list: list[dict[str, Any]] = []
     for sid, s_rec in sorted(raw_responses.items()):
-        status = s_rec["status_code"] or (200 if len(s_rec["body"]) > 0 else 0)
+        status = s_rec["status_code"] or (
+            200 if s_rec["completed"] and len(s_rec["body"]) > 0 else 0
+        )
         preview = bytes(s_rec["body"]).decode("utf-8", errors="replace")[:240]
         completed_list.append(
             {

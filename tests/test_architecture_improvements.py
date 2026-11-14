@@ -117,7 +117,8 @@ def test_role_scoped_tool_filtering_enforces_separation_of_duties() -> None:
         role="auto",
     )
     rep_tools = {t.name for t in rep.tools}
-    assert "create_vulnerability_report" in rep_tools
+    assert "submit_vulnerability_candidate" in rep_tools
+    assert "create_vulnerability_report" not in rep_tools
     assert "create_agent" not in rep_tools
 
 

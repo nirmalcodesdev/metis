@@ -131,7 +131,7 @@ def build_encoded_id_variants(entity_type: str, raw_id: str) -> list[tuple[str, 
         decoded = base64.b64decode(padded, validate=True).decode("utf-8")
         if ":" in decoded or decoded.startswith("gid://"):
             variants.append(("decoded_inner", decoded.rsplit(":", 1)[-1].rsplit("/", 1)[-1]))
-    except Exception:  # noqa: BLE001, S110
+    except Exception:  # noqa: BLE001, S110  # nosec B110
         pass
 
     for prefix in (cap_type, norm_type, norm_type.upper()):
@@ -170,6 +170,15 @@ def clear_erg() -> None:
     with _erg_lock:
         _erg_storage.clear()
         _erg_relationships.clear()
+
+
+def get_erg_snapshot() -> dict[str, Any]:
+    """Return a thread-safe snapshot of recorded ERG entities and relationships."""
+    with _erg_lock:
+        return {
+            "entities": [dict(e) for e in _erg_storage.values()],
+            "relationships": [dict(r) for r in _erg_relationships],
+        }
 
 
 def hydrate_erg_from_disk(state_dir: Path) -> None:
@@ -758,7 +767,11 @@ def get_cross_principal_fk_candidates(
                     if str(v) != target_vid:
                         out[k] = (
                             int(target_vid)
-                            if (isinstance(v, int) and not isinstance(v, bool) and target_vid.isdigit())
+                            if (
+                                isinstance(v, int)
+                                and not isinstance(v, bool)
+                                and target_vid.isdigit()
+                            )
                             else target_vid
                         )
                         fk_subs.append(
@@ -799,4 +812,3 @@ def get_cross_principal_fk_candidates(
     if not fk_subs:
         return body, []
     return json.dumps(mutated), fk_subs
-

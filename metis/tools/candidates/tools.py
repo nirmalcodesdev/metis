@@ -20,7 +20,11 @@ from agents import RunContextWrapper, function_tool
 
 from metis.report.candidates import class_rejection_reason, get_global_candidate_registry
 from metis.tools.nullish import clean_optional
-from metis.tools.reporting.tool import _verify_http_exchange_ids
+from metis.tools.reporting.tool import (
+    _normalize_code_locations,
+    _validate_code_locations,
+    _verify_http_exchange_ids,
+)
 
 
 def _root_agent_id(coordinator: Any) -> str | None:
@@ -31,6 +35,51 @@ def _root_agent_id(coordinator: Any) -> str | None:
             if parent_id is None:
                 return str(agent_id)
     return None
+
+
+def _parent_agent_id(coordinator: Any, agent_id: str | None) -> str | None:
+    """Return the parent id for ``agent_id`` if recorded on ``coordinator``."""
+    if not agent_id:
+        return None
+    parent_of = getattr(coordinator, "parent_of", None)
+    if isinstance(parent_of, dict):
+        parent = parent_of.get(agent_id)
+        return str(parent) if parent is not None else None
+    return None
+
+
+def _format_candidate_message(
+    *,
+    candidate_id: str,
+    finder_label: str,
+    title: str,
+    finding_class: str,
+    payload: dict[str, Any],
+) -> str:
+    """Format the validation dispatch message including white-box patch metadata."""
+    lines = [
+        f"Finding candidate {candidate_id} submitted by {finder_label}: {title} "
+        f"(class={finding_class}). Spawn independent validation agent(s) "
+        "(role=validation) to reproduce it cleanly and answer the HumanReview gate "
+        f"before it is filed. The full payload is in the candidate registry under {candidate_id}."
+    ]
+    if payload.get("trace_summary"):
+        lines.append(f"Trace summary: {str(payload['trace_summary'])[:300]}")
+    locs = payload.get("code_locations") or []
+    patch_files = [
+        f"{loc.get('file')}:{loc.get('start_line')}"
+        for loc in locs
+        if isinstance(loc, dict) and loc.get("file") and loc.get("fix_after")
+    ]
+    if patch_files:
+        lines.append(f"Attached white-box patches for: {', '.join(patch_files)}")
+    if payload.get("remediation_steps"):
+        lines.append(f"Remediation steps: {str(payload['remediation_steps'])[:240]}")
+    if payload.get("fix_verification"):
+        lines.append(f"Fix verification: {str(payload['fix_verification'])[:240]}")
+    if payload.get("fix_pr_title"):
+        lines.append(f"Suggested PR title: {payload['fix_pr_title']}")
+    return "\n".join(lines)
 
 
 @function_tool(timeout=120, strict_mode=False)
@@ -58,6 +107,11 @@ async def submit_vulnerability_candidate(
     code_locations: list[dict[str, Any]] | None = None,
     http_exchange_ids: list[str] | None = None,
     confidence_rationale: str | None = None,
+    remediation_steps: str | None = None,
+    fix_verification: str | None = None,
+    fix_pr_title: str | None = None,
+    fix_pr_body: str | None = None,
+    trace_summary: str | None = None,
 ) -> str:
     """Submit a finding CANDIDATE for independent validation — do not file it yourself.
 
@@ -112,11 +166,16 @@ async def submit_vulnerability_candidate(
         method: HTTP method of the affected endpoint.
         cve: Bare CVE id, only when 100% certain.
         cwe: Bare CWE id (most specific child), only when certain.
-        code_locations: White-box source locations (``file``, ``line``,
-            ``code_before``, ``code_after``).
+        code_locations: White-box source locations (``file``, ``start_line``,
+            ``end_line``, ``snippet``, ``label``, ``fix_before``, ``fix_after``).
         http_exchange_ids: Caido exchange IDs proving the finding (from
             ``list_requests``). The validator must produce its OWN fresh ids
             on top of these.
+        remediation_steps: Concrete code/config changes needed to remediate the flaw.
+        fix_verification: How the proposed fix was (or should be) verified against the PoC.
+        fix_pr_title: Optional pull-request title for the white-box remediation patch.
+        fix_pr_body: Optional pull-request description for the white-box patch.
+        trace_summary: End-to-end static source-to-sink trace summary for static findings.
     """
     inner = ctx.context if isinstance(ctx.context, dict) else {}
     coordinator = inner.get("coordinator")
@@ -142,6 +201,24 @@ async def submit_vulnerability_candidate(
             default=str,
         )
 
+    normalized_locations = _normalize_code_locations(code_locations)
+    workspace_root = inner.get("workspace_root")
+    if normalized_locations and workspace_root is not None:
+        loc_errors = _validate_code_locations(
+            normalized_locations,
+            workspace_root=workspace_root,
+        )
+        if loc_errors:
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": "Validation failed",
+                    "errors": loc_errors,
+                },
+                ensure_ascii=False,
+                default=str,
+            )
+
     (
         http_exchange_ids,
         http_exchange_errors,
@@ -159,53 +236,66 @@ async def submit_vulnerability_candidate(
         )
 
     agent_name = inner.get("agent_name") if isinstance(inner.get("agent_name"), str) else None
+    payload: dict[str, Any] = {
+        "title": title_clean,
+        "description": description,
+        "impact": impact,
+        "target": target,
+        "technical_analysis": technical_analysis,
+        "poc_description": poc_description,
+        "poc_script_code": poc_script_code,
+        "evidence": evidence,
+        "assumptions": assumptions,
+        "counterevidence": counterevidence,
+        "confidence": confidence,
+        "confidence_rationale": clean_optional(confidence_rationale),
+        "severity_change_conditions": severity_change_conditions,
+        "fix_effort": clean_optional(fix_effort),
+        "cvss_breakdown": cvss_breakdown,
+        "finding_class": finding_class_clean,
+        "endpoint": clean_optional(endpoint),
+        "method": clean_optional(method),
+        "cve": clean_optional(cve),
+        "cwe": clean_optional(cwe),
+        "code_locations": normalized_locations
+        if normalized_locations is not None
+        else code_locations,
+        "http_exchange_ids": http_exchange_ids,
+        "remediation_steps": clean_optional(remediation_steps),
+        "fix_verification": clean_optional(fix_verification),
+        "fix_pr_title": clean_optional(fix_pr_title),
+        "fix_pr_body": clean_optional(fix_pr_body),
+        "trace_summary": clean_optional(trace_summary),
+    }
     registry = get_global_candidate_registry()
     candidate = registry.submit(
         finder_id=str(me),
         finder_name=agent_name,
-        payload={
-            "title": title_clean,
-            "description": description,
-            "impact": impact,
-            "target": target,
-            "technical_analysis": technical_analysis,
-            "poc_description": poc_description,
-            "poc_script_code": poc_script_code,
-            "evidence": evidence,
-            "assumptions": assumptions,
-            "counterevidence": counterevidence,
-            "confidence": confidence,
-            "confidence_rationale": clean_optional(confidence_rationale),
-            "severity_change_conditions": severity_change_conditions,
-            "fix_effort": clean_optional(fix_effort),
-            "cvss_breakdown": cvss_breakdown,
-            "finding_class": finding_class_clean,
-            "endpoint": clean_optional(endpoint),
-            "method": clean_optional(method),
-            "cve": clean_optional(cve),
-            "cwe": clean_optional(cwe),
-            "code_locations": code_locations,
-            "http_exchange_ids": http_exchange_ids,
-        },
+        payload=payload,
     )
 
+    msg_content = _format_candidate_message(
+        candidate_id=candidate["id"],
+        finder_label=str(agent_name or me),
+        title=title_clean,
+        finding_class=finding_class,
+        payload=payload,
+    )
     root_id = _root_agent_id(coordinator)
-    if root_id is not None and root_id != me:
+    parent_id = _parent_agent_id(coordinator, str(me))
+    dispatch_targets = [
+        target_id
+        for target_id in dict.fromkeys([root_id, parent_id])
+        if target_id is not None and target_id != str(me)
+    ]
+    for target_id in dispatch_targets:
         await coordinator.send(
-            root_id,
+            target_id,
             {
                 "from": str(me),
                 "type": "candidate",
                 "priority": "high",
-                "content": (
-                    f"Finding candidate {candidate['id']} submitted by "
-                    f"{agent_name or me}: {title_clean} "
-                    f"(class={finding_class}). Spawn independent validation "
-                    f"agent(s) (role=validation) to reproduce it cleanly and "
-                    f"answer the HumanReview gate before it is filed. The "
-                    f"full payload is in the candidate registry under "
-                    f"{candidate['id']}."
-                ),
+                "content": msg_content,
                 "candidate_id": candidate["id"],
             },
         )
@@ -290,7 +380,8 @@ async def reject_finding_candidate(
 
     finder_id = candidate.get("finder_id")
     root_id = _root_agent_id(coordinator)
-    for target in {root_id, finder_id} - {None, str(me)}:
+    parent_id = _parent_agent_id(coordinator, str(finder_id) if finder_id else None)
+    for target in {root_id, finder_id, parent_id} - {None, str(me)}:
         await coordinator.send(
             str(target),
             {

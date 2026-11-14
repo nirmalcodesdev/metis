@@ -30,7 +30,7 @@ _SLEEP_CMD_RE = re.compile(
 )
 _COMMENT_RE = re.compile(r"#[^\r\n]*$")
 _TMP_FILE_RE = re.compile(
-    r"/tmp/[a-zA-Z0-9_\-\.]+\.(?:html|txt|json|tmp|out|log|sh)"  # noqa: S108
+    r"/tmp/[a-zA-Z0-9_\-\.]+\.(?:html|txt|json|tmp|out|log|sh)"  # noqa: S108  # nosec B108
 )
 _CURL_NOISE_FLAGS_RE = re.compile(
     r"(?<=\s)-(?:[skvS]+)(?=\s|$)|\s--(?:silent|insecure|verbose)(?=\s|$)",
@@ -89,7 +89,7 @@ def normalize_command(cmd: str) -> str:
     s = _COMMENT_RE.sub("", s)
 
     # Normalize temporary output file paths like /tmp/m5.html, /tmp/s.html
-    s = _TMP_FILE_RE.sub("/tmp/NORM_FILE", s)  # noqa: S108
+    s = _TMP_FILE_RE.sub("/tmp/NORM_FILE", s)  # noqa: S108  # nosec B108
 
     # Normalize cosmetic curl flags (-s, -k, -v, --silent, --insecure, --verbose)
     s = _CURL_NOISE_FLAGS_RE.sub(" ", s)
@@ -130,32 +130,37 @@ def normalize_result_outcome(result: object, max_len: int = 250) -> str:
 
 def normalize_tool_action(tool_name: str, args: Any) -> str:
     """Compute a canonical signature for a tool invocation."""
+    parsed_args = args
+    if isinstance(args, str):
+        stripped = args.strip()
+        if stripped.startswith("{"):
+            try:
+                loaded = json.loads(stripped)
+                if isinstance(loaded, dict):
+                    parsed_args = loaded
+            except (json.JSONDecodeError, TypeError):
+                parsed_args = args
+
     if tool_name == "exec_command":
         cmd = ""
-        if isinstance(args, dict):
-            cmd = str(args.get("cmd") or "")
-        elif isinstance(args, str):
-            try:
-                parsed = json.loads(args)
-                cmd = str(parsed.get("cmd") or "") if isinstance(parsed, dict) else args
-            except (json.JSONDecodeError, TypeError):
-                cmd = args
-        elif hasattr(args, "cmd"):
-            cmd = str(args.cmd or "")
+        if isinstance(parsed_args, dict):
+            cmd = str(parsed_args.get("cmd") or parsed_args.get("command") or "")
+        elif isinstance(parsed_args, str):
+            cmd = parsed_args
+        elif hasattr(parsed_args, "cmd"):
+            cmd = str(parsed_args.cmd or "")
         return f"exec_command::{normalize_command(cmd)}"
 
     # For other tools, serialize normalized arguments
-    if isinstance(args, dict):
+    if isinstance(parsed_args, dict):
         filtered = {
-            k: v
-            for k, v in args.items()
-            if k not in ("session_id", "call_id", "timestamp")
+            k: v for k, v in parsed_args.items() if k not in ("session_id", "call_id", "timestamp")
         }
         args_str = json.dumps(filtered, sort_keys=True, default=str)
-    elif isinstance(args, str):
-        args_str = args.strip()
+    elif isinstance(parsed_args, str):
+        args_str = parsed_args.strip()
     else:
-        args_str = str(args)
+        args_str = str(parsed_args)
 
     return f"{tool_name}::{args_str}"
 
@@ -189,11 +194,8 @@ class StallTracker:
         outcome_sig = normalize_result_outcome(result)
 
         history = self._agent_histories[agent_id]
-        if (
-            call_id
-            and history
-            and history[-1].call_id == call_id
-            and history[-1].action_sig == action_sig
+        if call_id and any(
+            rec.call_id == call_id and rec.action_sig == action_sig for rec in history
         ):
             return self.get_repeat_count(agent_id, tool_name, args)
 
@@ -288,9 +290,7 @@ class StallTracker:
             "Do NOT resend this payload."
         )
 
-    def get_warning_message(
-        self, tool_name: str, args: Any, count: int, outcome_sig: str
-    ) -> str:
+    def get_warning_message(self, tool_name: str, args: Any, count: int, outcome_sig: str) -> str:
         """Generate an advisory warning before hard rejection."""
         action_sig = normalize_tool_action(tool_name, args)
         return (

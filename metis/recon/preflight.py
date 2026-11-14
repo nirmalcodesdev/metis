@@ -7,8 +7,10 @@ agents spend turn budget on exploratory grep/find commands.
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import re
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -99,11 +101,38 @@ _AUTH_GUARD_RE = re.compile(
     r"@login_required|@permission_required|@requires_auth|@jwt_required|"
     r"Depends\(\s*[\w.]*(?:auth|user|admin|token|permission|role)[\w.]*\s*\)|"
     r"permission_classes\s*=|"
-    r"\b(?:requireAuth|isAuthenticated|verifyToken|authenticate|checkPermission|ensureAdmin|authMiddleware)\b|"
-    r"@PreAuthorize|@Secured|@RolesAllowed"
+    r"\b(?:requireAuth|isAuthenticated|verifyToken|authenticate|checkPermission|ensureAdmin|authMiddleware|current_user)\b|"
+    r"@PreAuthorize|@Secured|@RolesAllowed|@UseGuards|\[Authorize\b|LoginRequiredMixin"
     r")",
     re.IGNORECASE,
 )
+
+_CLASS_GUARD_RE = re.compile(
+    r"(?:@UseGuards\s*\(|@PreAuthorize\s*\(|@Secured\s*\(|@RolesAllowed\s*\(|"
+    r"\[Authorize\b|LoginRequiredMixin|permission_classes\s*=)",
+    re.IGNORECASE,
+)
+
+_ROUTER_GUARD_RE = re.compile(
+    r"(?:APIRouter\s*\([^)]*dependencies\s*=\s*\[[^\]]*Depends\(|"
+    r"include_router\s*\([^)]*dependencies\s*=\s*\[[^\]]*Depends\(|"
+    r"\b(?:app|router|api|group)\.(?:use|Use)\s*\([^)]*(?:auth|jwt|passport|protect|requireAuth|verifyToken|session)|"
+    r"^permission_classes\s*=\s*\[[^\]]*IsAuthenticated)",
+    re.IGNORECASE | re.MULTILINE | re.DOTALL,
+)
+
+_STATIC_LITERAL_ARG_RE = re.compile(
+    r"\(\s*(?:(?:['\"][^'\"{}%$]*['\"]|\[\s*(?:['\"][^'\"{}%$]*['\"]\s*,?\s*)+\])\s*(?:,\s*(?:check|shell\s*=\s*False)[^)]*)?)?\s*\)\s*;?$"
+)
+
+_FUNC_DEF_RE = re.compile(
+    r"(?:^(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(|"
+    r"^(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_]\w*)\s*\(|"
+    r"^(?:public|private|protected|internal)?\s*(?:static\s+)?(?:async\s+)?[\w<>\[\],\s]+\s+([A-Za-z_]\w*)\s*\(|"
+    r"^func\s+(?:\([^)]+\)\s*)?([A-Za-z_]\w*)\s*\()"
+)
+
+_CALL_TOKEN_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
 
 _OBJECT_ID_PARAM_RE = re.compile(
     r"(?:\{[a-zA-Z0-9_]*(?:id|uuid|slug|key|user|account|org|tenant)[a-zA-Z0-9_]*\}|"
@@ -184,6 +213,8 @@ class RouteEntry:
     path: str
     auth_guard_detected: bool
     has_object_id_param: bool
+    guard_scope: str = "none"
+    handler_name: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -196,6 +227,9 @@ class SinkEntry:
     cwe: str
     severity_weight: int
     snippet: str
+    enclosing_function: str | None = None
+    is_tainted: bool = True
+    call_chain: list[str] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -296,12 +330,98 @@ def _route_handler_window(lines: list[str], route_line_idx: int) -> str:
     return "\n".join(window)
 
 
+def _extract_handler_name(lines: list[str], route_line_idx: int) -> str | None:
+    """Return the handler function/method name defined right after ``route_line_idx``."""
+    zero_idx = route_line_idx - 1
+    for fwd in range(zero_idx, min(len(lines), zero_idx + 8)):
+        cur = lines[fwd].strip()
+        m = _FUNC_DEF_RE.match(cur)
+        if m:
+            for grp in m.groups():
+                if grp:
+                    return grp
+    return None
+
+
+def _check_receiver_guard(recv: str, file_text: str) -> tuple[bool, str] | None:
+    """Check whether a named router receiver carries router-level auth guards."""
+    escaped = re.escape(recv)
+    decl_match = re.search(
+        rf"\b{escaped}\s*=\s*APIRouter\s*\(([^)]*)\)",
+        file_text,
+        re.DOTALL,
+    )
+    if decl_match is not None:
+        args_body = decl_match.group(1)
+        if "Depends(" in args_body and "dependencies" in args_body:
+            return True, "router"
+        include_re = (
+            rf"\binclude_router\s*\(\s*{escaped}\b"
+            r"[^)]*dependencies\s*=\s*\[[^\]]*Depends\("
+        )
+        if re.search(include_re, file_text, re.DOTALL):
+            return True, "router"
+        return False, "none"
+    use_re = (
+        rf"\b{escaped}\.(?:use|Use)\s*\([^)]*"
+        r"(?:auth|jwt|passport|protect|requireAuth|verifyToken|session)"
+    )
+    if re.search(use_re, file_text, re.IGNORECASE):
+        return True, "router"
+    return None
+
+
+def _detect_guard_scope(
+    lines: list[str],
+    route_line_idx: int,
+    window_text: str,
+    file_text: str,
+    route_line: str,
+) -> tuple[bool, str]:
+    """Classify auth guard detection as route, class, router, or none."""
+    if _AUTH_GUARD_RE.search(window_text):
+        return True, "route"
+
+    # Class-level guard check (scan upward within 40 lines up to preceding class header).
+    zero_idx = route_line_idx - 1
+    class_start = max(0, zero_idx - 40)
+    class_slice = "\n".join(lines[class_start:zero_idx])
+    if _CLASS_GUARD_RE.search(class_slice):
+        return True, "class"
+
+    # Check router receiver name (e.g. `@admin_router.get(...)` or `adminRouter.post(...)`).
+    recv_match = re.search(
+        r"(?:@|\b)([A-Za-z_]\w*)\.(?:get|post|put|delete|patch|route|all)\s*\(",
+        route_line,
+        re.IGNORECASE,
+    )
+    if recv_match:
+        guard = _check_receiver_guard(recv_match.group(1), file_text)
+        if guard is not None:
+            return guard
+
+    if _ROUTER_GUARD_RE.search(file_text):
+        return True, "router"
+
+    return False, "none"
+
+
+def _is_constant_literal_sink(line: str) -> bool:
+    """Return True when a sink call receives only static string literals."""
+    stripped = line.strip()
+    if "shell=True" in stripped or "f'" in stripped or 'f"' in stripped or "${" in stripped:
+        return False
+    return bool(_STATIC_LITERAL_ARG_RE.search(stripped))
+
+
 def _extract_routes_and_sinks_from_file(
     rel_file: str,
     lines: list[str],
+    file_text: str = "",
 ) -> tuple[list[RouteEntry], list[SinkEntry]]:
     routes: list[RouteEntry] = []
     sinks: list[SinkEntry] = []
+    full_text = file_text or "\n".join(lines)
 
     for idx, line in enumerate(lines, start=1):
         stripped = line.strip()
@@ -318,8 +438,11 @@ def _extract_routes_and_sinks_from_file(
                     method = _normalize_method(kind, match.group(1))
                     route_path = match.group(2)
                 window_text = _route_handler_window(lines, idx)
-                auth_detected = bool(_AUTH_GUARD_RE.search(window_text))
+                auth_detected, guard_scope = _detect_guard_scope(
+                    lines, idx, window_text, full_text, line
+                )
                 has_obj_id = bool(_OBJECT_ID_PARAM_RE.search(route_path))
+                handler_name = _extract_handler_name(lines, idx)
                 routes.append(
                     RouteEntry(
                         file=rel_file,
@@ -328,6 +451,8 @@ def _extract_routes_and_sinks_from_file(
                         path=route_path,
                         auth_guard_detected=auth_detected,
                         has_object_id_param=has_obj_id,
+                        guard_scope=guard_scope,
+                        handler_name=handler_name,
                     )
                 )
 
@@ -340,7 +465,9 @@ def _extract_routes_and_sinks_from_file(
                 win_start = max(0, idx - 2)
                 win_end = min(len(lines), idx + 15)
                 window_text = "\n".join(lines[win_start:win_end])
-                auth_detected = bool(_AUTH_GUARD_RE.search(window_text))
+                auth_detected, guard_scope = _detect_guard_scope(
+                    lines, idx, window_text, full_text, line
+                )
                 has_obj_id = "[" in route_path and "]" in route_path
                 routes.append(
                     RouteEntry(
@@ -350,14 +477,17 @@ def _extract_routes_and_sinks_from_file(
                         path=route_path,
                         auth_guard_detected=auth_detected,
                         has_object_id_param=has_obj_id,
+                        guard_scope=guard_scope,
+                        handler_name=method,
                     )
                 )
 
-        # Check dangerous sinks
+        # Check dangerous sinks (skip purely static literal calls)
         for category, cwe, weight, sink_re in _SINK_PATTERNS:
             if sink_re.search(line):
-                # Skip safe yaml.load with SafeLoader
                 if category == "deserialization" and "yaml.load" in line and "SafeLoader" in line:
+                    continue
+                if _is_constant_literal_sink(line):
                     continue
                 sinks.append(
                     SinkEntry(
@@ -371,6 +501,155 @@ def _extract_routes_and_sinks_from_file(
                 )
 
     return routes, sinks
+
+
+@dataclasses.dataclass(frozen=True)
+class _FunctionSymbol:
+    file: str
+    name: str
+    start_line: int
+    end_line: int
+    callees: frozenset[str]
+
+
+def _extract_python_functions(rel_file: str, text: str) -> list[_FunctionSymbol]:
+    try:
+        tree = ast.parse(text, filename=rel_file)
+    except SyntaxError:
+        return []
+    symbols: list[_FunctionSymbol] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            callees: set[str] = set()
+            for child in ast.walk(node):
+                if isinstance(child, ast.Call):
+                    if isinstance(child.func, ast.Name):
+                        callees.add(child.func.id)
+                    elif isinstance(child.func, ast.Attribute):
+                        callees.add(child.func.attr)
+            symbols.append(
+                _FunctionSymbol(
+                    file=rel_file,
+                    name=node.name,
+                    start_line=node.lineno,
+                    end_line=getattr(node, "end_lineno", None) or node.lineno,
+                    callees=frozenset(callees),
+                )
+            )
+    return symbols
+
+
+def _extract_generic_functions(rel_file: str, lines: list[str]) -> list[_FunctionSymbol]:
+    symbols: list[_FunctionSymbol] = []
+    headers: list[tuple[str, int]] = []
+    for idx, line in enumerate(lines, start=1):
+        m = _FUNC_DEF_RE.match(line.strip())
+        if m:
+            fn_name = next((g for g in m.groups() if g), None)
+            if fn_name:
+                headers.append((fn_name, idx))
+    for i, (fn_name, start_line) in enumerate(headers):
+        end_line = (headers[i + 1][1] - 1) if i + 1 < len(headers) else len(lines)
+        body_text = "\n".join(lines[start_line - 1 : end_line])
+        callees = frozenset(_CALL_TOKEN_RE.findall(body_text)) - {fn_name}
+        symbols.append(
+            _FunctionSymbol(
+                file=rel_file,
+                name=fn_name,
+                start_line=start_line,
+                end_line=end_line,
+                callees=callees,
+            )
+        )
+    return symbols
+
+
+def _extract_functions(rel_file: str, text: str, lines: list[str]) -> list[_FunctionSymbol]:
+    if rel_file.endswith(".py"):
+        py_syms = _extract_python_functions(rel_file, text)
+        if py_syms:
+            return py_syms
+    return _extract_generic_functions(rel_file, lines)
+
+
+def _trace_sink_call_chain(
+    sink_category: str,
+    enc_fn: _FunctionSymbol,
+    routes_by_handler: dict[tuple[str, str], RouteEntry],
+    callers_by_callee: dict[str, list[_FunctionSymbol]],
+) -> list[str]:
+    """Slice backward up to 3 hops from ``enc_fn`` to find a reaching HTTP route."""
+    direct_route = routes_by_handler.get((enc_fn.file, enc_fn.name))
+    if direct_route is not None:
+        return [
+            f"{direct_route.method} {direct_route.path} ({enc_fn.name})",
+            sink_category,
+        ]
+
+    queue: deque[tuple[_FunctionSymbol, list[str]]] = deque([(enc_fn, [enc_fn.name])])
+    visited = {(enc_fn.file, enc_fn.name)}
+    while queue:
+        cur_fn, path_names = queue.popleft()
+        if len(path_names) >= 4:
+            continue
+        for caller in callers_by_callee.get(cur_fn.name, []):
+            key = (caller.file, caller.name)
+            if key in visited:
+                continue
+            visited.add(key)
+            next_path = [caller.name, *path_names]
+            caller_route = routes_by_handler.get(key)
+            if caller_route is not None:
+                return [
+                    f"{caller_route.method} {caller_route.path} ({caller.name})",
+                    *path_names,
+                    sink_category,
+                ]
+            queue.append((caller, next_path))
+    return [enc_fn.name, sink_category]
+
+
+def _enrich_sinks_with_call_chains(
+    routes: list[RouteEntry],
+    sinks: list[SinkEntry],
+    functions_by_file: dict[str, list[_FunctionSymbol]],
+) -> list[SinkEntry]:
+    """Map each sink to its enclosing function and slice backward to HTTP routes."""
+    if not sinks or not functions_by_file:
+        return sinks
+
+    all_funcs = [fn for fns in functions_by_file.values() for fn in fns]
+    known_names = {fn.name for fn in all_funcs}
+    callers_by_callee: dict[str, list[_FunctionSymbol]] = {}
+    for fn in all_funcs:
+        for callee in fn.callees:
+            if callee in known_names:
+                callers_by_callee.setdefault(callee, []).append(fn)
+
+    routes_by_handler = {(r.file, r.handler_name): r for r in routes if r.handler_name}
+
+    enriched: list[SinkEntry] = []
+    for sink in sinks:
+        file_funcs = [
+            fn
+            for fn in functions_by_file.get(sink.file, [])
+            if fn.start_line <= sink.line <= fn.end_line
+        ]
+        # Prefer innermost enclosing function if nested functions exist.
+        enc_fn = min(file_funcs, key=lambda fn: fn.end_line - fn.start_line) if file_funcs else None
+        if enc_fn is None:
+            enriched.append(sink)
+            continue
+
+        chain = _trace_sink_call_chain(sink.category, enc_fn, routes_by_handler, callers_by_callee)
+        enriched.append(
+            dataclasses.replace(
+                sink,
+                enclosing_function=enc_fn.name,
+                call_chain=chain,
+            )
+        )
+    return enriched
 
 
 def _generate_hypothesis_seeds(
@@ -427,10 +706,12 @@ def _generate_hypothesis_seeds(
                     )
                 )
 
-    # 2. Prioritize sinks, boosting priority when located in a file that also defines HTTP routes
+    # 2. Prioritize sinks, boosting priority when reachable from an HTTP route
     for sink in sinks:
         in_route_file = sink.file in routes_by_file
-        score = sink.severity_weight * 8 + (15 if in_route_file else 0)
+        route_reachable = in_route_file or any(" /" in step for step in sink.call_chain)
+        score = sink.severity_weight * 8 + (15 if route_reachable else 0)
+        chain_note = f" Call chain: {' -> '.join(sink.call_chain)}." if sink.call_chain else ""
         seeds.append(
             HypothesisSeed(
                 title=f"Potential {sink.category} sink ({sink.cwe}) in {sink.file}:{sink.line}",
@@ -440,10 +721,11 @@ def _generate_hypothesis_seeds(
                 rationale=(
                     f"Sink `{sink.snippet}` detected"
                     + (
-                        " inside an HTTP route module."
-                        if in_route_file
+                        " along an HTTP route path."
+                        if route_reachable
                         else "; trace caller reachability from external inputs."
                     )
+                    + chain_note
                 ),
                 file=sink.file,
                 line=sink.line,
@@ -464,6 +746,7 @@ def index_workspace(
     files = _iter_source_files(root, max_files=max_files)
     all_routes: list[RouteEntry] = []
     all_sinks: list[SinkEntry] = []
+    functions_by_file: dict[str, list[_FunctionSymbol]] = {}
 
     for file_path in files:
         rel_file = file_path.relative_to(root).as_posix()
@@ -472,10 +755,14 @@ def index_workspace(
         except OSError:
             continue
         lines = text.splitlines()
-        routes, sinks = _extract_routes_and_sinks_from_file(rel_file, lines)
+        routes, sinks = _extract_routes_and_sinks_from_file(rel_file, lines, file_text=text)
         all_routes.extend(routes)
         all_sinks.extend(sinks)
+        funcs = _extract_functions(rel_file, text, lines)
+        if funcs:
+            functions_by_file[rel_file] = funcs
 
+    all_sinks = _enrich_sinks_with_call_chains(all_routes, all_sinks, functions_by_file)
     seeds = _generate_hypothesis_seeds(all_routes, all_sinks)
     return WorkspaceIndex(
         scanned_files=len(files),
@@ -503,17 +790,21 @@ def format_preflight_summary(
     if index.routes:
         parts.append("  Discovered HTTP Routes (top entries):")
         for route in index.routes[:max_routes]:
-            guard = "guarded" if route.auth_guard_detected else "NO_GUARD_DETECTED"
+            guard = (
+                f"guarded:{route.guard_scope}" if route.auth_guard_detected else "NO_GUARD_DETECTED"
+            )
             id_flag = " [ID_PARAM]" if route.has_object_id_param else ""
             parts.append(
                 f"    - {route.method} {route.path} ({route.file}:{route.line}) [{guard}]{id_flag}"
             )
     if index.sinks:
         parts.append("  Discovered Dangerous Sinks (top entries):")
-        parts.extend(
-            f"    - [{sink.cwe} / {sink.category}] {sink.file}:{sink.line} -> `{sink.snippet}`"
-            for sink in index.sinks[:max_sinks]
-        )
+        for sink in index.sinks[:max_sinks]:
+            chain_str = f" chain={' -> '.join(sink.call_chain)}" if sink.call_chain else ""
+            parts.append(
+                f"    - [{sink.cwe} / {sink.category}] "
+                f"{sink.file}:{sink.line} -> `{sink.snippet}`{chain_str}"
+            )
     if index.hypothesis_seeds:
         parts.append("  Top Prioritized Hypotheses:")
         parts.extend(

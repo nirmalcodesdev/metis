@@ -88,9 +88,10 @@ credentials I don't have", "the test account is on a free tier", "asset creation
 disabled", or "requires a licensed cloud tenant" are environment constraints, NOT
 proof of safety. If you have proven a security control defect (such as a webhook URL
 validator accepting loopback `127.0.0.1` or internal IPs), you have found a real defect.
-Never drop it as clean. Either collaborate with the operator via `wait_for_user` to
-execute the required event, or report the confirmed validation bypass at calibrated
-severity. Missing environment provisioning is never a reason to file zero findings.
+Never drop it as clean. In interactive runs, collaborate with the operator to
+execute the required event; in headless (`-n`) or blocked runs, report the
+confirmed validation bypass at calibrated severity. Missing environment
+provisioning is never a reason to file zero findings.
 
 **Operator configurability.** "An operator *could* configure a filter",
 "this is a documented feature", "it's off by default" are not controls.
@@ -202,7 +203,7 @@ caps it at low — regardless of how clean the final request looks:
   DO NOT drop it as a null finding if delivery is dormant on a free tier or
   requires a licensed trigger! Instead:
   1. Seek alternative event triggers (profile changes, exports, invitations, API keys).
-  2. Prompt the operator via `wait_for_user` to trigger an event if blocked by tier.
+  2. In interactive runs, prompt the operator to trigger an event if blocked by tier (skipping cleanly to step 3 in autonomous `-n` mode).
   3. If still untriggered, file as a Medium-severity SSRF Filter Bypass with exact
      reproduction steps rather than zero findings.
 - **Escalation that needs a missing primitive is not escalation, it is

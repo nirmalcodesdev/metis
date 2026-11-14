@@ -171,9 +171,7 @@ class SurfaceModel:
 
     def route_paths_text(self) -> str:
         with self._lock:
-            return " ".join(
-                f"{rec['method']} {rec['url']}" for rec in self.routes.values()
-            )
+            return " ".join(f"{rec['method']} {rec['url']}" for rec in self.routes.values())
 
     def spec_paths_text(self) -> str:
         with self._lock:
@@ -342,25 +340,80 @@ def surface_gate_error(gaps: Mapping[str, Any]) -> str | None:
     )
 
 
+_HTTP_VERBS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"})
+
+
+def _parse_surface_item(item: tuple[str, str] | str) -> tuple[str | None, str, str]:
+    """Return ``(method_or_None, normalized_path, raw_str)`` for a crawled or covered item."""
+    if isinstance(item, tuple):
+        raw_method, raw_url = item
+        path = urlsplit(normalize_url(raw_url)).path if raw_url else ""
+        # Preserve tuple caller behavior as method-agnostic unless method strings are used
+        _ = raw_method
+        return None, path, str(raw_url or "")
+
+    text = str(item or "").strip()
+    if not text:
+        return None, "", ""
+    parts = text.split(None, 1)
+    method: str | None = None
+    target = text
+    if len(parts) == 2 and parts[0].upper() in _HTTP_VERBS:
+        method = parts[0].upper()
+        target = parts[1].strip()
+    path = (
+        urlsplit(normalize_url(target)).path
+        if "://" in target
+        else "/" + target.split("?", 1)[0].strip().lstrip("/")
+    )
+    if len(path) > 1:
+        path = path.rstrip("/") or "/"
+    return method, path, text
+
+
 def compute_surface_gaps(
     spec_endpoints: Mapping[str, Mapping[str, Any]],
-    crawled: Iterable[tuple[str, str]],
+    crawled: Iterable[tuple[str, str] | str],
+    *,
+    covered_surfaces: Iterable[str] | None = None,
 ) -> dict[str, Any]:
-    """Declared operations never exercised by any observed request.
+    """Declared operations never exercised by any observed request or coverage entry.
 
-    Matching is deliberately generous (path-template match, method-agnostic):
-    a false "tested" is a testing-coverage question, while a false "missing"
-    would force pointless work. ``crawled`` is ``(method, url)`` pairs.
+    Supports both ``(method, url)`` pairs from proxy sitemap history and
+    ``"METHOD /path"`` / ``"/path"`` strings, as well as explicit
+    ``record_coverage`` surface strings in ``covered_surfaces``.
     """
-    crawled_paths = [urlsplit(normalize_url(url)).path for _, url in crawled if url]
+    observed = [_parse_surface_item(entry) for entry in crawled if entry]
+    covered_entries = [
+        _parse_surface_item(surface) for surface in (covered_surfaces or ()) if surface
+    ]
+    all_observed = observed + covered_entries
+
     missing: list[dict[str, Any]] = []
     total = len(spec_endpoints)
     covered = 0
     for key, spec in spec_endpoints.items():
         template = str(spec.get("path") or "")
-        hit = any(
-            concrete_path_matches_template(path, template) for path in crawled_paths
-        ) if template else False
+        spec_method = str(spec.get("method") or "GET").upper()
+        hit = False
+        if template:
+            for obs_method, obs_path, obs_raw in all_observed:
+                if (
+                    obs_method is not None
+                    and spec_method not in {"ANY", "*"}
+                    and obs_method != spec_method
+                ):
+                    continue
+                if obs_path and (
+                    concrete_path_matches_template(obs_path, template)
+                    or concrete_path_matches_template(template, obs_path)
+                    or obs_path == template
+                ):
+                    hit = True
+                    break
+                if obs_raw and template in obs_raw:
+                    hit = True
+                    break
         if hit:
             covered += 1
         else:

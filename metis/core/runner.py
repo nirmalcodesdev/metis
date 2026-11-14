@@ -46,6 +46,7 @@ from metis.core.inputs import (
 )
 from metis.core.paths import run_dir_for, runtime_state_dir
 from metis.core.sessions import open_agent_session
+from metis.core.stall_detector import get_global_stall_tracker
 from metis.report.state import get_global_report_state
 from metis.runtime import session_manager
 from metis.telemetry import set_scan_phase
@@ -449,6 +450,7 @@ async def run_metis_scan(
         )
     else:
         root_id = uuid.uuid4().hex[:8]
+        get_global_stall_tracker().clear()
 
     logger.info("Bringing up sandbox session for scan %s", scan_id)
     set_scan_phase("sandbox_init")
@@ -484,13 +486,9 @@ async def run_metis_scan(
     if scan_config.get("interactive_auth"):
         targets = scan_config.get("targets") or []
         first_target = targets[0] if targets else {}
-        target_details = (
-            first_target.get("details") or {} if isinstance(first_target, dict) else {}
-        )
+        target_details = first_target.get("details") or {} if isinstance(first_target, dict) else {}
         t_url = (
-            target_details.get("target_url")
-            or target_details.get("domain")
-            or "http://localhost"
+            target_details.get("target_url") or target_details.get("domain") or "http://localhost"
         )
         login_url = scan_config.get("login_url") or t_url
         novnc_port = int(scan_config.get("novnc_port") or 6080)

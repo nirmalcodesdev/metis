@@ -32,9 +32,7 @@ _DYNAMIC_TOKEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     # ISO-8601 timestamps
     (
-        re.compile(
-            r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b"
-        ),
+        re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b"),
         "<TIMESTAMP>",
     ),
     # 10-digit or 13-digit Unix epoch timestamps
@@ -52,18 +50,14 @@ _GROUND_TRUTH_SIGNATURES: dict[str, tuple[re.Pattern[str], ...]] = {
         re.compile(r"\[(?:fonts|extensions|mci extensions)\]", re.IGNORECASE),
         re.compile(r"for 16-bit app support", re.IGNORECASE),
     ),
-    "proc_self_environ": (
-        re.compile(r"(?:PATH|HOME|HOSTNAME|USER|PWD)=[^\x00\r\n]+"),
-    ),
+    "proc_self_environ": (re.compile(r"(?:PATH|HOME|HOSTNAME|USER|PWD)=[^\x00\r\n]+"),),
     "cloud_metadata": (
         re.compile(
             r"(?:ami-id|instance-id|iam/security-credentials|computeMetadata|Metadata-Flavor|"
             r"AccessKeyId|SecretAccessKey|Token)"
         ),
     ),
-    "private_key": (
-        re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"),
-    ),
+    "private_key": (re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"),),
 }
 
 _VOLATILE_JSON_KEYS: frozenset[str] = frozenset(
@@ -100,9 +94,7 @@ def _mask_json_ast(data: Any) -> Any:
         masked: dict[str, Any] = {}
         for k in sorted(data.keys()):
             k_lower = str(k).lower()
-            if any(
-                vkey == k_lower or k_lower.endswith(f"_{vkey}") for vkey in _VOLATILE_JSON_KEYS
-            ):
+            if any(vkey == k_lower or k_lower.endswith(f"_{vkey}") for vkey in _VOLATILE_JSON_KEYS):
                 masked[k] = "<VOLATILE_KEY>"
             else:
                 masked[k] = _mask_json_ast(data[k])
@@ -142,6 +134,37 @@ def _text_similarity(a: str, b: str) -> float:
     return round(difflib.SequenceMatcher(None, a, b).ratio(), 4)
 
 
+def _extract_differential_windows(
+    baseline: str,
+    true_resp: str,
+    false_resp: str,
+    *,
+    context_chars: int = 12,
+) -> tuple[str, str, str]:
+    """Strip common prefix and suffix shared across large HTML/JSON templates."""
+    min_len = min(len(baseline), len(true_resp), len(false_resp))
+    prefix_len = 0
+    while prefix_len < min_len and (
+        baseline[prefix_len] == true_resp[prefix_len] == false_resp[prefix_len]
+    ):
+        prefix_len += 1
+
+    max_suffix = min_len - prefix_len
+    suffix_len = 0
+    while suffix_len < max_suffix and (
+        baseline[len(baseline) - 1 - suffix_len]
+        == true_resp[len(true_resp) - 1 - suffix_len]
+        == false_resp[len(false_resp) - 1 - suffix_len]
+    ):
+        suffix_len += 1
+
+    start = max(0, prefix_len - context_chars)
+    b_end = min(len(baseline), max(start, len(baseline) - suffix_len + context_chars))
+    t_end = min(len(true_resp), max(start, len(true_resp) - suffix_len + context_chars))
+    f_end = min(len(false_resp), max(start, len(false_resp) - suffix_len + context_chars))
+    return baseline[start:b_end], true_resp[start:t_end], false_resp[start:f_end]
+
+
 def evaluate_boolean_differential(
     *,
     baseline_status: int,
@@ -168,6 +191,22 @@ def evaluate_boolean_differential(
     sim_base_false = _text_similarity(norm_base, norm_false)
     sim_true_false = _text_similarity(norm_true, norm_false)
 
+    res_sim_true_false = sim_true_false
+    residual_diverges = False
+    if len(norm_base) >= 300:
+        res_base, res_true, res_false = _extract_differential_windows(
+            norm_base, norm_true, norm_false
+        )
+        res_sim_base_true = _text_similarity(res_base, res_true)
+        res_sim_base_false = _text_similarity(res_base, res_false)
+        res_sim_true_false = _text_similarity(res_true, res_false)
+        residual_diverges = bool(
+            sim_base_true >= 0.95
+            and res_sim_base_true >= 0.80
+            and res_sim_true_false <= 0.70
+            and (res_sim_base_true - res_sim_base_false) >= 0.20
+        )
+
     status_matches_true = baseline_status == true_status
     status_differs_false = true_status != false_status
 
@@ -176,7 +215,7 @@ def evaluate_boolean_differential(
         sim_base_true >= 0.85
         and sim_true_false <= 0.78
         and (sim_base_true - sim_base_false) >= 0.15
-    )
+    ) or residual_diverges
     status_diverges = status_matches_true and status_differs_false and sim_base_true >= 0.70
 
     is_verified = bool(status_matches_true and (body_diverges or status_diverges))
@@ -187,9 +226,9 @@ def evaluate_boolean_differential(
             f"3-way boolean oracle confirmed: Baseline ({baseline_status}) and "
             f"True ({true_status}) align (similarity={sim_base_true:.2f}), while "
             f"False ({false_status}) diverges (true_vs_false={sim_true_false:.2f}, "
-            f"base_vs_false={sim_base_false:.2f})."
+            f"residual_true_vs_false={res_sim_true_false:.2f}, base_vs_false={sim_base_false:.2f})."
         )
-    elif sim_true_false > 0.92 and true_status == false_status:
+    elif sim_true_false > 0.92 and not residual_diverges and true_status == false_status:
         verdict = "rejected_no_differential"
         reason = (
             f"True and False probes returned nearly identical responses "
@@ -200,7 +239,7 @@ def evaluate_boolean_differential(
         reason = (
             f"True condition did not cleanly match baseline or separate from False "
             f"(sim_base_true={sim_base_true:.2f}, sim_base_false={sim_base_false:.2f}, "
-            f"sim_true_false={sim_true_false:.2f})."
+            f"sim_true_vs_false={sim_true_false:.2f}, residual_true_vs_false={res_sim_true_false:.2f})."
         )
 
     return {
@@ -214,6 +253,7 @@ def evaluate_boolean_differential(
             "similarity_baseline_vs_true": sim_base_true,
             "similarity_baseline_vs_false": sim_base_false,
             "similarity_true_vs_false": sim_true_false,
+            "residual_similarity_true_vs_false": res_sim_true_false,
             "normalized_lengths": {
                 "baseline": len(norm_base),
                 "true": len(norm_true),
@@ -327,17 +367,14 @@ def evaluate_canary_or_math(  # noqa: PLR0911
                 "matched_artifact": product_str,
             }
         echo_note = (
-            f" (raw expression '{raw_expr}' was echoed un-evaluated)."
-            if raw_expr in probe
-            else "."
+            f" (raw expression '{raw_expr}' was echoed un-evaluated)." if raw_expr in probe else "."
         )
         return {
             "verdict": "rejected_math_not_evaluated",
             "is_verified": False,
             "reason": (
                 f"Expected evaluated product '{product_str}' was "
-                f"{'already in baseline' if in_base else 'not found in probe response'}"
-                + echo_note
+                f"{'already in baseline' if in_base else 'not found in probe response'}" + echo_note
             ),
             "matched_artifact": None,
         }
@@ -404,6 +441,8 @@ def evaluate_canary_or_math(  # noqa: PLR0911
             "canary": fresh_canary,
         },
     }
+
+
 @function_tool(strict_mode=False)
 async def verify_boolean_differential(
     ctx: RunContextWrapper,
@@ -515,6 +554,7 @@ async def verify_timing_differential(
     i_samples = list(injected_samples_ms or [])
 
     if caido:
+
         async def _fetch_latencies(c: Any, rids: list[str]) -> list[float]:
             lats: list[float] = []
             for rid in rids:
@@ -529,7 +569,9 @@ async def verify_timing_differential(
             fetched_c = await _caido_call(caido, lambda c: _fetch_latencies(c, control_request_ids))
             c_samples.extend(fetched_c)
         if injected_request_ids:
-            fetched_i = await _caido_call(caido, lambda c: _fetch_latencies(c, injected_request_ids))
+            fetched_i = await _caido_call(
+                caido, lambda c: _fetch_latencies(c, injected_request_ids)
+            )
             i_samples.extend(fetched_i)
 
     result = evaluate_timing_differential(
@@ -577,6 +619,7 @@ async def verify_canary_or_math(
     b_body = baseline_body
 
     if caido:
+
         async def _fetch_body(c: Any, rid: str) -> str:
             r = await caido_api.get_request_with_client(c, rid, part="response")
             if r is None or getattr(r, "response", None) is None:

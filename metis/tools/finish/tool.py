@@ -108,7 +108,18 @@ async def _check_surface_reconciliation(
             if not data.get("has_more"):
                 break
             page += 1
-        gaps = compute_surface_gaps(spec_endpoints, crawled)
+        from metis.tools.coverage.tools import get_coverage_entries
+
+        covered_surfaces = [
+            str(entry.get("surface") or "")
+            for entry in get_coverage_entries()
+            if entry.get("surface")
+        ]
+        gaps = compute_surface_gaps(
+            spec_endpoints,
+            crawled,
+            covered_surfaces=covered_surfaces,
+        )
     except Exception:  # noqa: BLE001
         logger.debug("surface reconciliation failed (non-fatal)", exc_info=True)
         return None

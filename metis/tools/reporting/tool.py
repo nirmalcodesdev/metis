@@ -21,6 +21,7 @@ from metis.report.candidates import (
     class_rejection_reason,
     get_global_candidate_registry,
 )
+from metis.report.patch_verifier import verify_proposed_patches
 from metis.tools.nullish import clean_optional
 from metis.tools.proxy.tools import existing_request_ids
 
@@ -72,7 +73,17 @@ def _normalize_code_locations(
     if not raw:
         return None
     cleaned: list[dict[str, Any]] = []
-    for loc in raw:
+    for raw_loc in raw:
+        loc = dict(raw_loc)
+        if "start_line" not in loc and "line" in loc:
+            loc["start_line"] = loc["line"]
+            if "end_line" not in loc:
+                loc["end_line"] = loc["line"]
+        if "fix_before" not in loc and "code_before" in loc:
+            loc["fix_before"] = loc["code_before"]
+        if "fix_after" not in loc and "code_after" in loc:
+            loc["fix_after"] = loc["code_after"]
+
         normalized: dict[str, Any] = {}
         for field in _CODE_LOCATION_FIELDS:
             if field not in loc or loc[field] is None:
@@ -175,6 +186,8 @@ def _validate_code_locations(
             disk_err = _verify_location_on_disk(loc, index=i, explicit_root=explicit_root)
             if disk_err:
                 errors.append(disk_err)
+    if not errors:
+        errors.extend(verify_proposed_patches(locations, explicit_root))
     return errors
 
 
@@ -2609,7 +2622,7 @@ async def _do_create_dependency(  # noqa: PLR0911
     except ValueError as exc:
         return {"success": False, "error": "Validation failed", "errors": [str(exc)]}
 
-    if severity == "info" or cvss_score <= 0.0:
+    if severity == "info" or cvss_score is None or cvss_score <= 0.0:
         return {
             "success": False,
             "error": (
