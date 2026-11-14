@@ -18,8 +18,8 @@ hardcoded HumanReview gate on the filing tool.
   "Validation"): reproduce the candidate from scratch, then either file via
   `create_vulnerability_report` (answering the `validation_gate`) or reject
   via `reject_finding_candidate` with the disproving evidence.
-- **Root**: routes each candidate message to one or more validation agents
-  (two for critical/high, one otherwise), concurrently per candidate. Root
+- **Root**: routes each candidate message to exactly ONE validation agent
+  per candidate (regardless of severity), concurrently across candidates. Root
   cannot finalize the scan while any candidate is unsettled.
 
 ## Who may edit a filed report

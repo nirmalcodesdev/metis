@@ -16,6 +16,7 @@ import pytest
 from agents.tool_context import ToolContext
 
 from metis.agents.factory import build_metis_agent
+from metis.agents.prompt import render_system_prompt
 from metis.core.agents import AgentCoordinator
 from metis.report.candidates import (
     class_rejection_reason,
@@ -139,6 +140,26 @@ def _validator_ctx() -> dict[str, Any]:
         "role": "validation",
         "interactive": False,
     }
+
+
+# ---------------------------------------------------------------------------
+# Root prompt: single validator per candidate
+# ---------------------------------------------------------------------------
+
+
+def test_prompt_requires_one_validator_per_candidate() -> None:
+    """One validation agent per candidate, regardless of severity.
+
+    Regression guard: an earlier revision told the root to spawn TWO validators
+    for critical/high candidates, but the second validator's gate answers were
+    discarded (only a corroboration note survived), so the extra run cost full
+    validation spend without adding signal. The design was reverted to a single
+    validator per candidate.
+    """
+    prompt = render_system_prompt(is_root=True)
+    assert prompt, "prompt must render"
+    assert "TWO validators" not in prompt
+    assert "exactly ONE validation agent" in prompt
 
 
 # ---------------------------------------------------------------------------
