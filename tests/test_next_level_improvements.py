@@ -10,18 +10,12 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
 import pytest
-from agents import RunContextWrapper, function_tool
+from agents import RunContextWrapper
 from agents.tool_context import ToolContext
 
-from metis.agents.factory import _with_stall_guard
 from metis.agents.prompt import render_system_prompt
-from metis.core.hooks import ReportUsageHooks
 from metis.core.inputs import build_leaf_worker_brief, child_initial_input
-from metis.core.stall_detector import (
-    StallTracker,
-    get_global_stall_tracker,
-    normalize_tool_action,
-)
+from metis.core.stall_detector import get_global_stall_tracker
 from metis.recon.preflight import format_preflight_summary, index_workspace
 from metis.recon.surface import compute_surface_gaps
 from metis.report.patch_verifier import verify_proposed_patches
@@ -125,70 +119,8 @@ def test_non_interactive_prompts_and_child_handoffs_omit_wait_for_user() -> None
 
 
 # ---------------------------------------------------------------------------
-# Phase 1: Stall detector canonicalization & single-count call_id dedup
+# Phase 1: Global stall tracker reset
 # ---------------------------------------------------------------------------
-
-
-def test_stall_detector_canonicalizes_json_str_vs_dict_and_exec_command() -> None:
-    a1 = normalize_tool_action("repeat_request", {"url": "https://a.test", "x": 1, "y": 2})
-    a2 = normalize_tool_action(
-        "repeat_request",
-        json.dumps({"y": 2, "x": 1, "url": "https://a.test"}),
-    )
-    assert a1 == a2
-
-    c1 = normalize_tool_action("exec_command", {"command": "ls   -la   /tmp"})
-    c2 = normalize_tool_action("exec_command", json.dumps({"cmd": "ls -la /tmp"}))
-    assert c1 == c2
-
-
-@pytest.mark.asyncio
-async def test_stall_guard_and_hooks_deduplicate_per_call_id(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    tracker = StallTracker()
-    monkeypatch.setattr("metis.agents.factory.get_global_stall_tracker", lambda: tracker)
-    monkeypatch.setattr("metis.core.hooks.get_global_stall_tracker", lambda: tracker)
-
-    @function_tool
-    async def repeat_request(request_id: str) -> str:
-        return json.dumps({"status": 403, "body": f"Forbidden:{request_id}"})
-
-    guarded = _with_stall_guard(repeat_request)
-
-    ctx_dict: dict[str, Any] = {"agent_id": "agent-1", "coordinator": None}
-    ctx = RunContextWrapper(ctx_dict)
-    hooks = ReportUsageHooks(model="test-model")
-    agent = SimpleNamespace(name="solver")
-
-    # First 3 identical invocations should each increment count by exactly 1
-    # even when both the wrapper AND hooks.on_tool_end fire.
-    args_json = json.dumps({"request_id": "req-1"})
-    for expected in (1, 2, 3):
-        tctx = ToolContext.from_agent_context(
-            ctx,
-            tool_call_id=f"sdk-call-{expected}",
-            tool_name="repeat_request",
-            tool_arguments=args_json,
-        )
-        result = await guarded.on_invoke_tool(tctx, args_json)
-        assert not result.startswith("TOOL_STALL_REJECTED")
-        await hooks.on_tool_end(tctx, agent, guarded, result)
-        assert len(tracker._agent_histories["agent-1"]) == 1
-        assert tracker._agent_histories["agent-1"][0].count == expected
-
-    # 4th identical call is blocked by the guard and hooks skips double-recording.
-    tctx4 = ToolContext.from_agent_context(
-        ctx,
-        tool_call_id="sdk-call-4",
-        tool_name="repeat_request",
-        tool_arguments=args_json,
-    )
-    blocked = await guarded.on_invoke_tool(tctx4, args_json)
-    assert blocked.startswith("TOOL_STALL_REJECTED")
-    await hooks.on_tool_end(tctx4, agent, guarded, blocked)
-    assert len(tracker._agent_histories["agent-1"]) == 1
-    assert tracker._agent_histories["agent-1"][0].count == 3
 
 
 def test_global_stall_tracker_clear_resets_state() -> None:

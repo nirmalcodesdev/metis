@@ -454,21 +454,6 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
         ctx = context.context if isinstance(context.context, dict) else {}
         agent_id = str(ctx.get("agent_id") or "default")
 
-        # Consume any guard call_id queued by _with_stall_guard / _wrap_exec_command
-        # so the same tool execution is never double-counted.
-        raw_call_id = getattr(context, "tool_call_id", None)
-        call_id: str | None = raw_call_id if isinstance(raw_call_id, str) and raw_call_id else None
-        guard_map = ctx.get("_metis_guard_call_ids")
-        if isinstance(guard_map, dict):
-            guard_queue = guard_map.get(tool_name)
-            if isinstance(guard_queue, list) and guard_queue:
-                popped = guard_queue.pop(0)
-                if isinstance(popped, str) and popped:
-                    call_id = popped
-
-        if isinstance(result, str) and result.startswith("TOOL_STALL_REJECTED"):
-            return
-
         raw_args = _extract_raw_tool_args(context, tool_name)
         res_preview = str(result or "").strip()[:200]
         fingerprint = f"{raw_args}::{res_preview}"
@@ -479,6 +464,7 @@ class ReportUsageHooks(RunHooks[dict[str, Any]]):
             del history[:-8]
 
         tracker = get_global_stall_tracker()
+        call_id = getattr(context, "tool_call_id", None)
         count = tracker.record(agent_id, tool_name, raw_args, result, call_id=call_id)
         if count >= DEFAULT_WARN_THRESHOLD:
             outcome_sig = normalize_result_outcome(result)

@@ -130,37 +130,32 @@ def normalize_result_outcome(result: object, max_len: int = 250) -> str:
 
 def normalize_tool_action(tool_name: str, args: Any) -> str:
     """Compute a canonical signature for a tool invocation."""
-    parsed_args = args
-    if isinstance(args, str):
-        stripped = args.strip()
-        if stripped.startswith("{"):
-            try:
-                loaded = json.loads(stripped)
-                if isinstance(loaded, dict):
-                    parsed_args = loaded
-            except (json.JSONDecodeError, TypeError):
-                parsed_args = args
-
     if tool_name == "exec_command":
         cmd = ""
-        if isinstance(parsed_args, dict):
-            cmd = str(parsed_args.get("cmd") or parsed_args.get("command") or "")
-        elif isinstance(parsed_args, str):
-            cmd = parsed_args
-        elif hasattr(parsed_args, "cmd"):
-            cmd = str(parsed_args.cmd or "")
+        if isinstance(args, dict):
+            cmd = str(args.get("cmd") or "")
+        elif isinstance(args, str):
+            try:
+                parsed = json.loads(args)
+                cmd = str(parsed.get("cmd") or "") if isinstance(parsed, dict) else args
+            except (json.JSONDecodeError, TypeError):
+                cmd = args
+        elif hasattr(args, "cmd"):
+            cmd = str(args.cmd or "")
         return f"exec_command::{normalize_command(cmd)}"
 
     # For other tools, serialize normalized arguments
-    if isinstance(parsed_args, dict):
+    if isinstance(args, dict):
         filtered = {
-            k: v for k, v in parsed_args.items() if k not in ("session_id", "call_id", "timestamp")
+            k: v
+            for k, v in args.items()
+            if k not in ("session_id", "call_id", "timestamp")
         }
         args_str = json.dumps(filtered, sort_keys=True, default=str)
-    elif isinstance(parsed_args, str):
-        args_str = parsed_args.strip()
+    elif isinstance(args, str):
+        args_str = args.strip()
     else:
-        args_str = str(parsed_args)
+        args_str = str(args)
 
     return f"{tool_name}::{args_str}"
 
@@ -194,8 +189,11 @@ class StallTracker:
         outcome_sig = normalize_result_outcome(result)
 
         history = self._agent_histories[agent_id]
-        if call_id and any(
-            rec.call_id == call_id and rec.action_sig == action_sig for rec in history
+        if (
+            call_id
+            and history
+            and history[-1].call_id == call_id
+            and history[-1].action_sig == action_sig
         ):
             return self.get_repeat_count(agent_id, tool_name, args)
 

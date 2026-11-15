@@ -7,7 +7,6 @@ import inspect
 import json
 import logging
 import re
-import uuid
 from typing import TYPE_CHECKING, Any
 
 from agents.agent import ToolsToFinalOutputResult
@@ -391,10 +390,11 @@ def _with_stall_guard(tool: FunctionTool) -> FunctionTool:
     async def invoke(ctx: Any, raw_input: str) -> Any:
         ctx_dict = getattr(ctx, "context", None) if ctx is not None else None
         agent_id = (
-            str(ctx_dict.get("agent_id") or "default") if isinstance(ctx_dict, dict) else "default"
+            str(ctx_dict.get("agent_id") or "default")
+            if isinstance(ctx_dict, dict)
+            else "default"
         )
-        raw_cid = getattr(ctx, "tool_call_id", None)
-        call_id = raw_cid if isinstance(raw_cid, str) and raw_cid else f"guard-{uuid.uuid4().hex}"
+        call_id = getattr(ctx, "tool_call_id", None)
         tracker = get_global_stall_tracker()
 
         try:
@@ -405,12 +405,6 @@ def _with_stall_guard(tool: FunctionTool) -> FunctionTool:
         if tracker.should_reject(agent_id, tool.name, parsed_args):
             count = tracker.get_repeat_count(agent_id, tool.name, parsed_args)
             return tracker.get_rejection_message(tool.name, parsed_args, count)
-
-        if isinstance(ctx_dict, dict):
-            queue = ctx_dict.setdefault("_metis_guard_call_ids", {}).setdefault(tool.name, [])
-            queue.append(call_id)
-            if len(queue) > 16:
-                del queue[:-16]
 
         result = await invoke_tool(ctx, raw_input)
         tracker.record(agent_id, tool.name, parsed_args, result, call_id=call_id)
@@ -617,21 +611,16 @@ def _wrap_exec_command(tool: FunctionTool) -> FunctionTool:
 
         ctx_dict = getattr(ctx, "context", None) if ctx is not None else None
         agent_id = (
-            str(ctx_dict.get("agent_id") or "default") if isinstance(ctx_dict, dict) else "default"
+            str(ctx_dict.get("agent_id") or "default")
+            if isinstance(ctx_dict, dict)
+            else "default"
         )
-        raw_cid = getattr(ctx, "tool_call_id", None)
-        call_id = raw_cid if isinstance(raw_cid, str) and raw_cid else f"guard-{uuid.uuid4().hex}"
+        call_id = getattr(ctx, "tool_call_id", None)
         cmd_str = parsed.get("cmd") if isinstance(parsed, dict) else ""
         tracker = get_global_stall_tracker()
         if cmd_str and tracker.should_reject(agent_id, tool.name, {"cmd": cmd_str}):
             count = tracker.get_repeat_count(agent_id, tool.name, {"cmd": cmd_str})
             return tracker.get_rejection_message(tool.name, {"cmd": cmd_str}, count)
-
-        if cmd_str and isinstance(ctx_dict, dict):
-            queue = ctx_dict.setdefault("_metis_guard_call_ids", {}).setdefault(tool.name, [])
-            queue.append(call_id)
-            if len(queue) > 16:
-                del queue[:-16]
 
         try:
             result = await invoke_tool(ctx, raw_input)
