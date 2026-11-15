@@ -15,8 +15,12 @@ import json
 import logging
 import re
 import socket
-from typing import Any
-from urllib.parse import urlsplit
+from typing import TYPE_CHECKING, Any
+from urllib.parse import quote, urlsplit
+
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 import httpx
 from agents import RunContextWrapper, function_tool
@@ -166,30 +170,180 @@ async def _resolve_ips(hostname: str) -> list[str]:
         return ips
 
 
+def _extract_matching_subdomains(candidates: Iterable[str], domain: str) -> set[str]:
+    """Normalize and filter candidate hostnames belonging to ``domain``."""
+    found: set[str] = set()
+    suffix = f".{domain}"
+    for item in candidates:
+        for line in str(item).splitlines():
+            clean = line.strip().lower().lstrip("*.")
+            if not clean or any(ch in clean for ch in (" ", "\t", "*", "/", "?", ":")):
+                continue
+            if clean == domain or clean.endswith(suffix):
+                found.add(clean)
+    return found
+
+
+async def _query_crtsh(
+    client: httpx.AsyncClient,
+    domain: str,
+    headers: dict[str, str],
+) -> set[str]:
+    """Query crt.sh JSON API with one retry to tolerate transient 502/504 edges."""
+    url = f"https://crt.sh/?q=%25.{quote(domain, safe='.')}&output=json"
+    for attempt in range(2):
+        try:
+            resp = await client.get(url, headers=headers)
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, list):
+                    names = [
+                        str(entry.get("name_value") or "")
+                        for entry in data
+                        if isinstance(entry, dict)
+                    ]
+                    return _extract_matching_subdomains(names, domain)
+        except Exception:  # noqa: BLE001
+            logger.debug("crt.sh attempt %d for %s failed", attempt + 1, domain)
+        if attempt == 0:
+            await asyncio.sleep(0.4)
+    return set()
+
+
+async def _query_certspotter(
+    client: httpx.AsyncClient,
+    domain: str,
+    headers: dict[str, str],
+) -> set[str]:
+    """Query CertSpotter public issuance API as CT failover."""
+    url = (
+        f"https://api.certspotter.com/v1/issuances"
+        f"?domain={quote(domain, safe='.')}&include_subdomains=true&expand=dns_names"
+    )
+    try:
+        resp = await client.get(url, headers=headers)
+        if resp.status_code != 200:
+            return set()
+        data = resp.json()
+        if not isinstance(data, list):
+            return set()
+        names: list[str] = []
+        for entry in data:
+            if not isinstance(entry, dict):
+                continue
+            dns_names = entry.get("dns_names")
+            if isinstance(dns_names, list):
+                names.extend(str(name) for name in dns_names if name)
+        return _extract_matching_subdomains(names, domain)
+    except Exception:  # noqa: BLE001
+        logger.debug("certspotter query for %s failed", domain)
+        return set()
+
+
+async def _query_hackertarget(
+    client: httpx.AsyncClient,
+    domain: str,
+    headers: dict[str, str],
+) -> set[str]:
+    """Query HackerTarget hostsearch endpoint for passive DNS subdomains."""
+    url = f"https://api.hackertarget.com/hostsearch/?q={quote(domain, safe='.')}"
+    text_headers = {k: v for k, v in headers.items() if k.lower() != "accept"}
+    try:
+        resp = await client.get(url, headers=text_headers)
+        if resp.status_code != 200:
+            return set()
+        candidates: list[str] = []
+        for line in resp.text.splitlines():
+            stripped = line.strip()
+            lowered = stripped.lower()
+            if not stripped or lowered.startswith(("error ", "api count exceeded")):
+                continue
+            candidates.append(stripped.split(",", 1)[0])
+        return _extract_matching_subdomains(candidates, domain)
+    except Exception:  # noqa: BLE001
+        logger.debug("hackertarget query for %s failed", domain)
+        return set()
+
+
+async def _query_urlscan(
+    client: httpx.AsyncClient,
+    domain: str,
+    headers: dict[str, str],
+) -> set[str]:
+    """Query urlscan.io public search API for indexed subdomains."""
+    url = f"https://urlscan.io/api/v1/search/?q=domain:{quote(domain, safe='.')}&size=100"
+    try:
+        resp = await client.get(url, headers=headers)
+        if resp.status_code != 200:
+            return set()
+        data = resp.json()
+        results = data.get("results") if isinstance(data, dict) else None
+        if not isinstance(results, list):
+            return set()
+        candidates: list[str] = []
+        for entry in results:
+            if not isinstance(entry, dict):
+                continue
+            page = entry.get("page")
+            task = entry.get("task")
+            if isinstance(page, dict) and page.get("domain"):
+                candidates.append(str(page["domain"]))
+            if isinstance(task, dict) and task.get("domain"):
+                candidates.append(str(task["domain"]))
+        return _extract_matching_subdomains(candidates, domain)
+    except Exception:  # noqa: BLE001
+        logger.debug("urlscan query for %s failed", domain)
+        return set()
+
+
+async def _query_rapiddns(
+    client: httpx.AsyncClient,
+    domain: str,
+    headers: dict[str, str],
+) -> set[str]:
+    """Query RapidDNS HTML subdomain index as passive DNS failover."""
+    url = f"https://rapiddns.io/subdomain/{quote(domain, safe='.')}?full=1"
+    html_headers = {k: v for k, v in headers.items() if k.lower() != "accept"}
+    try:
+        resp = await client.get(url, headers=html_headers)
+        if resp.status_code != 200:
+            return set()
+        matches = re.findall(rf"\b(?:[a-zA-Z0-9_-]+\.)+{re.escape(domain)}\b", resp.text)
+        return _extract_matching_subdomains(matches, domain)
+    except Exception:  # noqa: BLE001
+        logger.debug("rapiddns query for %s failed", domain)
+        return set()
+
+
 async def _fetch_crtsh_subdomains(domain: str) -> list[str]:
-    """Query Certificate Transparency logs on crt.sh for known subdomains."""
-    url = f"https://crt.sh/?q=%25.{domain}&output=json"
+    """Query Certificate Transparency logs with multi-source passive failover."""
+    clean_domain = _clean_domain(domain)
+    if not clean_domain:
+        return []
     headers = {"User-Agent": _PROBE_USER_AGENT, "Accept": "application/json"}
     try:
-        async with httpx.AsyncClient(timeout=6.0, verify=False) as client:  # noqa: S501 # nosec B501
-            resp = await client.get(url, headers=headers)
-            if resp.status_code != 200:
-                return []
-            data = resp.json()
-            if not isinstance(data, list):
-                return []
-            found: set[str] = set()
-            for entry in data:
-                if not isinstance(entry, dict):
-                    continue
-                name_val = str(entry.get("name_value") or "")
-                for line in name_val.splitlines():
-                    clean = line.strip().lower().lstrip("*.")
-                    if clean.endswith(f".{domain}") or clean == domain:
-                        found.add(clean)
-            return sorted(found)
+        async with httpx.AsyncClient(
+            timeout=10.0,
+            verify=False,  # noqa: S501 # nosec B501
+            follow_redirects=True,
+        ) as client:
+            results = await asyncio.gather(
+                _query_crtsh(client, clean_domain, headers),
+                _query_certspotter(client, clean_domain, headers),
+                _query_hackertarget(client, clean_domain, headers),
+                _query_urlscan(client, clean_domain, headers),
+                _query_rapiddns(client, clean_domain, headers),
+                return_exceptions=True,
+            )
+        found: set[str] = set()
+        for res in results:
+            if isinstance(res, set):
+                found.update(res)
+            elif isinstance(res, Exception):
+                logger.debug("Subdomain source error for %s: %s", clean_domain, res)
+        return sorted(found)
     except Exception:  # noqa: BLE001
-        logger.debug("crt.sh query for %s failed or timed out", domain)
+        logger.debug("Multi-source CT/passive query for %s failed or timed out", clean_domain)
         return []
 
 
@@ -637,9 +791,11 @@ async def harvest_browser_telemetry_cookies(
         )
 
     if not harvested_cookies:
-        harvested_cookies, requires_human_intervention, intervention_reason = (
-            await _harvest_cookies_from_http(clean_url)
-        )
+        (
+            harvested_cookies,
+            requires_human_intervention,
+            intervention_reason,
+        ) = await _harvest_cookies_from_http(clean_url)
 
     is_valid_abck: bool | None = None
     if "_abck" in harvested_cookies:

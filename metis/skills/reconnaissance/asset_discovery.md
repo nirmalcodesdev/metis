@@ -25,11 +25,14 @@ Only use this skill when all subdomains and related assets of the target are in 
 
 CT logs record nearly every publicly-trusted certificate. Query by domain (matches SAN/CN) and by organization name.
 
-- **crt.sh** (free, no key):
-  - By domain incl. subdomains: `curl -s 'https://crt.sh/?q=%25.example.com&output=json' | jq -r '.[].name_value' | sed 's/^\*\.//' | sort -u`
-  - By organization: `https://crt.sh/?O=Example+Inc&output=json`
+- **crt.sh + resilient no-key fallbacks** (`crt.sh` frequently returns `502`/`503`/`504` HTML error pages or times out on large domains — validate JSON before piping to `jq` and automatically fall back to free CT/passive APIs):
+  - Guarded `crt.sh` (skips HTML `502/504` error bodies instead of failing `jq`): `curl -fsSL --max-time 15 'https://crt.sh/?q=%25.example.com&output=json' | python3 -c "import sys,json; d=sys.stdin.read(); print('\n'.join(sorted({l.strip().lstrip('*.') for e in (json.loads(d) if d.lstrip().startswith('[') else []) for l in str(e.get('name_value','')).splitlines() if l.strip()})))"`
+  - **CertSpotter** (free, no key): `curl -fsSL 'https://api.certspotter.com/v1/issuances?domain=example.com&include_subdomains=true&expand=dns_names' | jq -r '.[].dns_names[]?' | sed 's/^\*\.//' | sort -u`
+  - **urlscan.io & HackerTarget** (free, no key):
+    - `curl -fsSL 'https://urlscan.io/api/v1/search/?q=domain:example.com&size=100' | jq -r '.results[]?.page.domain' | sort -u`
+    - `curl -fsSL 'https://api.hackertarget.com/hostsearch/?q=example.com' | cut -d, -f1 | sort -u`
 - **Censys / Shodan / Fofa** (API keys): search certs by `parsed.names`, `parsed.subject.organization`, or a specific `fingerprint_sha256`, then pivot to every host serving that cert.
-- Cross-check multiple indexes (`certspotter`, Google CT, `chaos`) — no single log is complete.
+- Cross-check multiple indexes (`certspotter`, `urlscan.io`, `hackertarget`, Google CT, `subfinder`) — no single log is reliable or complete.
 - **Wildcards** (`*.corp.example.com`) reveal internal naming schemes even when individual hosts resolve privately; use them to seed targeted guesses (`grafana.corp`, `ci.corp`, `vault.corp`).
 
 ### TLS Certificate SAN/CN
@@ -59,7 +62,7 @@ These tools are available in the sandbox and are pipeline-friendly with JSON out
 - **`subfinder`** — passive subdomain aggregation across many sources incl. CT: `subfinder -d example.com -all -recursive -silent -oJ -o subs.jsonl`
 - **`httpx`** — live probing plus cert/SAN grab in one pass: `httpx -l hosts.txt -tls-grab -json` (see methodology).
 - **`naabu`** — port sweep for non-HTTP services: `naabu -list hosts.txt -top-ports 100 -verify -silent`
-- **`curl` + `jq`** — direct **crt.sh** JSON queries for CT (no key needed) and other index APIs.
+- **`curl` + `jq`** — JSON-guarded **crt.sh** queries paired with `certspotter`, `urlscan.io`, and `hackertarget` fallbacks when `crt.sh` returns 502/504.
 - **`openssl s_client`** — active read of a live host's cert to extract SANs/CN.
 - **`dig`** / **`nslookup`** — forward/reverse (PTR) resolution and CNAME chains.
 - **`whois`** — ASN/netblock lookups (e.g. `whois -h whois.cymru.com`).

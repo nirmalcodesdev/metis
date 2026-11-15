@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ast
+import importlib.util
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from agents.tool_context import ToolContext
 
@@ -13,6 +16,11 @@ from metis.core.inputs import build_root_task
 from metis.interface.cli_args import (
     parse_cli_cookies,
     parse_cli_headers,
+)
+from metis.runtime.backends import (
+    _ARJUN_PATCH_SCRIPT,
+    _patch_sandbox_arjun,
+    apply_arjun_patches_to_dir,
 )
 from metis.tools.primitives.tools import (
     clear_primitives,
@@ -26,9 +34,14 @@ from metis.tools.proxy.origin_discovery import (
     _clean_domain,
     _detect_cdn_markers,
     _extract_title,
+    _fetch_crtsh_subdomains,
     discover_origin_ip,
     harvest_browser_telemetry_cookies,
 )
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 @pytest.fixture(autouse=True)
@@ -292,3 +305,294 @@ async def test_harvest_browser_telemetry_cookies_pending_abck():
     assert result["success"] is True
     assert result["is_abck_valid"] is False
     assert "pending (~-1~)" in result["guidance"]
+
+
+@pytest.mark.asyncio
+async def test_fetch_crtsh_subdomains_failover_across_sources() -> None:
+    """When crt.sh returns 502 and urlscan times out, fallback CT sources populate subdomains."""
+
+    class _FakeResp:
+        def __init__(self, status_code: int, text: str = "", json_data: object = None) -> None:
+            self.status_code = status_code
+            self.text = text
+            self._json_data = json_data
+
+        def json(self) -> object:
+            if isinstance(self._json_data, Exception):
+                raise self._json_data
+            return self._json_data
+
+    async def _fake_get(url: str, **_kwargs: object) -> _FakeResp:
+        if "crt.sh" in url:
+            return _FakeResp(
+                502,
+                text="<html><title>502 Bad Gateway</title></html>",
+                json_data=ValueError("invalid json"),
+            )
+        if "api.certspotter.com" in url:
+            return _FakeResp(
+                200,
+                json_data=[
+                    {"dns_names": ["*.api.example.com", "unrelated.org"]},
+                    {"dns_names": ["AUTH.EXAMPLE.COM"]},
+                ],
+            )
+        if "api.hackertarget.com" in url:
+            return _FakeResp(
+                200,
+                text="dev.example.com,1.2.3.4\nbad.other.com,5.6.7.8\n",
+            )
+        if "urlscan.io" in url:
+            raise httpx.ReadTimeout("urlscan timeout")
+        if "rapiddns.io" in url:
+            return _FakeResp(
+                200,
+                text=(
+                    "<tr><td>cdn.example.com</td></tr>"
+                    "<tr><td>*.api.example.com</td></tr>"
+                    "<tr><td>evil-example.com</td></tr>"
+                ),
+            )
+        raise AssertionError(f"Unexpected URL queried: {url}")
+
+    fake_client = MagicMock()
+    fake_client.__aenter__ = AsyncMock(return_value=fake_client)
+    fake_client.__aexit__ = AsyncMock(return_value=False)
+    fake_client.get = AsyncMock(side_effect=_fake_get)
+
+    with (
+        patch("metis.tools.proxy.origin_discovery.httpx.AsyncClient", return_value=fake_client),
+        patch("metis.tools.proxy.origin_discovery.asyncio.sleep", new=AsyncMock()),
+    ):
+        subdomains = await _fetch_crtsh_subdomains("example.com")
+
+    assert subdomains == [
+        "api.example.com",
+        "auth.example.com",
+        "cdn.example.com",
+        "dev.example.com",
+    ]
+
+
+def _seed_vulnerable_arjun_tree(root: Path) -> None:
+    (root / "core").mkdir(parents=True)
+    (root / "plugins").mkdir(parents=True)
+
+    (root / "__main__.py").write_text(
+        "mem = type('M', (), {'var': {'chunks': 5}})()\n"
+        "wordlist = ['a', 'b']\n"
+        "if len(wordlist) < mem.var['chunks']:\n"
+        "    mem.var['chunks'] = int(len(wordlist)/2)\n"
+        "\n"
+        "def init_probe(request, single_url=False, fuzz='abcdef'):\n"
+        "    bad, run = '[!]', '[~]'\n"
+        "    populated = wordlist\n"
+        "    def slicer(items, n):\n"
+        "        return [items[i:i+n] for i in range(0, len(items), n)]\n"
+        "    if len(wordlist) > mem.var['chunks']:\n"
+        "        param_groups = slicer(populated, int(len(wordlist)/mem.var['chunks']))\n"
+        "    else:\n"
+        "        param_groups = [populated]\n"
+        "    if True:\n"
+        "        response_1 = requester(request, {fuzz[:-1]: fuzz[::-1][:-1]})\n"
+        "        mem.var['healthy_url'] = response_1.status_code not in (400, 413, 418, 429, 503)\n"
+        "        if not mem.var['healthy_url']:\n"
+        "            print('%s Target returned HTTP %i, this may cause problems.' "
+        "% (bad, request.status_code))\n"
+        "        if single_url:\n"
+        "            print('%s Analysing HTTP response for anomalies' % run)\n"
+        "        response_2 = requester(request, {fuzz[:-1]: fuzz[::-1][:-1]})\n"
+        "        if type(response_1) == str or type(response_2) == str:\n"
+        "            return 'skipped'\n"
+        "    return param_groups\n",
+        encoding="utf-8",
+    )
+
+    (root / "core" / "requester.py").write_text(
+        "mem = type('M', (), {'var': {'include': {}}})()\n"
+        "def dict_to_xml(d):\n"
+        "    return ''.join(f'<{k}>{v}</{k}>' for k, v in d.items())\n"
+        "\n"
+        "def build_payload(request, payload):\n"
+        "    if request['method'] == 'GET':\n"
+        "        return ''\n"
+        "    elif True:\n"
+        "        if False:\n"
+        "            pass\n"
+        "        elif request['method'] == 'XML':\n"
+        "            request['headers']['Content-Type'] = 'application/xml'\n"
+        "            payload = mem.var['include'].replace('$arjun$',\n"
+        "                dict_to_xml(payload))\n"
+        "    return payload\n",
+        encoding="utf-8",
+    )
+
+    (root / "core" / "utils.py").write_text(
+        "import sys\n"
+        "from urllib.parse import urlparse\n"
+        "import requests\n"
+        "info = '[i]'\n"
+        "\n"
+        "def stable_request(url, headers, redirects_allowed=True):\n"
+        "    parsed = urlparse(url)\n"
+        "    scheme, host, path = parsed.scheme, parsed.netloc, parsed.path\n"
+        "    schemes = (['https', 'http'] if scheme == 'https' else ['http', 'https'])\n"
+        "    for scheme in schemes:\n"
+        "        try:\n"
+        "            response = requests.get(\n"
+        "                scheme + '://' + host + path,\n"
+        "                headers=headers,\n"
+        "                verify=False,\n"
+        "                timeout=10,\n"
+        "                allow_redirects=redirects_allowed)\n"
+        "            content = response.headers.get('Content-Type', '')\n"
+        "            if not ('text' in content or 'html' in content "
+        "or 'json' in content or 'xml' in content):\n"
+        "                print('%s URL doesn\\'t seem to be a webpage. Skipping.' % info)\n"
+        "                return None\n"
+        "            return response.url\n"
+        "        except Exception as e:\n"
+        "            if 'ConnectionError' not in str(e):\n"
+        "                continue\n"
+        "        return None\n"
+        "\n"
+        "def check_headers(args, prompt, extract_headers):\n"
+        "    headers = {}\n"
+        "    if False:\n"
+        "        pass\n"
+        "    elif args.headers:\n"
+        "        headers = extract_headers(prompt())\n"
+        "    return headers\n",
+        encoding="utf-8",
+    )
+
+    for pname in ("otx.py", "wayback.py", "commoncrawl.py"):
+        (root / "plugins" / pname).write_text("def placeholder():\n    pass\n", encoding="utf-8")
+
+
+def _load_module_from_path(name: str, path: Path) -> Any:
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_apply_arjun_patches_to_dir_fixes_bugs_and_is_idempotent(tmp_path: Path) -> None:
+    """Patches resolve Arjun v2.2.7 HTTP-400/XML/stable_request/plugin bugs idempotently."""
+    _seed_vulnerable_arjun_tree(tmp_path)
+
+    assert apply_arjun_patches_to_dir(tmp_path) is True
+    # Running a second time must be a complete no-op.
+    assert apply_arjun_patches_to_dir(tmp_path) is False
+
+    for py_file in tmp_path.rglob("*.py"):
+        ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+
+    # 1. __main__.py: HTTP 400 and string requester errors no longer crash with AttributeError.
+    main_mod = _load_module_from_path("test_arjun_main", tmp_path / "__main__.py")
+    main_mod.requester = lambda _req, _param: type("Resp", (), {"status_code": 400})()
+    groups = main_mod.init_probe({"url": "https://example.com", "headers": {}})
+    assert groups == [["a", "b"]]
+    assert main_mod.mem.var["healthy_url"] is False
+
+    main_mod.requester = lambda _req, _param: "Request timed out"
+    assert main_mod.init_probe({"url": "https://example.com", "headers": {}}) == "skipped"
+
+    # 2. core/requester.py: XML method works even when mem.var['include'] defaults to {}.
+    req_mod = _load_module_from_path("test_arjun_requester", tmp_path / "core" / "requester.py")
+    req_obj = {"method": "XML", "headers": {}}
+    xml_body = req_mod.build_payload(req_obj, {"id": "1"})
+    assert xml_body == "<root><id>1</id></root>"
+    assert req_obj["headers"]["Content-Type"] == "application/xml"
+
+    # 3. core/utils.py: keeps query strings, falls back HTTPS->HTTP on ConnectionError,
+    #    allows empty Content-Type, skips binary media, and skips prompt() when non-TTY.
+    utils_mod = _load_module_from_path("test_arjun_utils", tmp_path / "core" / "utils.py")
+    seen_urls: list[str] = []
+
+    def _fake_requests_get(url: str, **_kwargs: object) -> object:
+        seen_urls.append(url)
+        if url.startswith("https://"):
+            raise ConnectionError("https down")
+        return type("Resp", (), {"headers": {}, "url": url})()
+
+    with patch.object(utils_mod.requests, "get", side_effect=_fake_requests_get):
+        resolved = utils_mod.stable_request("https://example.com/api?k=1", {})
+    assert seen_urls == ["https://example.com/api?k=1", "http://example.com/api?k=1"]
+    assert resolved == "http://example.com/api?k=1"
+
+    with patch.object(
+        utils_mod.requests,
+        "get",
+        return_value=type("Resp", (), {"headers": {"Content-Type": "image/png"}, "url": "x"})(),
+    ):
+        assert utils_mod.stable_request("https://example.com/logo.png", {}) is None
+
+    prompt_mock = MagicMock()
+    with patch.object(utils_mod.sys.stdin, "isatty", return_value=False):
+        utils_mod.check_headers(
+            type("Args", (), {"headers": True})(),
+            prompt_mock,
+            lambda raw: {"X-Test": raw},
+        )
+    prompt_mock.assert_not_called()
+
+    # 4. Passive plugins enforce timeouts and never hang on non-200 / partial pages / HTML errors.
+    otx_mod = _load_module_from_path("test_arjun_otx", tmp_path / "plugins" / "otx.py")
+    wayback_mod = _load_module_from_path("test_arjun_wayback", tmp_path / "plugins" / "wayback.py")
+    cc_mod = _load_module_from_path("test_arjun_cc", tmp_path / "plugins" / "commoncrawl.py")
+
+    with patch.object(
+        otx_mod.requests,
+        "get",
+        return_value=type("Resp", (), {"status_code": 429, "json": lambda _self: {}})(),
+    ) as otx_get:
+        params, has_more, name = otx_mod.otx("example.com", 0)
+        assert (params, has_more, name) == (set(), False, "otx")
+        assert otx_get.call_args.kwargs["timeout"] == 10
+
+    with patch.object(
+        wayback_mod.requests,
+        "get",
+        return_value=type(
+            "Resp",
+            (),
+            {"status_code": 200, "text": "https://example.com/search?q=1&page=2\n"},
+        )(),
+    ) as wb_get:
+        params, has_more, name = wayback_mod.wayback("example.com", 0)
+        assert params == {"q", "page"}
+        assert has_more is False
+        assert name == "wayback"
+        assert wb_get.call_args.kwargs["timeout"] == 10
+
+    with patch.object(
+        cc_mod.requests,
+        "get",
+        return_value=type("Resp", (), {"status_code": 200, "text": "<!DOCTYPE html><html>"})(),
+    ) as cc_get:
+        params, has_more, name = cc_mod.commoncrawl("example.com", 0)
+        assert (params, has_more, name) == (set(), False, "commoncrawl")
+        assert cc_get.call_args.kwargs["timeout"] == 10
+
+
+@pytest.mark.asyncio
+async def test_patch_sandbox_arjun_executes_patch_script() -> None:
+    """_patch_sandbox_arjun invokes the idempotent Arjun patcher inside the sandbox."""
+    fake_session = MagicMock()
+    fake_session.exec = AsyncMock(return_value=MagicMock(exit_code=0, stdout="", stderr=""))
+
+    await _patch_sandbox_arjun(fake_session)
+
+    fake_session.exec.assert_awaited_once_with(
+        "python3",
+        "-c",
+        _ARJUN_PATCH_SCRIPT,
+        timeout=15,
+    )
+
+    # Also verifies container patching failures degrade gracefully without raising.
+    failing_session = MagicMock()
+    failing_session.exec = AsyncMock(side_effect=RuntimeError("container exited"))
+    await _patch_sandbox_arjun(failing_session)

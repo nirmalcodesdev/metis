@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from agents.sandbox.manifest import Manifest
 
 
@@ -49,6 +52,7 @@ async def _docker_backend(
     session = await client.create(options=options, manifest=manifest)
     await session.start()
     await _sanitize_sandbox_browser_environment(session)
+    await _patch_sandbox_arjun(session)
     return client, session
 
 
@@ -68,19 +72,311 @@ async def _sanitize_sandbox_browser_environment(session: Any) -> None:
     from metis.runtime.session_manager import _DEFAULT_AGENT_BROWSER_ARGS
 
     cmd = (
-        'printf \'%s\\n\' '
-        '\'export AGENT_BROWSER_EXECUTABLE_PATH="/usr/bin/chromium"\' '
-        f'\'export AGENT_BROWSER_USER_AGENT="{ua}"\' '
-        f'\'export AGENT_BROWSER_ARGS="{_DEFAULT_AGENT_BROWSER_ARGS}"\' '
-        '\'export AGENT_BROWSER_SCREENSHOT_DIR="/workspace/.agent-browser-screenshots"\' '
-        '\'export AGENT_BROWSER_IDLE_TIMEOUT_MS="180000"\' '
-        '| sudo tee /etc/profile.d/agent-browser.sh >/dev/null'
+        "printf '%s\\n' "
+        "'export AGENT_BROWSER_EXECUTABLE_PATH=\"/usr/bin/chromium\"' "
+        f"'export AGENT_BROWSER_USER_AGENT=\"{ua}\"' "
+        f"'export AGENT_BROWSER_ARGS=\"{_DEFAULT_AGENT_BROWSER_ARGS}\"' "
+        "'export AGENT_BROWSER_SCREENSHOT_DIR=\"/workspace/.agent-browser-screenshots\"' "
+        "'export AGENT_BROWSER_IDLE_TIMEOUT_MS=\"180000\"' "
+        "| sudo tee /etc/profile.d/agent-browser.sh >/dev/null"
     )
     try:
         if hasattr(session, "exec") and callable(session.exec):
             await session.exec("sh", "-c", cmd, timeout=10)
     except Exception as exc:  # noqa: BLE001
         logger.debug("Could not patch in-container /etc/profile.d/agent-browser.sh: %s", exc)
+
+
+_ARJUN_TEXT_PATCHES: dict[str, tuple[tuple[str, str], ...]] = {
+    "__main__.py": (
+        (
+            "if len(wordlist) < mem.var['chunks']:\n    mem.var['chunks'] = int(len(wordlist)/2)",
+            "if len(wordlist) < mem.var['chunks']:\n"
+            "    mem.var['chunks'] = max(1, int(len(wordlist)/2))",
+        ),
+        (
+            "        response_1 = requester(request, {fuzz[:-1]: fuzz[::-1][:-1]})\n"
+            "        mem.var['healthy_url'] = "
+            "response_1.status_code not in (400, 413, 418, 429, 503)\n"
+            "        if not mem.var['healthy_url']:\n"
+            "            print('%s Target returned HTTP %i, this may cause problems.' "
+            "% (bad, request.status_code))\n"
+            "        if single_url:\n"
+            "            print('%s Analysing HTTP response for anomalies' % run)\n"
+            "        response_2 = requester(request, {fuzz[:-1]: fuzz[::-1][:-1]})\n"
+            "        if type(response_1) == str or type(response_2) == str:\n"
+            "            return 'skipped'",
+            "        response_1 = requester(request, {fuzz[:-1]: fuzz[::-1][:-1]})\n"
+            "        if type(response_1) == str or not hasattr(response_1, 'status_code'):\n"
+            "            return 'skipped'\n"
+            "        mem.var['healthy_url'] = (\n"
+            "            response_1.status_code not in (400, 413, 418, 429, 503)\n"
+            "        )\n"
+            "        if not mem.var['healthy_url']:\n"
+            "            print(\n"
+            "                '%s Target returned HTTP %i, this may cause problems.'\n"
+            "                % (bad, response_1.status_code)\n"
+            "            )\n"
+            "        if single_url:\n"
+            "            print('%s Analysing HTTP response for anomalies' % run)\n"
+            "        response_2 = requester(request, {fuzz[:-1]: fuzz[::-1][:-1]})\n"
+            "        if type(response_2) == str or not hasattr(response_2, 'status_code'):\n"
+            "            return 'skipped'",
+        ),
+        (
+            "        param_groups = slicer(populated, int(len(wordlist)/mem.var['chunks']))",
+            "        param_groups = slicer(\n"
+            "            populated, max(1, int(len(wordlist) / max(1, mem.var['chunks'])))\n"
+            "        )",
+        ),
+    ),
+    "core/requester.py": (
+        (
+            "        elif request['method'] == 'XML':\n"
+            "            request['headers']['Content-Type'] = 'application/xml'\n"
+            "            payload = mem.var['include'].replace('$arjun$',\n"
+            "                dict_to_xml(payload))",
+            "        elif request['method'] == 'XML':\n"
+            "            request['headers']['Content-Type'] = 'application/xml'\n"
+            "            inc = mem.var.get('include')\n"
+            "            if isinstance(inc, str) and '$arjun$' in inc:\n"
+            "                payload = inc.replace('$arjun$', dict_to_xml(payload))\n"
+            "            else:\n"
+            "                payload = '<root>' + dict_to_xml(payload) + '</root>'",
+        ),
+    ),
+    "core/utils.py": (
+        (
+            "    scheme, host, path = parsed.scheme, parsed.netloc, parsed.path\n"
+            "    schemes = (['https', 'http'] if scheme == 'https' else ['http', 'https'])\n"
+            "    for scheme in schemes:\n"
+            "        try:\n"
+            "            response = requests.get(\n"
+            "                scheme + '://' + host + path,\n"
+            "                headers=headers,\n"
+            "                verify=False,\n"
+            "                timeout=10,\n"
+            "                allow_redirects=redirects_allowed)\n"
+            "            content = response.headers.get('Content-Type', '')\n"
+            "            if not ('text' in content or 'html' in content "
+            "or 'json' in content or 'xml' in content):\n"
+            "                print('%s URL doesn\\'t seem to be a webpage. Skipping.' % info)\n"
+            "                return None\n"
+            "            return response.url\n"
+            "        except Exception as e:\n"
+            "            if 'ConnectionError' not in str(e):\n"
+            "                continue\n"
+            "        return None",
+            "    scheme, host, path = parsed.scheme, parsed.netloc, parsed.path\n"
+            "    path_q = path + ('?' + parsed.query if parsed.query else '')\n"
+            "    schemes = ['https', 'http'] if scheme == 'https' else ['http', 'https']\n"
+            "    for scheme in schemes:\n"
+            "        try:\n"
+            "            response = requests.get(\n"
+            "                scheme + '://' + host + path_q,\n"
+            "                headers=headers,\n"
+            "                verify=False,\n"
+            "                timeout=10,\n"
+            "                allow_redirects=redirects_allowed,\n"
+            "            )\n"
+            "            content = response.headers.get('Content-Type', '').lower()\n"
+            "            if content.startswith((\n"
+            "                'image/', 'video/', 'audio/', 'font/',\n"
+            "                'application/octet-stream', 'application/pdf', 'application/zip',\n"
+            "            )):\n"
+            '                print("%s URL doesn\'t seem to be a webpage. Skipping." % info)\n'
+            "                return None\n"
+            "            return response.url\n"
+            "        except Exception:\n"
+            "            continue\n"
+            "    return None",
+        ),
+        (
+            "    elif args.headers:\n        headers = extract_headers(prompt())",
+            "    elif args.headers and sys.stdin.isatty():\n"
+            "        headers = extract_headers(prompt())",
+        ),
+    ),
+}
+
+_ARJUN_PLUGIN_SOURCES: dict[str, str] = {
+    "plugins/otx.py": (
+        "from urllib.parse import urlparse\n"
+        "\n"
+        "import requests\n"
+        "\n"
+        "\n"
+        "def otx(host, page):\n"
+        "    these_params = set()\n"
+        "    try:\n"
+        "        resp = requests.get(\n"
+        "            'https://otx.alienvault.com/api/v1/indicators/hostname/'\n"
+        "            '%s/url_list?limit=50&page=%d' % (host, page + 1),\n"
+        "            timeout=10,\n"
+        "            verify=False,\n"
+        "        )\n"
+        "        if resp.status_code != 200:\n"
+        "            return (these_params, False, 'otx')\n"
+        "        data = resp.json()\n"
+        "    except Exception:\n"
+        "        return (these_params, False, 'otx')\n"
+        "    if not isinstance(data, dict) or 'url_list' not in data:\n"
+        "        return (these_params, False, 'otx')\n"
+        "    for obj in data['url_list']:\n"
+        "        if not isinstance(obj, dict) or not obj.get('url'):\n"
+        "            continue\n"
+        "        for param in urlparse(obj['url']).query.split('&'):\n"
+        "            key = param.split('=', 1)[0]\n"
+        "            if key:\n"
+        "                these_params.add(key)\n"
+        "    return (these_params, bool(data.get('has_next')) and page < 2, 'otx')\n"
+    ),
+    "plugins/wayback.py": (
+        "from urllib.parse import urlparse\n"
+        "\n"
+        "import requests\n"
+        "\n"
+        "\n"
+        "def wayback(host, page):\n"
+        "    payload = {\n"
+        "        'url': host,\n"
+        "        'matchType': 'host',\n"
+        "        'collapse': 'urlkey',\n"
+        "        'fl': 'original',\n"
+        "        'page': page,\n"
+        "        'limit': 10000,\n"
+        "    }\n"
+        "    headers = {'User-Agent': 'Mozilla/5.0'}\n"
+        "    these_params = set()\n"
+        "    try:\n"
+        "        resp = requests.get(\n"
+        "            'https://web.archive.org/cdx/search'\n"
+        "            '?filter=mimetype:text/html&filter=statuscode:200',\n"
+        "            params=payload,\n"
+        "            headers=headers,\n"
+        "            timeout=10,\n"
+        "            verify=False,\n"
+        "        )\n"
+        "        if resp.status_code != 200 or not resp.text:\n"
+        "            return (these_params, False, 'wayback')\n"
+        "        urls = list(filter(None, resp.text.splitlines()))\n"
+        "        for url in urls:\n"
+        "            for param in urlparse(url).query.split('&'):\n"
+        "                key = param.split('=', 1)[0]\n"
+        "                if key:\n"
+        "                    these_params.add(key)\n"
+        "        return (these_params, len(urls) >= 10000 and page < 2, 'wayback')\n"
+        "    except Exception:\n"
+        "        return (these_params, False, 'wayback')\n"
+    ),
+    "plugins/commoncrawl.py": (
+        "from urllib.parse import urlparse\n"
+        "\n"
+        "import requests\n"
+        "\n"
+        "\n"
+        "def commoncrawl(host, page=0):\n"
+        "    these_params = set()\n"
+        "    try:\n"
+        "        resp = requests.get(\n"
+        "            'https://index.commoncrawl.org/CC-MAIN-2024-42-index'\n"
+        "            '?url=*.%s&fl=url&page=%s&limit=10000' % (host, page),\n"
+        "            timeout=10,\n"
+        "            verify=False,\n"
+        "        )\n"
+        "        if (\n"
+        "            resp.status_code != 200\n"
+        "            or not resp.text\n"
+        "            or resp.text.lstrip().startswith('<!DOCTYPE html')\n"
+        "        ):\n"
+        "            return (these_params, False, 'commoncrawl')\n"
+        "        urls = list(filter(None, resp.text.splitlines()))\n"
+        "        for url in urls:\n"
+        "            for param in urlparse(url).query.split('&'):\n"
+        "                key = param.split('=', 1)[0]\n"
+        "                if key:\n"
+        "                    these_params.add(key)\n"
+        "        return (these_params, len(urls) >= 10000 and page < 2, 'commoncrawl')\n"
+        "    except Exception:\n"
+        "        return (these_params, False, 'commoncrawl')\n"
+    ),
+}
+
+
+def apply_arjun_patches_to_dir(arjun_dir: Path) -> bool:
+    """Idempotently patch known Arjun v2.2.7 runtime bugs inside ``arjun_dir``."""
+    changed = False
+    for rel_path, replacements in _ARJUN_TEXT_PATCHES.items():
+        target = arjun_dir / rel_path
+        if not target.is_file():
+            continue
+        original = target.read_text(encoding="utf-8", errors="replace")
+        updated = original
+        for old, new in replacements:
+            if old in updated:
+                updated = updated.replace(old, new)
+        if updated != original:
+            target.write_text(updated, encoding="utf-8")
+            changed = True
+
+    for rel_path, content in _ARJUN_PLUGIN_SOURCES.items():
+        target = arjun_dir / rel_path
+        if not target.is_file():
+            continue
+        original = target.read_text(encoding="utf-8", errors="replace")
+        if original != content:
+            target.write_text(content, encoding="utf-8")
+            changed = True
+
+    return changed
+
+
+def _build_arjun_patch_script() -> str:
+    """Build a standalone Python script to patch Arjun inside a running sandbox."""
+    payload = json.dumps(
+        {
+            "patches": {k: list(v) for k, v in _ARJUN_TEXT_PATCHES.items()},
+            "plugins": _ARJUN_PLUGIN_SOURCES,
+        }
+    )
+    return (
+        "import glob, json\n"
+        "from pathlib import Path\n"
+        f"payload = json.loads({payload!r})\n"
+        "patterns = (\n"
+        "    '/home/*/.local/*/pipx/venvs/arjun/lib/python*/site-packages/arjun',\n"
+        "    '/root/.local/*/pipx/venvs/arjun/lib/python*/site-packages/arjun',\n"
+        ")\n"
+        "dirs = {d for pat in patterns for d in glob.glob(pat)}\n"
+        "for d in sorted(dirs):\n"
+        "    root = Path(d)\n"
+        "    for rel, repls in payload['patches'].items():\n"
+        "        p = root / rel\n"
+        "        if p.is_file():\n"
+        "            orig = p.read_text(encoding='utf-8', errors='replace')\n"
+        "            upd = orig\n"
+        "            for old, new in repls:\n"
+        "                if old in upd:\n"
+        "                    upd = upd.replace(old, new)\n"
+        "            if upd != orig:\n"
+        "                p.write_text(upd, encoding='utf-8')\n"
+        "    for rel, content in payload['plugins'].items():\n"
+        "        p = root / rel\n"
+        "        if p.is_file() and p.read_text(encoding='utf-8', errors='replace') != content:\n"
+        "            p.write_text(content, encoding='utf-8')\n"
+    )
+
+
+_ARJUN_PATCH_SCRIPT = _build_arjun_patch_script()
+
+
+async def _patch_sandbox_arjun(session: Any) -> None:
+    """Apply runtime compatibility fixes for Arjun v2.2.7 in the sandbox container."""
+    try:
+        if hasattr(session, "exec") and callable(session.exec):
+            await session.exec("python3", "-c", _ARJUN_PATCH_SCRIPT, timeout=15)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Could not patch in-container arjun installation: %s", exc)
 
 
 _BACKENDS: dict[str, SandboxBackend] = {

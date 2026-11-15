@@ -43,7 +43,7 @@ Use `infrastructure_lifecycle` instead for expired registrable domains, MX/recov
 
 ### Enumeration Pipeline
 
-- Subdomain inventory: combine CT (crt.sh APIs), passive DNS sources, in-house asset lists, IaC/terraform outputs
+- Subdomain inventory: combine CT (`crt.sh` with `certspotter`, `urlscan.io`, and `hackertarget` fallbacks when `crt.sh` returns 502/504), `subfinder`, passive DNS sources, in-house asset lists, IaC/terraform outputs
 - Resolver sweep: use IPv4/IPv6-aware resolvers; track NXDOMAIN vs SERVFAIL vs provider-branded 4xx/5xx
 - Record graph: build a CNAME graph and collapse chains to identify external endpoints
 
