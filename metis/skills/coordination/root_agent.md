@@ -88,6 +88,7 @@ Akamai, Fastly) is not a platform match.
 | Cloud/tenant identifiers, AWS/GCP/Azure signals | matching `cloud/*` skill |
 | Kubernetes API or ingress surfaces | `cloud/kubernetes` |
 | WebSockets, gRPC, server-sent events | `browser_security` + manual protocol testing |
+| DOM sinks, `postMessage` handlers, CSPT fetch interpolation, or rich-text/Markdown editors | `xss`, `browser_security`, `prototype_pollution` |
 
 ## Coordination Principles
 

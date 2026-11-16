@@ -200,6 +200,17 @@ _SINK_PATTERNS: tuple[tuple[str, str, int, re.Pattern[str]], ...] = (
             r"urllib\.request\.urlopen|aiohttp\.ClientSession)\s*\("
         ),
     ),
+    (
+        "xss_and_client_dom_sink",
+        "CWE-79",
+        8,
+        re.compile(
+            r"\b(?:dangerouslySetInnerHTML|bypassSecurityTrust(?:Html|Script|Url|ResourceUrl)|"
+            r"setHTMLUnsafe|parseHTMLUnsafe|createContextualFragment|"
+            r"document\.write(?:ln)?|\.(?:innerHTML|outerHTML)\s*=|"
+            r"mark_safe|\|\s*safe\b|HTMLResponse\s*\()"
+        ),
+    ),
 )
 
 

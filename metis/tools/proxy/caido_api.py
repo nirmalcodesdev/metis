@@ -996,6 +996,91 @@ def detect_runtime_anomalies(
     }
 
 
+_DANGEROUS_XSS_CHARS = ("<", ">", '"', "'", "`", "\\", "(", ")", ";", "=")
+
+
+def _classify_reflection_context(
+    body: str,
+    needle: str,
+    resp_headers: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Classify the syntactic HTML/JS reflection context and surviving characters."""
+    pos = body.find(needle)
+    unquoted = unquote(needle)
+    matched_needle = needle
+    if pos == -1 and unquoted != needle:
+        pos = body.find(unquoted)
+        if pos != -1:
+            matched_needle = unquoted
+
+    if pos == -1:
+        return {"needle": needle, "reflected": False, "context": "none"}
+
+    before = body[:pos]
+    after = body[pos + len(matched_needle) :]
+    window_before = before[-250:]
+    window_after = after[:250]
+
+    headers_lower = {str(k).lower(): str(v).lower() for k, v in (resp_headers or {}).items()}
+    ct = headers_lower.get("content-type", "")
+    nosniff = "nosniff" in headers_lower.get("x-content-type-options", "")
+    is_non_html = bool(
+        ct and not any(h_type in ct for h_type in ("text/html", "application/xhtml+xml"))
+    )
+
+    context = "html_text_node"
+    if is_non_html and nosniff:
+        context = "non_html_nosniff"
+    else:
+        comment_open = before.rfind("<!--")
+        comment_close = before.rfind("-->")
+        if comment_open != -1 and (comment_close == -1 or comment_close < comment_open):
+            context = "html_comment"
+        else:
+            script_open = before.rfind("<script")
+            script_close = before.rfind("</script")
+            if script_open != -1 and (script_close == -1 or script_close < script_open):
+                open_tag = before[script_open : before.find(">", script_open) + 1]
+                if any(t in open_tag.lower() for t in ("application/json", "importmap", "speculationrules")):
+                    context = "script_json_or_config_block"
+                elif window_before.endswith(('"', "'")):
+                    context = "inline_script_string"
+                elif window_before.endswith("`"):
+                    context = "inline_script_template_literal"
+                else:
+                    context = "inline_script_code"
+            else:
+                tag_open = before.rfind("<")
+                tag_close = before.rfind(">")
+                if tag_open != -1 and (tag_close == -1 or tag_close < tag_open):
+                    tag_chunk = before[tag_open:]
+                    if re.search(r"""\b(?:href|src|action|formaction|data)\s*=\s*['"]?[^'">]*$""", tag_chunk, re.IGNORECASE):
+                        context = "url_attribute"
+                    elif re.search(r"""\bon[a-zA-Z]+\s*=\s*['"]?[^'">]*$""", tag_chunk, re.IGNORECASE):
+                        context = "event_handler_attribute"
+                    elif tag_chunk.endswith('"'):
+                        context = "html_attribute_double_quoted"
+                    elif tag_chunk.endswith("'"):
+                        context = "html_attribute_single_quoted"
+                    else:
+                        context = "html_attribute_unquoted"
+
+    surviving_chars = [ch for ch in _DANGEROUS_XSS_CHARS if ch in matched_needle and ch in body[pos : pos + len(matched_needle)]]
+    escaped_with_entities = any(
+        ent in window_before or ent in window_after
+        for ent in ("&lt;", "&gt;", "&quot;", "&#39;", "&#x27;")
+    )
+
+    return {
+        "needle": needle,
+        "reflected": True,
+        "context": context,
+        "surviving_special_chars": surviving_chars,
+        "html_entities_observed": escaped_with_entities,
+        "reflection_snippet": (window_before[-60:] + matched_needle + window_after[:60]).strip()[:180],
+    }
+
+
 def compute_response_diff(
     baseline_resp: dict[str, Any] | None,
     replay_resp: dict[str, Any] | None,
@@ -1034,8 +1119,17 @@ def compute_response_diff(
         candidate_needles.append(body_mod)
 
     reflected = sorted(
-        {needle for needle in candidate_needles if needle in rep_body and needle not in base_body}
+        {
+            needle
+            for needle in candidate_needles
+            if (needle in rep_body or unquote(needle) in rep_body)
+            and needle not in base_body
+            and unquote(needle) not in base_body
+        }
     )
+
+    rep_headers = replay_resp.get("headers") if isinstance(replay_resp.get("headers"), dict) else {}
+    contexts = [_classify_reflection_context(rep_body, needle, rep_headers) for needle in reflected]
 
     diff: dict[str, Any] = {
         "baseline_status_code": base_status,
@@ -1046,6 +1140,7 @@ def compute_response_diff(
         "length_delta": rep_len - base_len,
         "body_similarity_ratio": similarity,
         "reflected_modifications": reflected,
+        "reflection_contexts": contexts,
     }
 
     waf = detect_waf_block(rep_status, replay_resp.get("headers"), rep_body)

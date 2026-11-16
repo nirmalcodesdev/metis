@@ -381,6 +381,7 @@ RUN python3 -m venv /app/.venv && \
     chmod +x /home/pentester/.local/bin/jwt_tool
 
 COPY --chown=pentester:pentester metis/tools/proxy/caido_api.py /opt/metis-python/caido_api.py
+COPY --chown=pentester:pentester metis/tools/browser_tracer.py /opt/metis-python/browser_tracer.py
 ENV PYTHONPATH=/opt/metis-python
 
 # Login shells (e.g. `bash -lc`) source /etc/profile, which on Debian/Kali
@@ -394,7 +395,8 @@ RUN echo 'export PATH="/home/pentester/go/bin:/home/pentester/.local/bin:/home/p
 USER root
 COPY containers/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY containers/caido-supervisor.sh /usr/local/bin/caido-supervisor.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh /usr/local/bin/caido-supervisor.sh
+COPY containers/metis-dom-tracer.py /usr/local/bin/metis-dom-tracer
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh /usr/local/bin/caido-supervisor.sh /usr/local/bin/metis-dom-tracer
 
 USER pentester
 WORKDIR /workspace

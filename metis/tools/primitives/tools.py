@@ -884,6 +884,142 @@ def _synthesize_parser_differential_chains(
     return chains
 
 
+def _synthesize_xss_and_client_chains(
+    xss_sinks: list[dict[str, Any]],
+    cspt_sinks: list[dict[str, Any]],
+    proto_pollution: list[dict[str, Any]],
+    cache_poisoning: list[dict[str, Any]],
+    header_injections: list[dict[str, Any]],
+    file_uploads: list[dict[str, Any]],
+    cors_reflections: list[dict[str, Any]],
+    csrf_bypasses: list[dict[str, Any]],
+    subdomain_takeovers: list[dict[str, Any]],
+    open_redirects: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    chains: list[dict[str, Any]] = []
+
+    # 1. CSPT -> DOM XSS (CSPT2XSS)
+    for cs in cspt_sinks:
+        paired_gadgets = [*file_uploads[:1], *open_redirects[:1], *xss_sinks[:1]]
+        cs_surface = str(cs.get("source_surface") or "client_side_router")
+        gadget_desc = (
+            f"same-origin gadget ({paired_gadgets[0].get('source_surface')})"
+            if paired_gadgets
+            else "controllable same-origin JSON/upload/redirect endpoint"
+        )
+        chains.append(
+            _build_chain_candidate(
+                chain_type="cspt_to_dom_xss",
+                title="Client-Side Path Traversal (CSPT) -> DOM XSS (CSPT2XSS)",
+                target_severity="high",
+                primitives=[cs, *paired_gadgets],
+                steps=[
+                    f"1. Target client-side fetch interpolation / CSPT sink at '{cs_surface}'.",
+                    f"2. Inject path traversal (`../../`) to force client-side fetch to load {gadget_desc}.",
+                    "3. Response payload injects malicious property values into frontend DOM sink or dynamic import.",
+                    "4. Verify DOM execution in browser context without requiring unescaped HTML query reflection.",
+                ],
+                verification_oracle=(
+                    "DOM-observable execution (window.__metis_xss or document.title) triggered by traversed fetch."
+                ),
+                recommended_skills=["attack_chaining", "xss", "browser_security"],
+            )
+        )
+
+    # 2. Client-Side Prototype Pollution -> DOM XSS Gadget
+    for pp in proto_pollution:
+        pp_surface = str(pp.get("source_surface") or "url_parameters")
+        chains.append(
+            _build_chain_candidate(
+                chain_type="prototype_pollution_to_dom_xss",
+                title="Client-Side Prototype Pollution -> DOM XSS Gadget Execution",
+                target_severity="high",
+                primitives=[pp, *xss_sinks[:1]],
+                steps=[
+                    f"1. Pollute Object.prototype via recursive merge or query parser at '{pp_surface}'.",
+                    "2. Inject polluted gadget properties (e.g. `src`, `innerHTML`, `headers`, or framework template options).",
+                    "3. Trigger application workflow that reads polluted default property into execution sink.",
+                    "4. Verify arbitrary JavaScript execution in victim browsing context.",
+                ],
+                verification_oracle=(
+                    "Polluted property reaches DOM sink and triggers execution verified in browser."
+                ),
+                recommended_skills=["attack_chaining", "prototype_pollution", "xss", "browser_security"],
+            )
+        )
+
+    # 3. Cache Poisoning / Header Injection -> Persistent Stored XSS
+    cache_prims = cache_poisoning + header_injections
+    chains.extend(
+        _build_chain_candidate(
+            chain_type="cache_poisoning_to_stored_xss",
+            title="Unkeyed Header / Web Cache Poisoning -> Unauthenticated Stored XSS",
+            target_severity="critical",
+            primitives=[cp, xs],
+            steps=[
+                f"1. Exploit unkeyed header or parameter at '{cp.get('source_surface')}' reflecting into '{xs.get('source_surface')}'.",
+                "2. Send poisoned request to populate edge CDN / reverse proxy cache.",
+                "3. Request poisoned URL with pristine unauthenticated headers to confirm persistent cache hit.",
+                "4. Verify all unauthenticated visitors receive cached script execution response.",
+            ],
+            verification_oracle=(
+                "Clean unauthenticated GET returns cached response containing executable script."
+            ),
+            recommended_skills=["attack_chaining", "cache_poisoning", "xss"],
+        )
+        for cp in cache_prims
+        for xs in xss_sinks
+    )
+
+    # 4. Sibling XSS / Subdomain Takeover -> CORS / CSRF Token Theft
+    sibling_xss_prims = xss_sinks + subdomain_takeovers
+    cross_origin_prims = cors_reflections + csrf_bypasses
+    chains.extend(
+        _build_chain_candidate(
+            chain_type="sibling_xss_to_cross_origin_bypass",
+            title="Sibling Origin XSS -> Cross-Origin Data Exfiltration & CSRF Bypass",
+            target_severity="high",
+            primitives=[sx, co],
+            steps=[
+                f"1. Execute JavaScript on trusted sibling origin '{sx.get('source_surface')}'.",
+                f"2. Exploit wildcard/subdomain trust at '{co.get('source_surface')}' (e.g. *.target.com CORS or parent domain cookies).",
+                "3. Issue authenticated cross-origin fetch requests reading sensitive tenant data or forging state changes.",
+                "4. Exfiltrate private API responses bypassing SameSite and Anti-CSRF token barriers.",
+            ],
+            verification_oracle=(
+                "Script on sibling origin reads authenticated response headers and private data from target origin."
+            ),
+            recommended_skills=["attack_chaining", "xss", "cors_misconfiguration", "csrf"],
+        )
+        for sx in sibling_xss_prims[:2]
+        for co in cross_origin_prims[:2]
+    )
+
+    # 5. Insecure File Upload -> Stored SVG/HTML / Cloud Storage Header Override XSS
+    for fu in file_uploads:
+        fu_surface = str(fu.get("source_surface") or "file_upload")
+        chains.append(
+            _build_chain_candidate(
+                chain_type="file_upload_to_stored_xss",
+                title="Insecure File Upload -> Stored SVG/HTML or Cloud Storage Override XSS",
+                target_severity="high",
+                primitives=[fu],
+                steps=[
+                    f"1. Upload SVG, HTML, or XML file with embedded script payloads at '{fu_surface}'.",
+                    "2. Check if target serves file inline without 'X-Content-Type-Options: nosniff' or allows presigned URL overrides.",
+                    "3. Test S3/GCS presigned URL parameters: `?response-content-type=text/html&response-content-disposition=inline`.",
+                    "4. Navigate to file URL in browser and verify script execution within target origin context.",
+                ],
+                verification_oracle=(
+                    "Target domain serves uploaded file as text/html or image/svg+xml and executes script."
+                ),
+                recommended_skills=["attack_chaining", "insecure_file_uploads", "xss"],
+            )
+        )
+
+    return chains
+
+
 def _synthesize_chains_internal(
     focus_primitive_id: str | None = None,
 ) -> list[dict[str, Any]]:
@@ -923,6 +1059,20 @@ def _synthesize_chains_internal(
             by_type.get("cors_reflection", []),
             by_type.get("mass_assignment_field", []),
             by_type.get("cspt_sink", []),
+        )
+    )
+    chains.extend(
+        _synthesize_xss_and_client_chains(
+            by_type.get("xss_sink", []),
+            by_type.get("cspt_sink", []),
+            by_type.get("prototype_pollution", []),
+            by_type.get("cache_poisoning", []),
+            by_type.get("header_injection", []),
+            by_type.get("file_upload_sink", []),
+            by_type.get("cors_reflection", []),
+            by_type.get("csrf_bypass", []),
+            by_type.get("subdomain_takeover", []),
+            by_type.get("open_redirect", []),
         )
     )
     chains.extend(

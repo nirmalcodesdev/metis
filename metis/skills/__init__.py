@@ -392,11 +392,11 @@ RELATED_SKILLS_MAP: dict[str, list[str]] = {
     "xxe": ["ssrf", "path_traversal_lfi_rfi"],
 
     # Client-Side & DOM
-    "xss": ["cors_misconfiguration", "browser_security"],
+    "xss": ["browser_security", "prototype_pollution", "cors_misconfiguration"],
     "cors_misconfiguration": ["xss", "csrf"],
     "csrf": ["cors_misconfiguration"],
     "prototype_pollution": ["xss", "rce"],
-    "browser_security": ["xss", "cors_misconfiguration"],
+    "browser_security": ["xss", "prototype_pollution", "cors_misconfiguration"],
 
     # SSRF & Networking
     "ssrf": ["open_redirect", "403_waf_bypass"],

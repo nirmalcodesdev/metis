@@ -10,7 +10,9 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 import re
+from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
@@ -181,6 +183,64 @@ def _scan_source_client_vulnerabilities(
             break
 
     return dom_sinks, postmessage_handlers
+
+
+_MAX_EXTRACTED_FILES = 300
+_MAX_EXTRACTED_FILE_BYTES = 2 * 1024 * 1024
+
+
+def _persist_unpacked_sources_to_workspace(
+    source_url: str,
+    sources: list[str],
+    sources_content: list[str],
+) -> tuple[str | None, int]:
+    """Write unpacked first-party source map files into /workspace/.metis/sourcemaps/<host>/."""
+    env_dir = os.environ.get("METIS_SOURCEMAP_DIR", "").strip()
+    if env_dir:
+        base_root = Path(env_dir)
+    elif Path("/workspace").exists():
+        base_root = Path("/workspace/.metis/sourcemaps")
+    else:
+        return None, 0
+
+    host_raw = urlparse(source_url).netloc if source_url else "target"
+    host_safe = re.sub(r"[^a-zA-Z0-9._-]", "_", host_raw or "target") or "target"
+    target_dir = (base_root / host_safe).resolve()
+
+    has_first_party = any(not _is_third_party_source(p) for p in sources)
+    written = 0
+
+    for idx, content in enumerate(sources_content):
+        if written >= _MAX_EXTRACTED_FILES:
+            break
+        if idx >= len(sources) or not content or len(content) > _MAX_EXTRACTED_FILE_BYTES:
+            continue
+        raw_path = str(sources[idx] or "").replace("\\", "/")
+        if has_first_party and _is_third_party_source(raw_path):
+            continue
+
+        cleaned = re.sub(r"^[a-zA-Z0-9+.-]+:///*", "", raw_path)
+        parts = []
+        for seg in cleaned.split("/"):
+            if not seg or seg in (".", "..") or ":" in seg:
+                continue
+            safe_seg = re.sub(r'[<>:"|?*\x00-\x1f]', "_", seg)
+            if safe_seg:
+                parts.append(safe_seg)
+        if not parts:
+            parts = [f"source_{idx}.js"]
+
+        dest_path = (target_dir / Path(*parts)).resolve()
+        try:
+            if not dest_path.is_relative_to(target_dir):
+                continue
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            dest_path.write_text(content, encoding="utf-8", errors="replace")
+            written += 1
+        except OSError:
+            logger.debug("Skipping unwritable source map file %s", dest_path, exc_info=True)
+
+    return (str(target_dir), written) if written > 0 else (None, 0)
 
 
 async def _fetch_remote_content(
@@ -455,6 +515,16 @@ async def harvest_source_maps(
     dom_sinks, pm_handlers = _scan_source_client_vulnerabilities(
         total_sources_list, total_content_list
     )
+    extracted_dir, extracted_count = _persist_unpacked_sources_to_workspace(
+        resolved_map_url or input_url or "", total_sources_list, total_content_list
+    )
+
+    try:
+        from metis.tools.proxy.tools import _record_client_xss_primitives  # noqa: PLC0415
+
+        _record_client_xss_primitives(dom_sinks, pm_handlers, resolved_map_url or "source_map")
+    except Exception:  # noqa: BLE001
+        logger.debug("Failed to record source map client XSS primitives", exc_info=True)
 
     if admin_routes:
         try:
@@ -476,6 +546,8 @@ async def harvest_source_maps(
             "total_sources": len(total_sources_list),
             "sources_sample": total_sources_list[:40],
             "has_sources_content": len(total_content_list) > 0,
+            "extracted_workspace_dir": extracted_dir,
+            "extracted_files_count": extracted_count,
             "routes_discovered_count": len(routes),
             "routes_discovered": routes[:60],
             "admin_routes_count": len(admin_routes),

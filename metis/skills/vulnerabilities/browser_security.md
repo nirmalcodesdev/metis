@@ -121,37 +121,27 @@ Discover which permission names and aliases the target supports, including `loca
 
 ## Reconnaissance
 
-### Runtime Instrumentation
+### Pre-Navigation Runtime Instrumentation (`metis-dom-tracer`)
 
-Instrument in a controlled browser session:
+Post-load `agent-browser eval` hooks miss listeners and fetches executed during page boot and framework hydration. Always run pre-navigation CDP instrumentation first inside the sandbox:
 
-```javascript
-const realFetch = window.fetch;
-window.fetch = (...args) => {
-  const input = args[0];
-  const rawUrl = typeof input === 'string' ? input : input.url;
-  const url = new URL(rawUrl, location.href);
-  const method = args[1]?.method || input?.method || 'GET';
-  console.log('fetch', {method, origin: url.origin, path: url.pathname});
-  return realFetch(...args);
-};
-
-window.addEventListener('message', e => {
-  const keys = e.data && typeof e.data === 'object' ? Object.keys(e.data) : [];
-  console.log('message', {origin: e.origin, sourceMatches: e.source === window.opener, keys});
-}, true);
+```bash
+metis-dom-tracer "https://target.com/app?id=metis7x" --canary metis7x --header "Cookie: session=..."
 ```
 
-Use the wrapper only in the controlled profile and restore `window.fetch = realFetch` afterward. Do not log bodies, message values, credentials, or query strings.
+`metis-dom-tracer` injects hooks via CDP `Page.addScriptToEvaluateOnNewDocument` *before* any application JavaScript runs, queries `DOMDebugger.getEventListeners(window)` for all attached `message` listeners, probes `MessageEvent.prototype.data` with a recursive ES6 `Proxy` to reveal accessed property trees inside minified handlers, logs CSPT `fetch`/`XHR` path interpolations, captures `securitypolicyviolation` events, and evaluates `Content-Security-Policy` headers for `missing_base_uri`, `strict_dynamic_gadget_surface`, and `importmap` vectors.
+
+If supplementary live interactive inspection in a controlled `agent-browser` profile is needed after load, wrap `window.fetch` or restore it afterward without logging credentials.
 
 Also inspect DevTools network initiators, service workers, storage, CSP violations, frame tree, and navigation history. Use raw browser behavior for validation; command-line HTTP clients cannot reproduce origin/window/worker semantics.
 
 ### Source Review
 
-- Search for `postMessage`, message listeners, `window.open`, named targets, opener/parent access, frame creation, and sandbox attributes.
-- Search for router parameter APIs flowing into `fetch`, Axios, navigation, or HTML rendering.
-- Search for service-worker registration, Cache API writes, worker constructors, Blob URLs, and dynamic imports.
-- Search for raw HTML sinks and trust escape hatches in every supported frontend framework.
+- Inspect unpacked source maps automatically saved to `/workspace/.metis/sourcemaps/<host>/` by `harvest_source_maps` / `discover_api_surface` using `rg` or `ast-grep` (`sg`).
+- Search for `postMessage`, message listeners, `BroadcastChannel`, `window.open`, named targets, opener/parent access, frame creation, and sandbox attributes.
+- Search for router parameter APIs (`useSearchParams`, `useParams`, `location.pathname`) flowing into `fetch`, Axios, navigation, or HTML rendering.
+- Search for service-worker registration, Cache API writes, worker constructors, Blob URLs, dynamic `import()`, and bundler chunk loaders (`document.currentScript`).
+- Search for raw HTML sinks (`dangerouslySetInnerHTML`, `v-html`, `bypassSecurityTrust*`, rich-text editor ASTs) in every supported frontend framework.
 - Compare CSP and framing headers across document, API, static, callback, redirect, and error routes.
 
 ## Autonomous Metis Tool Orchestration for Browser Security

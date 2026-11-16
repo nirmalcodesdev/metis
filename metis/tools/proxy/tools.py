@@ -8,8 +8,6 @@ import functools
 import json
 import logging
 import re
-import secrets
-import time
 import urllib.parse
 from dataclasses import is_dataclass
 from datetime import datetime
@@ -19,10 +17,6 @@ from agents import RunContextWrapper, function_tool
 from caido_sdk_client import BaseError
 
 from metis.runtime.caido_handle import CaidoBootstrapHandle, SharedCaidoClient
-from metis.tools.callbacks.tools import (
-    get_recorded_hits,
-    register_callback_route,
-)
 from metis.tools.nullish import clean_optional
 from metis.tools.primitives.tools import add_primitive
 from metis.tools.proxy import caido_api
@@ -1295,6 +1289,42 @@ def _record_manifest_shadow_primitives(routes: list[str], source_surface: str) -
         logger.debug("Failed to record manifest shadow primitive", exc_info=True)
 
 
+def _record_client_xss_primitives(
+    dom_sinks: list[dict[str, Any]],
+    pm_handlers: list[dict[str, Any]],
+    source_surface: str,
+) -> None:
+    """Record critical DOM/CSPT sinks and vulnerable postMessage handlers onto the blackboard."""
+    try:
+        for ds in dom_sinks:
+            sink_type = str(ds.get("sink_type") or "")
+            sev = str(ds.get("severity") or "")
+            if sink_type == "cspt_fetch_interpolation":
+                add_primitive(
+                    primitive_type="cspt_sink",
+                    value=str(ds.get("snippet") or "")[:160],
+                    source_surface=source_surface or "javascript_bundle",
+                    description="Client-side fetch/axios path interpolation candidate for CSPT2XSS/CSRF.",
+                )
+            elif sev == "critical":
+                add_primitive(
+                    primitive_type="xss_sink",
+                    value=str(ds.get("snippet") or "")[:160],
+                    source_surface=source_surface or "javascript_bundle",
+                    description=f"DOM XSS sink ({sink_type}) with source context {ds.get('sources_detected')}",
+                )
+        for pm in pm_handlers:
+            if pm.get("severity") in ("critical", "high"):
+                add_primitive(
+                    primitive_type="xss_sink",
+                    value=str(pm.get("snippet") or "")[:160],
+                    source_surface=source_surface or "javascript_bundle",
+                    description=str(pm.get("description") or "Vulnerable postMessage handler"),
+                )
+    except Exception:  # noqa: BLE001
+        logger.debug("Failed to record client XSS primitive", exc_info=True)
+
+
 def _extract_nextjs_chunk_files(content: str, base_url: str | None = None) -> list[str]:
     """Extract unvisited JS chunk URLs from __BUILD_MANIFEST for high-value administrative pages."""
     if "__BUILD_MANIFEST" not in content:
@@ -1578,42 +1608,112 @@ def _scan_js_graphql_ops(content: str) -> list[str]:
 
 
 _DOM_XSS_SINKS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("eval_execution", re.compile(r"""\b(?:eval|Function)\s*\(([^)]+)\)""")),
-    ("document_write", re.compile(r"""\bdocument\.write(?:ln)?\s*\(([^)]+)\)""")),
-    ("inner_outer_html", re.compile(r"""\.(?:innerHTML|outerHTML)\s*=\s*([^;\n]+)""")),
+    ("eval_execution", re.compile(r"""\b(?:eval|new\s+Function|Function)\s*\(([^;\n]{1,200})""")),
+    ("document_write", re.compile(r"""\bdocument\.write(?:ln)?\s*\(([^;\n]{1,200})""")),
+    ("inner_outer_html", re.compile(r"""\.(?:innerHTML|outerHTML)\s*=\s*([^;\n]{1,200})""")),
+    (
+        "insert_adjacent_html",
+        re.compile(
+            r"""\.(?:insertAdjacentHTML|setHTMLUnsafe|parseHTMLUnsafe|createContextualFragment|parseFromString)\s*\(([^;\n]{1,200})"""
+        ),
+    ),
+    (
+        "react_dangerously_set_html",
+        re.compile(r"""dangerouslySetInnerHTML\s*:\s*\{([^}]{1,200})\}"""),
+    ),
+    (
+        "vue_v_html",
+        re.compile(r"""(?:\bv-html\s*=|domProps\s*:\s*\{\s*innerHTML\s*:)([^;\n}]{1,200})"""),
+    ),
+    (
+        "angular_bypass_security",
+        re.compile(
+            r"""\bbypassSecurityTrust(?:Html|Script|Url|ResourceUrl)\s*\(([^;\n]{1,200})"""
+        ),
+    ),
     (
         "location_navigation",
-        re.compile(r"""(?:window\.)?location\.(?:href|replace|assign)\s*=\s*([^;\n]+)"""),
+        re.compile(
+            r"""(?:(?:window|document)\.)?location(?:\.(?:href\s*=|(?:replace|assign)\s*\())([^;\n]{1,200})"""
+        ),
     ),
-    ("jquery_html", re.compile(r"""\$\([^)]+\)\.(?:html|append|prepend)\s*\(([^)]+)\)""")),
+    (
+        "dom_script_or_iframe_sink",
+        re.compile(r"""\.(?:srcdoc|src)\s*=\s*([^;\n]{1,200})"""),
+    ),
+    (
+        "dynamic_module_import",
+        re.compile(r"""\bimport\s*\(\s*([^)\n]{1,200})\)"""),
+    ),
+    (
+        "cspt_fetch_interpolation",
+        re.compile(
+            r"""\b(?:fetch|axios(?:\.(?:get|post|put|delete|patch))?)\s*\(\s*(?:`[^`]*\$\{[^`]+`|[a-zA-Z0-9_$.]+\s*\+\s*[a-zA-Z0-9_$.]+)"""
+        ),
+    ),
+    (
+        "jquery_html",
+        re.compile(r"""\$\([^)]+\)\.(?:html|append|prepend|after|before)\s*\(([^;\n]{1,200})"""),
+    ),
 )
 
 _DOM_SOURCES = (
     "location.search",
     "location.hash",
     "location.href",
+    "location.pathname",
     "document.referrer",
     "window.name",
     "document.cookie",
     "event.data",
+    "e.data",
+    "URLSearchParams",
+    "useSearchParams",
+    "useParams",
+    "useRouter",
+    "localStorage",
+    "sessionStorage",
 )
+
+_STATIC_LITERAL_ONLY = re.compile(r"""^\s*(?:["'][^"']*["']|`[^$`]*`|null|undefined|""|'')\s*\)?\s*$""")
 
 
 def _scan_dom_xss_sinks(content: str) -> list[dict[str, Any]]:
-    """Detect client-side DOM execution sinks and DOM source flows in JavaScript."""
+    """Detect client-side DOM execution sinks, framework sinks, CSPT fetches, and source flows."""
     findings: list[dict[str, Any]] = []
     seen: set[str] = set()
 
     for sink_type, pattern in _DOM_XSS_SINKS:
         for match in pattern.finditer(content):
-            snippet = match.group(0).strip()[:100]
+            snippet = match.group(0).strip()[:120]
             arg = match.group(1).strip() if match.lastindex and match.lastindex >= 1 else ""
+            if sink_type in (
+                "dom_script_or_iframe_sink",
+                "dynamic_module_import",
+                "location_navigation",
+                "eval_execution",
+                "inner_outer_html",
+            ) and arg and _STATIC_LITERAL_ONLY.match(arg):
+                continue
             if snippet in seen:
                 continue
             seen.add(snippet)
 
-            matched_sources = [src for src in _DOM_SOURCES if src in arg or src in snippet]
-            severity = "critical" if matched_sources else "medium"
+            ctx_start = max(0, match.start() - 150)
+            ctx_end = min(len(content), match.end() + 150)
+            context_window = content[ctx_start:ctx_end]
+
+            matched_sources = [src for src in _DOM_SOURCES if src in context_window]
+            if matched_sources or sink_type in (
+                "react_dangerously_set_html",
+                "vue_v_html",
+                "angular_bypass_security",
+                "cspt_fetch_interpolation",
+            ):
+                severity = "critical" if (matched_sources or sink_type == "cspt_fetch_interpolation") else "high"
+            else:
+                severity = "medium"
+
             findings.append(
                 {
                     "sink_type": sink_type,
@@ -1622,68 +1722,194 @@ def _scan_dom_xss_sinks(content: str) -> list[dict[str, Any]]:
                     "severity": severity,
                 }
             )
-            if len(findings) >= 20:
+            if len(findings) >= 100:
                 break
-        if len(findings) >= 20:
+        if len(findings) >= 100:
             break
-    return findings
+
+    severity_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+    findings.sort(key=lambda item: severity_rank.get(str(item.get("severity", "medium")), 9))
+    return findings[:40]
 
 
-_POSTMESSAGE_PATTERN = re.compile(
-    r"""(?:window\.)?addEventListener\s*\(\s*["']message["']\s*,\s*(?:function\s*\(([a-zA-Z0-9_,\s]*)\)|(?:\(?([a-zA-Z0-9_]+)\)?\s*=>))\s*\{([\s\S]{1,600}?)\}"""
+_POSTMESSAGE_INLINE_PATTERN = re.compile(
+    r"""(?:window\.)?addEventListener\s*\(\s*["']message["']\s*,\s*(?:async\s+)?(?:function\s*(?:[a-zA-Z0-9_$]*)?\s*\(([^)]{0,120})\)|\(([^)]{0,120})\)\s*=>|([a-zA-Z0-9_$]+)\s*=>)\s*\{"""
+)
+_POSTMESSAGE_ONMESSAGE_PATTERN = re.compile(
+    r"""(?:window\.)?onmessage\s*=\s*(?:async\s+)?(?:function\s*(?:[a-zA-Z0-9_$]*)?\s*\(([^)]{0,120})\)|\(?([^)=>{]{0,120})\)?\s*=>)\s*\{"""
+)
+_POSTMESSAGE_NAMED_PATTERN = re.compile(
+    r"""(?:window\.)?addEventListener\s*\(\s*["']message["']\s*,\s*([a-zA-Z0-9_$.]+)\s*[,)]"""
+)
+_BROADCAST_CHANNEL_PATTERN = re.compile(r"""\bnew\s+BroadcastChannel\s*\(\s*["']([^"']+)["']\s*\)""")
+
+_PM_SINKS = (
+    "eval(",
+    "Function(",
+    ".innerHTML",
+    ".outerHTML",
+    "insertAdjacentHTML",
+    "dangerouslySetInnerHTML",
+    "location.href",
+    "location.replace",
+    "location.assign",
+    "document.write",
+    ".srcdoc",
+    "fetch(",
 )
 
 
+def _extract_balanced_brace_body(content: str, open_brace_idx: int, max_len: int = 1500) -> str:
+    """Extract JS block content starting after '{' using balanced brace depth."""
+    depth = 1
+    end_limit = min(len(content), open_brace_idx + 1 + max_len)
+    idx = open_brace_idx + 1
+    in_quote: str | None = None
+    while idx < end_limit and depth > 0:
+        ch = content[idx]
+        if in_quote:
+            if ch == "\\" and idx + 1 < end_limit:
+                idx += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+        elif ch in ('"', "'", "`"):
+            in_quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return content[open_brace_idx + 1 : idx]
+        idx += 1
+    return content[open_brace_idx + 1 : end_limit]
+
+
+def _analyze_pm_handler_body(
+    raw_params: str, body: str, preview: str, seen: set[str], handlers: list[dict[str, Any]]
+) -> None:
+    if preview in seen:
+        return
+    seen.add(preview)
+
+    destructured_origin = bool(re.search(r"\{[^}]*\borigin\b[^}]*\}", raw_params))
+    param_name = (
+        re.sub(r"[^a-zA-Z0-9_$]", "", raw_params.split(",", maxsplit=1)[0].strip())
+        if not destructured_origin
+        else ""
+    )
+    if not param_name and not destructured_origin:
+        param_name = "e"
+
+    origin_tokens = [tok for tok in (f"{param_name}.origin" if param_name else "", "origin" if destructured_origin else "") if tok]
+    if origin_tokens:
+        origin_regex_alt = "|".join(re.escape(tok) for tok in origin_tokens)
+    else:
+        origin_regex_alt = r"[a-zA-Z0-9_$]+\.origin"
+
+    has_origin_check = bool(
+        re.search(
+            rf"(?:{origin_regex_alt})\s*(?:===|!==|==|!=|\.\s*(?:indexOf|includes|endsWith|startsWith|match)\s*\()|\.test\s*\(\s*(?:{origin_regex_alt})\b",
+            body,
+        )
+    )
+    loose_regex_check = bool(
+        re.search(
+            rf"(?:{origin_regex_alt})\s*\.\s*(?:indexOf|includes|endsWith|startsWith|match)\s*\(|(?:\.test\s*\(\s*(?:{origin_regex_alt})\b)",
+            body,
+        )
+    )
+    has_sink = any(sink in body for sink in _PM_SINKS)
+
+    if not has_origin_check:
+        handlers.append(
+            {
+                "issue": "missing_origin_validation",
+                "severity": "critical" if has_sink else "high",
+                "snippet": preview,
+                "has_execution_sink": has_sink,
+                "description": (
+                    "postMessage handler processes messages without verifying event.origin."
+                ),
+            }
+        )
+    elif loose_regex_check:
+        handlers.append(
+            {
+                "issue": "loose_origin_validation",
+                "severity": "critical" if has_sink else "high",
+                "snippet": preview,
+                "has_execution_sink": has_sink,
+                "description": (
+                    "postMessage handler uses weak origin check "
+                    "(.indexOf/.includes/.endsWith/.startsWith/regex) susceptible to spoofing."
+                ),
+            }
+        )
+
+
 def _scan_postmessage_handlers(content: str) -> list[dict[str, Any]]:
-    """Analyze postMessage event listeners for missing or insecure origin validation."""
+    """Analyze inline, async, destructured, named postMessage & BroadcastChannel listeners."""
     handlers: list[dict[str, Any]] = []
     seen: set[str] = set()
 
-    for match in _POSTMESSAGE_PATTERN.finditer(content):
-        param_name = (match.group(1) or match.group(2) or "e").strip().split(",")[0].strip()
-        body = match.group(3)
-        preview = match.group(0)[:120]
+    for pattern in (_POSTMESSAGE_INLINE_PATTERN, _POSTMESSAGE_ONMESSAGE_PATTERN):
+        for match in pattern.finditer(content):
+            raw_params = next((g for g in match.groups() if g is not None), "e").strip()
+            open_brace_idx = match.end() - 1
+            body = _extract_balanced_brace_body(content, open_brace_idx)
+            preview = (content[match.start() : min(len(content), match.start() + 140)]).strip()
+            _analyze_pm_handler_body(raw_params, body, preview, seen, handlers)
+            if len(handlers) >= 30:
+                break
+
+    for match in _POSTMESSAGE_NAMED_PATTERN.finditer(content):
+        fn_ref = match.group(1).strip()
+        if fn_ref in ("function", "async"):
+            continue
+        preview = match.group(0).strip()[:140]
         if preview in seen:
             continue
         seen.add(preview)
-
-        has_origin_check = f"{param_name}.origin" in body or "origin" in body.lower()
-        loose_regex_check = bool(
-            re.search(rf"""{param_name}\.origin\.(?:indexOf|includes|endsWith)\s*\(""", body)
+        handlers.append(
+            {
+                "issue": "named_postmessage_listener",
+                "severity": "medium",
+                "snippet": preview,
+                "has_execution_sink": False,
+                "description": (
+                    f"Named postMessage callback '{fn_ref}' detected; inspect with metis-dom-tracer "
+                    "to resolve its runtime definition and origin checks."
+                ),
+            }
         )
-        has_sink = any(
-            sink in body
-            for sink in ("eval(", ".innerHTML", "location.href", "document.write")
-        )
-
-        if not has_origin_check:
-            handlers.append(
-                {
-                    "issue": "missing_origin_validation",
-                    "severity": "critical" if has_sink else "high",
-                    "snippet": preview,
-                    "has_execution_sink": has_sink,
-                    "description": (
-                        "postMessage handler processes messages without verifying event.origin."
-                    ),
-                }
-            )
-        elif loose_regex_check:
-            handlers.append(
-                {
-                    "issue": "loose_origin_validation",
-                    "severity": "high" if has_sink else "medium",
-                    "snippet": preview,
-                    "has_execution_sink": has_sink,
-                    "description": (
-                        "postMessage handler uses weak origin check "
-                        "(.indexOf/.includes/.endsWith) susceptible to spoofing."
-                    ),
-                }
-            )
-        if len(handlers) >= 15:
+        if len(handlers) >= 30:
             break
-    return handlers
+
+    for match in _BROADCAST_CHANNEL_PATTERN.finditer(content):
+        channel_name = match.group(1).strip()
+        preview = match.group(0).strip()[:140]
+        if preview in seen:
+            continue
+        seen.add(preview)
+        handlers.append(
+            {
+                "issue": "broadcast_channel_surface",
+                "severity": "medium",
+                "snippet": preview,
+                "has_execution_sink": False,
+                "description": (
+                    f"BroadcastChannel('{channel_name}') cross-tab messaging bus detected; check same-origin "
+                    "HTML/widget gadgets that can inject messages into this channel."
+                ),
+            }
+        )
+        if len(handlers) >= 30:
+            break
+
+    severity_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+    handlers.sort(key=lambda item: severity_rank.get(str(item.get("severity", "medium")), 9))
+    return handlers[:25]
 
 
 def _categorize_endpoints(endpoints: list[str]) -> dict[str, list[str]]:
@@ -1931,20 +2157,30 @@ def group_endpoints_into_workflow_clusters(
     sinks = list(dom_sinks or [])
     handlers = list(pm_handlers or [])
     if sinks or handlers:
+        critical_sinks = sum(1 for x in sinks if x.get("severity") == "critical")
+        high_or_crit_pm = sum(
+            1 for x in handlers if x.get("severity") in ("critical", "high")
+        )
+        priority_score = (
+            (critical_sinks * 8)
+            + ((len(sinks) - critical_sinks) * 4)
+            + (high_or_crit_pm * 8)
+            + ((len(handlers) - high_or_crit_pm) * 4)
+        )
         clusters.append(
             {
                 "workflow_cluster": "client_dom_cspt_postmessage_workflow",
-                "priority_score": (len(sinks) * 3) + (len(handlers) * 4),
+                "priority_score": priority_score,
                 "endpoint_count": len(sinks) + len(handlers),
-                "mutation_candidate_count": len(handlers),
+                "mutation_candidate_count": len(handlers) + critical_sinks,
                 "sample_endpoints": [
-                    str(x.get("sink") or x.get("issue") or "dom_sink")
+                    str(x.get("sink_type") or x.get("sink") or x.get("issue") or "dom_sink")
                     for x in (*sinks[:5], *handlers[:5])
                 ],
                 "graphql_operations": [],
                 "recommended_solver_mission": (
-                    "Run custom scripts for DOM sink auditing (postMessage + CSPT fetch/XHR "
-                    "sink hooking) and stored XSS persistence verification."
+                    "Run pre-navigation CDP tracing (`metis-dom-tracer <url> --canary metis7x`) "
+                    "and custom scripts for DOM sink, CSPT2XSS, rich-text/mXSS, and postMessage Proxy auditing."
                 ),
             }
         )
@@ -2185,6 +2421,7 @@ async def _process_js_edge(
         try:
             from metis.tools.proxy.source_maps import (  # noqa: PLC0415
                 _fetch_remote_content,
+                _persist_unpacked_sources_to_workspace,
                 _scan_routes_and_secrets,
                 _scan_source_client_vulnerabilities,
                 extract_sourcemap_url_from_js,
@@ -2218,6 +2455,7 @@ async def _process_js_edge(
                     map_sinks, map_pms = _scan_source_client_vulnerabilities(
                         sources, sources_content
                     )
+                    _persist_unpacked_sources_to_workspace(map_url, sources, sources_content)
                     eps.update(map_routes)
                     eps.update(map_admin_routes)
                     secrets.extend(map_secrets)
@@ -2338,12 +2576,12 @@ async def discover_api_surface(
                     ):
                         all_secrets.append(s)
                 for ds in dom_sinks:
-                    if len(all_dom_sinks) < 20 and not any(
+                    if len(all_dom_sinks) < 120 and not any(
                         x.get("snippet") == ds.get("snippet") for x in all_dom_sinks
                     ):
                         all_dom_sinks.append(ds)
                 for pm in pm_handlers:
-                    if len(all_pm_handlers) < 20 and not any(
+                    if len(all_pm_handlers) < 80 and not any(
                         x.get("snippet") == pm.get("snippet") for x in all_pm_handlers
                     ):
                         all_pm_handlers.append(pm)
@@ -2376,8 +2614,27 @@ async def discover_api_surface(
                             x.get("masked_preview") == s.get("masked_preview") for x in all_secrets
                         ):
                             all_secrets.append(s)
+                    for ds in _scan_dom_xss_sinks(chunk_body):
+                        if len(all_dom_sinks) < 120 and not any(
+                            x.get("snippet") == ds.get("snippet") for x in all_dom_sinks
+                        ):
+                            all_dom_sinks.append(ds)
+                    for pm in _scan_postmessage_handlers(chunk_body):
+                        if len(all_pm_handlers) < 80 and not any(
+                            x.get("snippet") == pm.get("snippet") for x in all_pm_handlers
+                        ):
+                            all_pm_handlers.append(pm)
             except Exception:  # noqa: BLE001
                 logger.debug("Proactive chunk fetch note for %s", chunk_url, exc_info=True)
+
+        sev_order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+        all_dom_sinks.sort(key=lambda x: sev_order.get(str(x.get("severity", "medium")), 9))
+        all_pm_handlers.sort(key=lambda x: sev_order.get(str(x.get("severity", "medium")), 9))
+        all_dom_sinks = all_dom_sinks[:40]
+        all_pm_handlers = all_pm_handlers[:25]
+        _record_client_xss_primitives(
+            all_dom_sinks, all_pm_handlers, inferred_base or "javascript_bundle"
+        )
 
         sorted_endpoints = sorted(all_endpoints)
         sorted_gql = sorted(all_graphql_ops)
