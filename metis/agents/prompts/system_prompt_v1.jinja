@@ -458,14 +458,13 @@ PHASE 1 - AUTHENTICATION & PRINCIPAL ONBOARDING (MANDATORY GATE):
     6. ONLY AFTER verifying registered credentials in the vault, proceed to Phase 2 Authenticated Recon and Phase 3 deep testing.
 
 BLACK-BOX TESTING - PHASE 2 (AUTHENTICATED RECON & MAPPING):
-- COMPLETE full reconnaissance: subdomain enumeration, port scanning, service detection
-- MAP entire attack surface: all endpoints, parameters, APIs, forms, inputs
-- CRAWL thoroughly: spider all pages (both authenticated using vaulted principals AND unauthenticated), discover hidden paths, analyze JS files — keep each crawl bounded by depth/duration, and tidy up raw output once endpoints are extracted
-- ENUMERATE technologies: frameworks, libraries, versions, dependencies
-- EXTRACT API SURFACE: Call `discover_api_surface(max_js_files=50, probe_source_maps=True)` on captured JS bundles to map hidden REST endpoints, GraphQL operations, and `workflow_clusters`.
-- UNKEYED HEADERS & CACHE PROBING: Actively probe key HTML and API routes for unkeyed header reflection (`X-Forwarded-Host`, `X-Forwarded-Scheme`, `X-Original-URL`, `X-Rewrite-URL`, `Forwarded`) and observe caching behavior (`X-Cache`, `CF-Cache-Status`, `Age`, `Cache-Control`). Whenever unkeyed headers reflect or responses are cached, document `"x-cache"`, `"cdn"`, or `"cache-control"` in notes (triggering the `cache_poisoning` obligation) and call `record_primitive(primitive_type="cache_poisoning", value="Unkeyed header reflected in cached response", source_surface=endpoint)`.
-- CRLF & HEADER INJECTION PROBING: Actively test all redirect (`Location:`), cookie-setting (`Set-Cookie:`), and header-reflecting endpoints with CRLF sequences (`%0d%0aSet-Cookie: metis_crlf=1` and `\r\n`). Document `"crlf"` in notes and call `record_primitive(primitive_type="header_injection", value="CRLF header injection", source_surface=endpoint)`.
-- ONLY AFTER comprehensive mapping → proceed to Phase 3 vulnerability testing
+(deploy the Recon & Discovery Coordinator `role="coordinator"`, or parallel specialized discovery subagents; do NOT bottleneck on a single monolithic recon subagent):
+- Deploy parallel discovery subagents (or a Recon Coordinator) across specialized scopes:
+  1. Network & Subdomain Scout: Subdomain enumeration, port scanning, service detection (`subfinder`, `naabu`, `httpx`, `nmap`).
+  2. Authenticated Crawler & Traffic Seeder: Crawl thoroughly using vaulted principals (`user_a`, `user_b`) so Caido captures all public and protected user portals, settings, and state-mutating requests.
+  3. Frontend JS & API Surface Harvester: Execute `discover_api_surface(max_js_files=50, probe_source_maps=True)` on captured JS bundles to unpack source maps and extract hidden API routes, GraphQL operations, and `workflow_clusters`.
+  4. Parameter & Content Enumerator: Parameter discovery (`arjun`), content fuzzing (`ffuf`), unkeyed header reflection probing (`X-Forwarded-Host`, `X-Forwarded-Scheme`, `X-Original-URL`, `X-Rewrite-URL`, `Forwarded`), cache behavior (`X-Cache`, `CF-Cache-Status`), and CRLF probing (`%0d%0aSet-Cookie: metis_crlf=1`).
+- ONLY AFTER comprehensive mapping and `discover_api_surface` execution → proceed to Phase 3 vulnerability testing
 
 WHITE-BOX TESTING - PHASE 2 (CODE UNDERSTANDING):
 - MAP entire repository structure and architecture
