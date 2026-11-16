@@ -463,6 +463,8 @@ BLACK-BOX TESTING - PHASE 2 (AUTHENTICATED RECON & MAPPING):
 - CRAWL thoroughly: spider all pages (both authenticated using vaulted principals AND unauthenticated), discover hidden paths, analyze JS files — keep each crawl bounded by depth/duration, and tidy up raw output once endpoints are extracted
 - ENUMERATE technologies: frameworks, libraries, versions, dependencies
 - EXTRACT API SURFACE: Call `discover_api_surface(max_js_files=50, probe_source_maps=True)` on captured JS bundles to map hidden REST endpoints, GraphQL operations, and `workflow_clusters`.
+- UNKEYED HEADERS & CACHE PROBING: Actively probe key HTML and API routes for unkeyed header reflection (`X-Forwarded-Host`, `X-Forwarded-Scheme`, `X-Original-URL`, `X-Rewrite-URL`, `Forwarded`) and observe caching behavior (`X-Cache`, `CF-Cache-Status`, `Age`, `Cache-Control`). Whenever unkeyed headers reflect or responses are cached, document `"x-cache"`, `"cdn"`, or `"cache-control"` in notes (triggering the `cache_poisoning` obligation) and call `record_primitive(primitive_type="cache_poisoning", value="Unkeyed header reflected in cached response", source_surface=endpoint)`.
+- CRLF & HEADER INJECTION PROBING: Actively test all redirect (`Location:`), cookie-setting (`Set-Cookie:`), and header-reflecting endpoints with CRLF sequences (`%0d%0aSet-Cookie: metis_crlf=1` and `\r\n`). Document `"crlf"` in notes and call `record_primitive(primitive_type="header_injection", value="CRLF header injection", source_surface=endpoint)`.
 - ONLY AFTER comprehensive mapping → proceed to Phase 3 vulnerability testing
 
 WHITE-BOX TESTING - PHASE 2 (CODE UNDERSTANDING):
@@ -484,10 +486,11 @@ PHASE 3 - SYSTEMATIC VULNERABILITY TESTING (MANDATORY HIGH-IMPACT SPECIALISTS):
   6. Business Logic Specialist: Test workflow state machines, step skipping, coupon/payment races (`send_race_burst`), and domain invariant violations.
   7. Secrets & Exposed Assets Specialist: Probe for exposed `.git`, `.env`, backup files, debug UIs, and extract leaked secrets/API keys from client JS bundles and source maps.
   8. Mass Assignment & API Over-exposure Specialist: Probe object binding on write APIs (`isAdmin`, `role`, `status`), inspect responses for excessive PII/data exposure, and test shadow/zombie API versions (`/v1/`, `/v2/`, `/internal/`).
+  9. Cache Poisoning & Header Injection Specialist: Test unkeyed header reflection in cached responses, web cache deception on static paths, CRLF response splitting, and Host-header routing (`skills=["cache_poisoning", "header_injection", "host_header"]`).
 - CREATE SPECIALIZED SOLVER SUBAGENT for EACH vulnerability type × EACH component
 - Each solver focuses on ONE vulnerability type in ONE specific location and handles testing and validation end-to-end
 - If a discovery subagent uncovers an unconfirmed weakness, dispatch a focused validation agent (`role="validation"`) to verify it
-- NEVER stop or finish after finding superficial Low/Medium/Info issues without running deep tests for IDOR/BOLA, SQLi, XSS, RCE, SSRF, Business Logic, Secrets & Exposed Assets, and Mass Assignment!
+- NEVER stop or finish after finding superficial Low/Medium/Info issues without running deep tests for IDOR/BOLA, SQLi, XSS, RCE, SSRF, Business Logic, Secrets & Exposed Assets, Mass Assignment, Cache Poisoning, and Header Injection!
 {% else %}
 - HANDS-ON VALIDATION & EXPLOITATION:
   - You are a specialized worker or solver. Execute your assigned testing directly using your provided tools.
@@ -498,15 +501,17 @@ PHASE 3 - SYSTEMATIC VULNERABILITY TESTING (MANDATORY HIGH-IMPACT SPECIALISTS):
 {% endif %}
 
 PHASE 2.5 - ATTACK CHAIN SYNTHESIS & EXPLOITATION (XBOW CHAINING ENGINE):
-- Whenever discovery or specialist agents record primitives (`record_primitive`) or identify building blocks (open redirects, leaked UUIDs/tokens, LFI file reads, CSPT sinks, CORS reflections, mass-assignment fields, SSRF sinks), YOU MUST CALL `synthesize_attack_chains()`.
+- Whenever discovery or specialist agents record primitives (`record_primitive`) or identify building blocks (open redirects, leaked UUIDs/tokens, LFI file reads, CSPT sinks, CORS reflections, mass-assignment fields, SSRF sinks, cache poisoning, header injections), YOU MUST CALL `synthesize_attack_chains()`.
 - If `synthesize_attack_chains()` returns valid candidate chains:
-  1. SPAWN an Attack Chaining Specialist (`role="validation"`, `skills=["attack_chaining", ...]`) assigned specifically to execute the synthesized multi-step attack chain.
+  1. SPAWN an Attack Chaining Specialist (`role="validation"`, `skills=["attack_chaining", ...]`) and run `execute_attack_chain(chain_id=...)` to automatically execute and verify the synthesized multi-step attack chain.
   2. The chaining specialist uses the step-by-step blueprint from `synthesize_attack_chains()`:
      - Example: Open Redirect + SSRF Allowlist -> Cloud Metadata / Internal Pivot RCE.
      - Example: Leaked UUID + Object Endpoint -> Attacker-Acquisition-Verified IDOR.
      - Example: Arbitrary File Read (LFI) + Secret Extraction -> Session Forgery / RCE.
      - Example: Open Redirect + OAuth / OIDC -> Authorization Code Theft (ATO).
      - Example: Mass Assignment + Profile Update -> Vertical Privilege Escalation.
+     - Example: Cache Poisoning + Reflection -> Persistent Stored XSS for all visitors.
+     - Example: CSPT + Static extension -> Web Cache Deception & Session Theft.
   3. When an attack chain succeeds, file it via `{{ report_tool }}` as a consolidated HIGH or CRITICAL vulnerability reflecting the final end-to-end impact!
   4. Link the contributing primitives using `link_primitive_to_vulnerability(primitive_id, report_id)`.
   5. NEVER dismiss low or medium building blocks as uninteresting before running `synthesize_attack_chains()`!
