@@ -122,14 +122,25 @@ class SharedCaidoClient:
         project_id: str | None = None,
         *,
         reconnect: ReconnectFn | None = None,
+        base_url: str | None = None,
     ) -> None:
         self._client = client
         self._project_id = project_id
         self._reconnect = reconnect
+        self._base_url = (
+            base_url
+            or getattr(client, "base_url", None)
+            or getattr(getattr(client, "_transport", None), "_base_url", None)
+        )
         self._lock = asyncio.Lock()
         self._closed = False
         self.reconnect_count = 0
         self._reconnect_times: deque[float] = deque(maxlen=20)
+
+    @property
+    def base_url(self) -> str | None:
+        """Base URL of the Caido GraphQL endpoint."""
+        return self._base_url or getattr(self._client, "base_url", None)
 
     @property
     def project_id(self) -> str | None:
@@ -231,7 +242,9 @@ class SharedCaidoClient:
                     raise
                 return await fn(self._client)
 
-    async def _repair_project(self) -> str | None:
+    async def _repair_project(  # noqa: PLR0911, PLR0912, PLR0915
+        self, *, force_reconnect: bool = False
+    ) -> str | None:
         """Re-select (or recreate) the sandbox project on the live client.
 
         Returns the now-selected project id, or ``None`` when repair is not
@@ -239,12 +252,34 @@ class SharedCaidoClient:
 
         Order: the project id captured at bootstrap is authoritative (its
         evidence ids must keep resolving), then the ``sandbox`` project by
-        name, then a fresh one.
+        name, then a fresh one. If the transport is dead or a sidecar restart
+        occurred, reconnects via ``self._reconnect`` automatically.
         """
-        client = self._client
         # Deferred: the generated SDK schema is slow to import and this module
         # is on the scan bring-up path.
         from caido_sdk_client.types import CreateProjectOptions  # noqa: PLC0415
+
+        if force_reconnect and self._reconnect is not None:
+            try:
+                new_client, new_project_id = await self._reconnect(self._project_id)
+                stale = self._client
+                self._client = new_client
+                self._project_id = new_project_id
+                self.reconnect_count += 1
+                self._reconnect_times.append(time.monotonic())
+                with contextlib.suppress(Exception):
+                    await stale.aclose()
+                logger.info(
+                    "Caido client force-reconnected during repair (project=%s, reconnects=%d)",
+                    new_project_id,
+                    self.reconnect_count,
+                )
+                if self._project_id:
+                    return self._project_id
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Force reconnect during Caido repair failed: %s", exc)
+
+        client = self._client
 
         try:
             if self._project_id:
@@ -266,17 +301,43 @@ class SharedCaidoClient:
             project = await client.project.create(
                 CreateProjectOptions(name="sandbox", temporary=True),
             )
-        except Exception:  # noqa: BLE001
-            logger.warning(
-                "Caido project repair failed; surfacing the original error", exc_info=True
-            )
-            return None
-        else:
             await client.project.select(project.id)
             self._project_id = str(project.id)
-            return self._project_id
+            return self._project_id  # noqa: TRY300
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Caido project repair on current client failed (%s); attempting reconnect", exc
+            )
+            if self._reconnect is not None:
+                try:
+                    new_client, new_project_id = await self._reconnect(self._project_id)
+                    stale = self._client
+                    self._client = new_client
+                    self._project_id = new_project_id
+                    self.reconnect_count += 1
+                    self._reconnect_times.append(time.monotonic())
+                    with contextlib.suppress(Exception):
+                        await stale.aclose()
+                    if self._project_id:
+                        return self._project_id
+                    # On newly connected client, select sandbox or create fresh
+                    for p in await self._client.project.list():
+                        if getattr(p, "name", "") == "sandbox":
+                            await self._client.project.select(p.id)
+                            self._project_id = str(p.id)
+                            return self._project_id
+                    p = await self._client.project.create(
+                        CreateProjectOptions(name="sandbox", temporary=True),
+                    )
+                    await self._client.project.select(p.id)
+                    self._project_id = str(p.id)
+                    return self._project_id  # noqa: TRY300
+                except Exception as rec_exc:  # noqa: BLE001
+                    logger.warning("Caido reconnect during repair failed: %s", rec_exc)
 
-    async def repair_project(self) -> str | None:
+            return None
+
+    async def repair_project(self, *, force_reconnect: bool = False) -> str | None:
         """Public project repair used by the ``repair_proxy_project`` tool.
 
         Serialized under the call lock so a repair cannot interleave with an
@@ -285,7 +346,7 @@ class SharedCaidoClient:
         if self._closed:
             raise RuntimeError("SharedCaidoClient is closed")
         async with self._lock:
-            return await self._repair_project()
+            return await self._repair_project(force_reconnect=force_reconnect)
 
     async def aclose(self) -> None:
         """Mark the holder closed and close the current client best-effort."""

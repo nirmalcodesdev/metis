@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import functools
 import json
@@ -266,8 +267,51 @@ async def repair_proxy_project(ctx: RunContextWrapper) -> str:
             default=str,
         )
 
+    # 1. Proactively purge dead or hanging upstream proxies from Caido so traffic is not blackholed
+    upstream_purged = False
+    try:
+        from metis.tools.proxy_manager.engine import get_proxy_manager  # noqa: PLC0415
+
+        mgr = get_proxy_manager()
+        if caido.base_url:
+            mgr.caido_base_url = caido.base_url
+        if mgr.enabled:
+            test_res = mgr.test_connection()
+            if not test_res.get("success"):
+                logger.warning(
+                    "repair_proxy_project: upstream proxy test failed (%s). Disabling upstream proxy.",
+                    test_res.get("error"),
+                )
+                mgr.disable()
+                upstream_purged = True
+        else:
+            sync_res = caido_api.sync_caido_upstream_proxy(
+                enabled=False, caido_base_url=caido.base_url
+            )
+            if sync_res.get("synced"):
+                upstream_purged = True
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Upstream proxy purge during repair failed: %s", exc)
+
+    # 2. Check container sidecar process if session is available
+    inner = ctx.context if hasattr(ctx, "context") and isinstance(ctx.context, dict) else {}
+    sess = inner.get("sandbox_session") or inner.get("session")
+    container_sidecar_alive: bool | None = None
+    if sess is not None and hasattr(sess, "exec"):
+        try:
+            pgrep_res = await sess.exec("pgrep", "-f", "caido-cli", timeout=5)
+            container_sidecar_alive = pgrep_res.ok()
+        except Exception:  # noqa: BLE001, S110
+            pass
+
+    # 3. Perform project repair with force_reconnect=True so dead client transports are rebuilt
     before = caido.project_id
-    repaired = await caido.repair_project()
+    repaired = await caido.repair_project(force_reconnect=True)
+    if repaired is None:
+        # Give supervisor a brief moment if in-flight restart, then retry once
+        await asyncio.sleep(1.0)
+        repaired = await caido.repair_project(force_reconnect=True)
+
     if repaired is None:
         return json.dumps(
             {
@@ -279,6 +323,8 @@ async def repair_proxy_project(ctx: RunContextWrapper) -> str:
                     "fail. Continue testing and record evidence in notes."
                 ),
                 "project_id_before": before,
+                "container_sidecar_alive": container_sidecar_alive,
+                "upstream_purged": upstream_purged,
             },
             ensure_ascii=False,
             default=str,
@@ -290,6 +336,8 @@ async def repair_proxy_project(ctx: RunContextWrapper) -> str:
             "project_id": repaired,
             "project_id_before": before,
             "outcome": "reselected" if repaired == before else "recreated",
+            "container_sidecar_alive": container_sidecar_alive,
+            "upstream_purged": upstream_purged,
             "message": (
                 "Caido proxy project restored. Captured traffic is available again; "
                 "re-run any sweep that failed while the project was unavailable."

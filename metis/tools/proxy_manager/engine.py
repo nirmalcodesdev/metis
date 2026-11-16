@@ -14,7 +14,7 @@ from urllib.parse import quote, urlparse, urlunparse
 import httpx
 
 from metis.config import load_settings
-from metis.tools.proxy.caido_api import sync_caido_upstream_proxy
+from metis.tools.proxy import caido_api
 
 
 logger = logging.getLogger(__name__)
@@ -42,6 +42,7 @@ class ProxyManager:
         self.current_session_nonce: str = secrets.token_hex(4)
         self.current_egress_ip: str | None = None
         self.last_rotated_at: float = time.time()
+        self.caido_base_url: str | None = None
         self._workspace_config_path = Path("/workspace/.metis/proxy.json")
 
     def get_effective_proxy_url(self, with_auth: bool = True) -> str | None:
@@ -103,6 +104,19 @@ class ProxyManager:
             if test_res.get("success") and test_res.get("egress_ip"):
                 with self._lock:
                     self.current_egress_ip = test_res.get("egress_ip")
+            elif not test_res.get("success"):
+                logger.warning(
+                    "Proxy enable test failed (%s). Triggering circuit breaker to decouple Caido.",
+                    test_res.get("error"),
+                )
+                with self._lock:
+                    self.enabled = False
+                self._sync_workspace_state()
+                status = self.get_status()
+                status["success"] = False
+                status["error"] = test_res.get("error", "Proxy connection test failed")
+                status["circuit_breaker_tripped"] = True
+                return status
         status = self.get_status()
         status["success"] = True
         return status
@@ -128,6 +142,17 @@ class ProxyManager:
         self._sync_workspace_state()
         test_res = self.test_connection()
         if not test_res.get("success"):
+            failed_proxy = self.get_safe_proxy_url()
+            # Circuit breaker: if rotation failed (e.g. Webshare trial expired, 402/407, or unreachable upstream),
+            # decouple Caido and workspace state from the broken upstream proxy immediately so Caido does not choke or hang.
+            logger.warning(
+                "Proxy rotation test failed (%s). Triggering circuit breaker to decouple Caido from dead upstream.",
+                test_res.get("error"),
+            )
+            with self._lock:
+                self.enabled = False
+            self._sync_workspace_state()
+
             return {
                 "success": False,
                 "action": "rotate",
@@ -136,8 +161,9 @@ class ProxyManager:
                 "previous_ip": old_ip,
                 "new_ip": None,
                 "session_nonce": self.current_session_nonce,
-                "proxy": self.get_safe_proxy_url(),
+                "proxy": failed_proxy,
                 "latency_ms": test_res.get("latency_ms"),
+                "circuit_breaker_tripped": True,
             }
 
         new_ip = test_res.get("egress_ip") or "unknown"
@@ -239,7 +265,11 @@ class ProxyManager:
             logger.debug("Could not write /workspace/.metis/proxy.json: %s", exc)
 
         try:
-            sync_caido_upstream_proxy(effective_proxy_url=eff_url, enabled=self.enabled)
+            caido_api.sync_caido_upstream_proxy(
+                effective_proxy_url=eff_url,
+                enabled=self.enabled,
+                caido_base_url=self.caido_base_url,
+            )
         except Exception as exc:  # noqa: BLE001
             logger.debug("Could not sync Caido upstream proxy: %s", exc)
 

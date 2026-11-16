@@ -383,6 +383,7 @@ async def create_or_reuse(  # noqa: PLR0915
                 "https_proxy": container_caido_url,
                 "ALL_PROXY": container_caido_url,
                 "NO_PROXY": "localhost,127.0.0.1",
+                "no_proxy": "localhost,127.0.0.1",
                 "AGENT_BROWSER_ARGS": _DEFAULT_AGENT_BROWSER_ARGS,
                 **_caido_supervisor_env(),
             },
@@ -447,7 +448,12 @@ async def create_or_reuse(  # noqa: PLR0915
                 host_url=host_caido_url,
                 container_url=container_caido_url,
             )
-            return SharedCaidoClient(client, project_id, reconnect=_reconnect)
+            return SharedCaidoClient(
+                client,
+                project_id,
+                reconnect=_reconnect,
+                base_url=host_caido_url,
+            )
 
         return _start()
 

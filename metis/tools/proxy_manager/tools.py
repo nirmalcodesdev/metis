@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Literal
@@ -41,8 +42,39 @@ async def manage_proxy(
     Returns:
         JSON string containing the outcome, new IP address, session details, and status.
     """
-    del ctx  # Unused by manager logic
     manager = get_proxy_manager()
+    inner = ctx.context if hasattr(ctx, "context") and isinstance(ctx.context, dict) else {}
+    caido = inner.get("caido_client")
+    if getattr(caido, "base_url", None) and isinstance(caido.base_url, str):
+        manager.caido_base_url = caido.base_url
+    elif hasattr(caido, "peek"):
+        shared = caido.peek()
+        if (
+            shared is not None
+            and getattr(shared, "base_url", None)
+            and isinstance(shared.base_url, str)
+        ):
+            manager.caido_base_url = shared.base_url
+    elif hasattr(caido, "get"):
+        try:
+            shared = await asyncio.wait_for(caido.get(), timeout=2.0)
+            if getattr(shared, "base_url", None) and isinstance(shared.base_url, str):
+                manager.caido_base_url = shared.base_url
+        except Exception:  # noqa: BLE001, S110
+            pass
+
+    if not manager.caido_base_url:
+        sess = inner.get("sandbox_session") or inner.get("session")
+        if sess is not None and hasattr(sess, "get_endpoint"):
+            try:
+                ep = await sess.get_endpoint(48080)
+                if ep and ep.port:
+                    scheme = getattr(ep, "scheme", "http") or "http"
+                    host = getattr(ep, "host", "127.0.0.1") or "127.0.0.1"
+                    manager.caido_base_url = f"{scheme}://{host}:{ep.port}"
+            except Exception:  # noqa: BLE001, S110
+                pass
+
     norm_action = action.strip().lower()
 
     if session_id:

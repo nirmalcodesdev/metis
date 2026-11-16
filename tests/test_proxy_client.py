@@ -14,10 +14,12 @@ import time
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+from agents.tool_context import ToolContext
 from caido_sdk_client.errors import OperationUserError
 
 from metis.runtime.caido_handle import CaidoBootstrapHandle, SharedCaidoClient
 from metis.tools.proxy import caido_api, tools
+from metis.tools.proxy_manager.engine import get_proxy_manager
 
 
 if TYPE_CHECKING:
@@ -454,3 +456,55 @@ async def test_proxy_health_advisory_survives_non_json_result() -> None:
 
     raw = await fake_tool(_unstable_ctx())
     assert raw == "plain text"
+
+
+async def test_repair_proxy_project_reselects_and_purges_upstream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shared = SharedCaidoClient(_FakeClient("host"), "p1")
+
+    async def fake_repair(force_reconnect: bool = False) -> str:
+        assert force_reconnect is True
+        return "p1"
+
+    monkeypatch.setattr(shared, "repair_project", fake_repair)
+
+    monkeypatch.setattr(
+        caido_api,
+        "sync_caido_upstream_proxy",
+        lambda *_args, **_kwargs: {"synced": True, "active": False},
+    )
+
+    mgr = get_proxy_manager()
+    monkeypatch.setattr(
+        mgr, "test_connection", lambda: {"success": False, "error": "407 Auth failed"}
+    )
+    mgr.enabled = True
+
+    tctx: ToolContext[Any] = ToolContext(
+        context={"caido_client": shared},
+        tool_name="repair_proxy_project",
+        tool_call_id="call-repair-1",
+        tool_arguments="{}",
+    )
+    res_raw = await tools.repair_proxy_project.on_invoke_tool(tctx, "{}")
+    res = json.loads(res_raw)
+    assert res["success"] is True
+    assert res["project_id"] == "p1"
+    assert res["outcome"] == "reselected"
+    assert res["upstream_purged"] is True
+    assert mgr.enabled is False
+
+
+async def test_repair_proxy_project_fails_without_client() -> None:
+    tctx: ToolContext[Any] = ToolContext(
+        context={},
+        tool_name="repair_proxy_project",
+        tool_call_id="call-repair-2",
+        tool_arguments="{}",
+    )
+    res_raw = await tools.repair_proxy_project.on_invoke_tool(tctx, "{}")
+    res = json.loads(res_raw)
+    assert res["success"] is False
+    assert "not available" in res["error"]
+

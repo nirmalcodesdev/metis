@@ -29,13 +29,13 @@ SUPERVISOR_LOG="${CAIDO_SUPERVISOR_LOG:-/tmp/caido_supervisor.log}"
 # Health-probe tuning (env-overridable). A probe is one curl against the
 # GraphQL listener; the sidecar is restarted only after N CONSECUTIVE failed
 # probes so a momentary stall under load never triggers a restart.
-HEALTH_INTERVAL="${CAIDO_HEALTH_INTERVAL:-15}"
-HEALTH_TIMEOUT="${CAIDO_HEALTH_TIMEOUT:-10}"
-HEALTH_FAILURES="${CAIDO_HEALTH_FAILURES:-3}"
+HEALTH_INTERVAL="${CAIDO_HEALTH_INTERVAL:-20}"
+HEALTH_TIMEOUT="${CAIDO_HEALTH_TIMEOUT:-15}"
+HEALTH_FAILURES="${CAIDO_HEALTH_FAILURES:-5}"
 
 # Backoff between restarts: 1s, 2s, 4s ... capped; reset after a sustained
 # healthy window so a one-off crash does not leave a long delay in place.
-RESTART_BACKOFF_MAX="${CAIDO_RESTART_BACKOFF_MAX:-30}"
+RESTART_BACKOFF_MAX="${CAIDO_RESTART_BACKOFF_MAX:-5}"
 HEALTHY_RESET_SECONDS="${CAIDO_HEALTHY_RESET_SECONDS:-120}"
 
 # Max seconds to wait for each fresh start to become ready before recycling.
@@ -61,17 +61,26 @@ trap shutdown TERM INT
 
 graphql_probe() {
   # 200/400 both prove the GraphQL listener answers (same check as the
-  # entrypoint's readiness gate).
+  # entrypoint's readiness gate). Bypass proxies with --noproxy '*' so local
+  # probe never loops back through proxy queues.
   local code
-  code="$(curl -s -o /dev/null -w '%{http_code}' -m "$HEALTH_TIMEOUT" \
-    "http://localhost:${CAIDO_PORT}/graphql/" 2>/dev/null || true)"
+  code="$(curl -s -o /dev/null -w '%{http_code}' --noproxy '*' -m "$HEALTH_TIMEOUT" \
+    "http://127.0.0.1:${CAIDO_PORT}/graphql" 2>/dev/null || true)"
   case "$code" in
     200|400) return 0 ;;
     *) return 1 ;;
   esac
 }
 
+proxy_port_alive() {
+  # Check if the proxy port is actively accepting TCP connections. Under heavy
+  # multi-agent concurrency, GraphQL query processing can be delayed while the
+  # proxy data plane is actively serving traffic.
+  (timeout 2 bash -c "</dev/tcp/127.0.0.1/${CAIDO_PORT}") 2>/dev/null
+}
+
 start_caido() {
+  find /home/pentester/.local/share/caido -type f \( -name "*.db-shm" \) -delete 2>/dev/null || true
   caido-cli "$@" > "$CAIDO_LOG" 2>&1 &
   CAIDO_PID=$!
   log "started caido-cli (pid $CAIDO_PID)"
@@ -137,8 +146,15 @@ while true; do
         consecutive_failures=$((consecutive_failures + 1))
         log "health probe failed ($consecutive_failures/${HEALTH_FAILURES})"
         if [ "$consecutive_failures" -ge "$HEALTH_FAILURES" ]; then
-          log "caido-cli listener stalled; restarting it"
-          kill "$CAIDO_PID" >/dev/null 2>&1 || true
+          if proxy_port_alive; then
+            log "GraphQL probe delayed but port ${CAIDO_PORT} accepting TCP connections (heavy load); deferring restart"
+            consecutive_failures=$((HEALTH_FAILURES - 1))
+          else
+            log "caido-cli listener stalled; restarting it"
+            kill "$CAIDO_PID" >/dev/null 2>&1 || true
+            sleep 2
+            kill -0 "$CAIDO_PID" 2>/dev/null && kill -9 "$CAIDO_PID" >/dev/null 2>&1 || true
+          fi
         fi
       fi
     done

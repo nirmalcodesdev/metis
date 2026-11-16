@@ -234,3 +234,32 @@ def test_sync_caido_upstream_proxy() -> None:
         assert res_dis["active"] is False
         assert res_dis["cleared"] == 1
 
+
+@pytest.mark.asyncio
+async def test_manage_proxy_syncs_with_caido_base_url() -> None:
+    reset_proxy_manager()
+    manager = get_proxy_manager()
+
+    fake_caido = MagicMock()
+    fake_caido.base_url = "http://127.0.0.1:42543"
+
+    tctx: ToolContext[Any] = ToolContext(
+        context={"caido_client": fake_caido},
+        tool_name="manage_proxy",
+        tool_call_id="call-proxy-disable",
+        tool_arguments='{"action": "disable"}',
+    )
+
+    with patch("metis.tools.proxy.caido_api.sync_caido_upstream_proxy") as mock_sync:
+        mock_sync.return_value = {"synced": True, "active": False}
+        res_raw = await manage_proxy.on_invoke_tool(tctx, '{"action": "disable"}')
+        res = json.loads(res_raw)
+        assert res["enabled"] is False
+        assert manager.caido_base_url == "http://127.0.0.1:42543"
+        mock_sync.assert_called_with(
+            effective_proxy_url=None,
+            enabled=False,
+            caido_base_url="http://127.0.0.1:42543",
+        )
+
+

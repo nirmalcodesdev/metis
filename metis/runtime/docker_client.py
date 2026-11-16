@@ -43,7 +43,10 @@ from agents.sandbox.session.sandbox_session import SandboxSession
 from agents.sandbox.types import ExposedPortEndpoint
 from docker import errors as docker_errors  # type: ignore[import-untyped, unused-ignore]
 from docker.models.containers import Container  # type: ignore[import-untyped, unused-ignore]
-from docker.types import LogConfig  # type: ignore[import-untyped, unused-ignore]
+from docker.types import (
+    LogConfig,  # type: ignore[import-untyped, unused-ignore]
+    Ulimit,  # type: ignore[import-untyped, unused-ignore]
+)
 from docker.types import Mount as DockerSDKMount  # type: ignore[import-untyped, unused-ignore]
 from docker.utils import parse_repository_tag  # type: ignore[import-untyped, unused-ignore]
 from requests.exceptions import RequestException
@@ -100,6 +103,17 @@ def _apply_resource_limits(create_kwargs: dict[str, Any]) -> None:
     if pids_limit:
         with contextlib.suppress(ValueError):
             create_kwargs["pids_limit"] = int(pids_limit)
+
+    # Raise container file descriptor limits so heavy concurrent fuzzing and proxy interception
+    # never run out of open file descriptors (EMFILE: Too many open files).
+    ulimits = create_kwargs.setdefault("ulimits", [])
+    if isinstance(ulimits, list) and not any(
+        getattr(u, "name", None) == "nofile"
+        or (isinstance(u, dict) and u.get("name") == "nofile")
+        for u in ulimits
+    ):
+        ulimits.append(Ulimit(name="nofile", soft=65535, hard=65535))
+        ulimits.append(Ulimit(name="nproc", soft=65535, hard=65535))
 
 
 def _apply_log_limits(create_kwargs: dict[str, Any]) -> None:

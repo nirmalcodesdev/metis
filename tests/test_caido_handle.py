@@ -463,3 +463,20 @@ async def test_transport_failure_still_uses_reconnect_not_project_repair() -> No
     assert await shared.call(fn) == "ok"
     assert reconnects == ["p1"]
     assert shared.project_id == "p2"
+
+
+async def test_repair_project_force_reconnect_rebuilds_client() -> None:
+    client = _SharedFakeClient("broken")
+    reconnected: list[str | None] = []
+
+    async def reconnect(project_id: str | None) -> tuple[Any, str | None]:
+        reconnected.append(project_id)
+        return _SharedFakeClient("fresh"), "p-fresh"
+
+    shared = _shared(client, reconnect=reconnect, project_id="p-old")
+    res = await shared.repair_project(force_reconnect=True)
+    assert res == "p-fresh"
+    assert reconnected == ["p-old"]
+    assert shared.project_id == "p-fresh"
+    assert client.closed is True
+

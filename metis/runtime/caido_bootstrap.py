@@ -58,6 +58,8 @@ async def _login_as_guest(
     for i in range(1, attempts + 1):
         result = await session.exec(
             "curl",
+            "--noproxy",
+            "*",
             "-fsS",
             "-X",
             "POST",
@@ -225,11 +227,25 @@ async def reconnect_caido(
         from metis.tools.proxy_manager.engine import get_proxy_manager
 
         mgr = get_proxy_manager()
+        mgr.caido_base_url = host_url
         if mgr.enabled:
-            eff_proxy = mgr.get_effective_proxy_url(with_auth=True)
+            test_res = mgr.test_connection()
+            if test_res.get("success"):
+                eff_proxy = mgr.get_effective_proxy_url(with_auth=True)
+                sync_caido_upstream_proxy(
+                    effective_proxy_url=eff_proxy,
+                    enabled=True,
+                    caido_base_url=host_url,
+                )
+            else:
+                logger.warning(
+                    "Upstream proxy test failed on Caido reconnect (%s). Tripping circuit breaker.",
+                    test_res.get("error"),
+                )
+                mgr.disable()
+        else:
             sync_caido_upstream_proxy(
-                effective_proxy_url=eff_proxy,
-                enabled=True,
+                enabled=False,
                 caido_base_url=host_url,
             )
     except Exception as exc:  # noqa: BLE001
