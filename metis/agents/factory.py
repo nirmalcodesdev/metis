@@ -66,6 +66,7 @@ from metis.tools.notes.tools import (
 from metis.tools.nullish import is_nullish
 from metis.tools.output_store import bound_and_store, bound_text
 from metis.tools.primitives.tools import (
+    execute_attack_chain,
     link_primitive_to_vulnerability,
     list_primitives,
     list_workflow_states,
@@ -784,6 +785,7 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     record_primitive,
     list_primitives,
     synthesize_attack_chains,
+    execute_attack_chain,
     link_primitive_to_vulnerability,
     record_workflow_state,
     list_workflow_states,
