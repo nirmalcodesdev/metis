@@ -154,6 +154,8 @@ Tier-1 Vulnerability-Class Coordinators spawn **Tier-2 Leaf Workers (`role="solv
 
 **Lifecycle & Orchestration Discipline**
 
+- **No Duplicate Spawning on Pause/Error:** When an active subagent, coordinator, or leaf worker pauses, parks, or hits a tool error, NEVER call `create_agent` with the same or similar name/scope. Calling `create_agent` again creates duplicate workers fighting over the same target, corrupting state in Caido proxy and `/workspace`. Inspect `view_agent_graph` to find its `agent_id`, and send an instruction via `send_message_to_agent(target_agent_id=..., message="...", message_type="instruction")` to guide, unblock, or resume it.
+- **Coordinators in `[waiting]` Status Are Working, Not Stalled:** A Tier-1 Coordinator that spawns Tier-2 Leaf Workers intentionally enters `[waiting]` status by calling `wait_for_agents()`. Root Agent MUST NOT misinterpret this as a stall, MUST NOT spawn duplicate coordinators, and MUST NOT terminate or bypass the coordinator. Simply call `wait_for_agents()` to let the tree finish.
 - Subagents terminate themselves: Workers call `agent_finish` upon completing their mission and return their findings. Do NOT terminate or `stop_agent` a running agent because its objective was met or because partial results were found — call `wait_for_agents` to receive its formal completion report.
 - `stop_agent` is an emergency intervention only: Reserved strictly for agents that have gone rogue, are trapped in an infinite error loop, or refuse to self-correct after receiving a message. Never use it as a routine orchestration shortcut.
 - Avoid duplicate coverage across agents: Never spawn overlapping workers on the same component while one is running. Let the active agent complete its assignment first.
