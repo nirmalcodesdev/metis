@@ -572,7 +572,7 @@ def _check_spawn_permissions_and_gates(
                 "because 0 authenticated principals are registered in the Principal Vault. "
                 "IDOR and authorization testing strictly require authenticated accounts "
                 "('user_a', 'user_b') to test cross-account authorization boundaries. As Root "
-                "Coordinator, you must first execute Phase 1.5: spawn an Auth/Registration agent "
+                "Coordinator, you must first execute Milestone 1 (Authentication Gate / Phase 1.5): spawn an Auth/Registration agent "
                 "to onboard 'user_a' and 'user_b' via launch_interactive_browser_gateway or credential login, "
                 "call wait_for_agents until it completes, verify with list_principals(), and "
                 "only then spawn this specialist."

@@ -24,7 +24,7 @@ keywords:
 - mass assignment
 - mass_assignment
 requires:
-- two authenticated principals registered via Phase 1.5
+- two authenticated principals registered via Milestone 1 (Authentication)
 closure: cross-principal replay across every object-bearing endpoint consistently denies foreign identifiers with a named, paired control on each reachable path
 ---
 # Insecure Direct Object Reference (IDOR / BOLA) Specialist Playbook

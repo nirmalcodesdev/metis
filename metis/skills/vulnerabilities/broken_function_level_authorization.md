@@ -186,7 +186,7 @@ If an administrative endpoint returns `403 Forbidden` on standard JSON:
 ## Testing Methodology
 
 1. **Build Actor × Action matrix** - Unauth, basic, premium, staff/admin; enumerate actions per role
-2. **Obtain tokens/sessions** - For each role. Check `list_principals()`. Credentials are registered by the Root Coordinator during Phase 1.5. If missing, do NOT spawn child agents; either self-register directly or report to the Root Coordinator.
+2. **Obtain tokens/sessions** - For each role. Check `list_principals()`. Credentials are registered by the Root Coordinator during Milestone 1 (Authentication). If missing, do NOT spawn child agents; either self-register directly or report to the Root Coordinator.
 3. **Exercise every action** - Across all transports and encodings (JSON, form, multipart), including method overrides
 4. **Vary headers and selectors** - Org/tenant/project; test behind gateway vs direct-to-service
 5. **Include background flows** - Job creation/finalization, webhooks, queues; confirm re-validation
