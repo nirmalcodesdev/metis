@@ -508,13 +508,14 @@ async def test_user_send_starts_fresh_resume_attempt_after_failure() -> None:
 async def test_non_user_send_preserves_failed_resume_state() -> None:
     coordinator = AgentCoordinator()
     await coordinator.register("root", "metis", parent_id=None)
+    await coordinator.register("peer", "scanner", parent_id="root")
     await coordinator.register("child", "recon", parent_id="root")
     await coordinator.park_waiting("child", wait_kind="stalled")
     await coordinator.record_recovery("child")
     await coordinator.record_idle_resume("child")
     await coordinator.set_status("child", "failed", error="provider rejected request")
 
-    delivered = await coordinator.send("child", {"from": "root", "content": "status"})
+    delivered = await coordinator.send("child", {"from": "peer", "content": "status"})
 
     assert delivered is True
     assert coordinator.statuses["child"] == "failed"
@@ -522,6 +523,62 @@ async def test_non_user_send_preserves_failed_resume_state() -> None:
     assert coordinator.wait_kinds["child"] == "stalled"
     assert coordinator.recovery_counts["child"] == 1
     assert coordinator.idle_resume_counts["child"] == 1
+
+
+@pytest.mark.asyncio
+async def test_supervisor_send_resumes_failed_child() -> None:
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "metis", parent_id=None)
+    await coordinator.register("child", "recon", parent_id="root")
+    await coordinator.park_waiting("child", wait_kind="stalled")
+    await coordinator.record_recovery("child")
+    await coordinator.record_idle_resume("child")
+    await coordinator.set_status("child", "failed", error="provider rejected request")
+    assert await coordinator.claim_parent_notice("child") is True
+
+    delivered = await coordinator.send("child", {"from": "root", "content": "status"})
+
+    assert delivered is True
+    assert coordinator.statuses["child"] == "waiting"
+    assert coordinator.pending_counts["child"] == 1
+    assert "child" not in coordinator.errors
+    assert "child" not in coordinator.wait_kinds
+    assert "child" not in coordinator.recovery_counts
+    assert "child" not in coordinator.idle_resume_counts
+    assert await coordinator.claim_parent_notice("child") is True
+
+
+@pytest.mark.asyncio
+async def test_parent_coordinator_send_resumes_failed_leaf_worker() -> None:
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "metis", parent_id=None)
+    await coordinator.register("coord-xss", "xss_coordinator", parent_id="root")
+    await coordinator.register("leaf-worker", "xss_worker", parent_id="coord-xss")
+    await coordinator.set_status("leaf-worker", "failed", error="worker error")
+
+    delivered = await coordinator.send("leaf-worker", {"from": "coord-xss", "content": "continue"})
+
+    assert delivered is True
+    assert coordinator.statuses["leaf-worker"] == "waiting"
+    assert "leaf-worker" not in coordinator.errors
+
+
+@pytest.mark.asyncio
+async def test_instruction_message_resumes_failed_agent() -> None:
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "metis", parent_id=None)
+    await coordinator.register("agent-a", "worker-a", parent_id="root")
+    await coordinator.register("agent-b", "worker-b", parent_id="root")
+    await coordinator.set_status("agent-b", "failed", error="syntax error")
+
+    delivered = await coordinator.send(
+        "agent-b",
+        {"from": "agent-a", "type": "instruction", "content": "retry with parameter X"},
+    )
+
+    assert delivered is True
+    assert coordinator.statuses["agent-b"] == "waiting"
+    assert "agent-b" not in coordinator.errors
 
 
 @pytest.mark.asyncio
@@ -724,15 +781,16 @@ async def test_send_queues_without_session_and_drains_on_consume(tmp_path: Any) 
 
 
 @pytest.mark.asyncio
-async def test_error_parked_agent_only_released_by_user_message(tmp_path: Any) -> None:
+async def test_error_parked_agent_not_released_by_peer_message(tmp_path: Any) -> None:
     coordinator = AgentCoordinator()
     await coordinator.register("root", "metis", parent_id=None)
+    await coordinator.register("peer", "scanner", parent_id="root")
     await coordinator.register("child", "recon", parent_id="root")
     session = SQLiteSession("child", tmp_path / "agents.db")
     await coordinator.attach_runtime("child", session=session)
     await coordinator.set_status("child", "crashed", error="boom")
 
-    await coordinator.send("child", {"from": "root", "content": "peer nudge"})
+    await coordinator.send("child", {"from": "peer", "content": "peer nudge"})
     waiter = asyncio.create_task(coordinator.wait_for_message("child"))
     await asyncio.sleep(0.05)
     assert not waiter.done()
@@ -744,6 +802,28 @@ async def test_error_parked_agent_only_released_by_user_message(tmp_path: Any) -
     assert count == 2
     assert items[0]["content"].endswith("peer nudge")
     assert items[1]["content"] == "wake up"
+    session.close()
+
+
+@pytest.mark.asyncio
+async def test_error_parked_agent_released_by_supervisor_message(tmp_path: Any) -> None:
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "metis", parent_id=None)
+    await coordinator.register("child", "recon", parent_id="root")
+    session = SQLiteSession("child", tmp_path / "agents.db")
+    await coordinator.attach_runtime("child", session=session)
+    await coordinator.set_status("child", "crashed", error="boom")
+
+    waiter = asyncio.create_task(coordinator.wait_for_message("child"))
+    await asyncio.sleep(0.05)
+    assert not waiter.done()
+
+    await coordinator.send("child", {"from": "root", "content": "resume instruction"})
+    assert await asyncio.wait_for(waiter, timeout=1.0) is True
+
+    count, items = await coordinator.consume_pending("child", include_items=True)
+    assert count == 1
+    assert items[0]["content"].endswith("resume instruction")
     session.close()
 
 

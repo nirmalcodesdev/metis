@@ -468,7 +468,8 @@ class AgentCoordinator:
         Returns False when nothing will ever read the message: the target is
         unknown, or it is terminal and its loop does not park for wake-ups.
         """
-        from_user = message.get("from") == "user"
+        sender = str(message.get("from", ""))
+        from_user = sender == "user"
         if (
             from_user
             and self._budget_paused
@@ -490,7 +491,14 @@ class AgentCoordinator:
             runtime = self.runtimes.setdefault(target_agent_id, AgentRuntime())
             runtime.mailbox.append(dict(message))
             self.pending_counts[target_agent_id] = self.pending_counts.get(target_agent_id, 0) + 1
-            if from_user:
+            is_supervisor = (
+                from_user
+                or sender == "root"
+                or (sender in self.parent_of and self.parent_of[sender] is None)
+                or self.parent_of.get(target_agent_id) == sender
+                or message.get("type") == "instruction"
+            )
+            if is_supervisor:
                 runtime.user_wake_required = False
                 self.errors.pop(target_agent_id, None)
                 self.wait_kinds.pop(target_agent_id, None)
