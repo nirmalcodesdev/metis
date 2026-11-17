@@ -249,6 +249,41 @@ def _sweep_late_oob_callbacks(report_state: Any) -> dict[str, Any]:
         }
 
 
+def _check_unchained_primitives(
+    *,
+    force: bool = False,
+    is_budget_stopped: bool = False,
+) -> str | None:
+    if force or is_budget_stopped:
+        return None
+    try:
+        from metis.tools.primitives.tools import (
+            _primitives_lock,
+            _primitives_storage,
+            _synthesize_chains_internal,
+            _synthesized_chains_storage,
+        )
+
+        with _primitives_lock:
+            prim_count = len(_primitives_storage)
+            chains_count = len(_synthesized_chains_storage)
+
+        if prim_count > 0 and chains_count == 0:
+            chains = _synthesize_chains_internal()
+            if chains:
+                chain_summaries = "; ".join(f"{c.get('name')}" for c in chains[:3])
+                return (
+                    f"UNSYNTHESIZED_ATTACK_CHAINS: The scan recorded {prim_count} exploit primitive(s) "
+                    f"that form {len(chains)} actionable multi-hop attack chain(s) (including: {chain_summaries}). "
+                    "You MUST invoke synthesize_attack_chains() and execute_attack_chain(chain_id=...) to verify "
+                    "end-to-end exploitability and file the consolidated High/Critical finding before finishing! "
+                    "If you have verified that no chains can be executed, you may call finish_scan with force=True."
+                )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Unchained primitives check skipped: %s", exc)
+    return None
+
+
 def _do_finish(  # noqa: PLR0911
     *,
     parent_id: str | None,
@@ -346,6 +381,17 @@ def _do_finish(  # noqa: PLR0911
                 "success": False,
                 "scan_completed": False,
                 "error": candidate_gate,
+            }
+
+        chains_gate = _check_unchained_primitives(
+            force=force,
+            is_budget_stopped=is_budget_stopped,
+        )
+        if chains_gate is not None:
+            return {
+                "success": False,
+                "scan_completed": False,
+                "error": chains_gate,
             }
 
         oob_sweep = _sweep_late_oob_callbacks(report_state)

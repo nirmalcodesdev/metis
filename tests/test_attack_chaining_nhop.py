@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from agents.tool_context import ToolContext
 
+from metis.tools.finish.tool import _check_unchained_primitives
 from metis.tools.primitives.tools import (
     _synthesize_chains_internal,
     add_primitive,
@@ -231,3 +232,24 @@ async def test_execute_attack_chain_not_found() -> None:
     res = await execute_attack_chain_internal(chain_id="non-existent-chain-999")
     assert res["success"] is False
     assert "not found" in res["error"].lower()
+
+
+def test_finish_scan_gates_on_unsynthesized_primitives() -> None:
+    # Add combinable primitives: open redirect + ssrf sink
+    add_primitive(
+        primitive_type="open_redirect",
+        value="https://target.com/redirect?to=https://evil.com",
+        source_surface="https://target.com/redirect",
+        description="Unvalidated open redirect parameter",
+    )
+    add_primitive(
+        primitive_type="ssrf_sink",
+        value="https://target.com/proxy?url=",
+        source_surface="https://target.com/proxy",
+        description="Restricted SSRF sink with domain allowlist",
+    )
+    # Check finish gate: should block with UNSYNTHESIZED_ATTACK_CHAINS
+    gate = _check_unchained_primitives(force=False)
+    assert gate is not None
+    assert "UNSYNTHESIZED_ATTACK_CHAINS" in gate
+    assert "synthesize_attack_chains" in gate
