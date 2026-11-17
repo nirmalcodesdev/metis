@@ -37,14 +37,19 @@ def _root_agent_id(coordinator: Any) -> str | None:
     return None
 
 
-def _parent_agent_id(coordinator: Any, agent_id: str | None) -> str | None:
-    """Return the parent id for ``agent_id`` if recorded on ``coordinator``."""
+def _parent_agent_id(
+    coordinator: Any, agent_id: str | None, inner: dict[str, Any] | None = None
+) -> str | None:
+    """Return the parent id for ``agent_id`` if recorded on ``coordinator`` or in ``inner``."""
     if not agent_id:
         return None
     parent_of = getattr(coordinator, "parent_of", None)
     if isinstance(parent_of, dict):
         parent = parent_of.get(agent_id)
-        return str(parent) if parent is not None else None
+        if parent is not None:
+            return str(parent)
+    if inner and inner.get("parent_id"):
+        return str(inner["parent_id"])
     return None
 
 
@@ -282,15 +287,12 @@ async def submit_vulnerability_candidate(
         payload=payload,
     )
     root_id = _root_agent_id(coordinator)
-    parent_id = _parent_agent_id(coordinator, str(me))
-    dispatch_targets = [
-        target_id
-        for target_id in dict.fromkeys([root_id, parent_id])
-        if target_id is not None and target_id != str(me)
-    ]
-    for target_id in dispatch_targets:
+    parent_id = _parent_agent_id(coordinator, str(me), inner)
+
+    if parent_id is not None and parent_id != root_id and parent_id != str(me):
+        # Direct parent coordinator owns validation
         await coordinator.send(
-            target_id,
+            parent_id,
             {
                 "from": str(me),
                 "type": "candidate",
@@ -299,6 +301,41 @@ async def submit_vulnerability_candidate(
                 "candidate_id": candidate["id"],
             },
         )
+        if root_id is not None and root_id != str(me):
+            names = getattr(coordinator, "names", {})
+            parent_name = names.get(parent_id, parent_id) if isinstance(names, dict) else parent_id
+            finder_label = str(agent_name or me)
+            await coordinator.send(
+                root_id,
+                {
+                    "from": str(me),
+                    "type": "candidate_notification",
+                    "priority": "normal",
+                    "content": (
+                        f"[Candidate Notification] Candidate {candidate['id']} ({title_clean}) was submitted by "
+                        f"leaf worker {finder_label} to its coordinator {parent_name}. "
+                        f"The coordinator {parent_name} owns spawning the validation agent. "
+                        f"Root MUST NOT spawn a validator for this candidate; wait for the coordinator to settle it."
+                    ),
+                    "candidate_id": candidate["id"],
+                },
+            )
+        recipient_desc = "your parent coordinator"
+    else:
+        # Finder was spawned directly by Root (flat run or 2-tier)
+        target_id = parent_id or root_id
+        if target_id is not None and target_id != str(me):
+            await coordinator.send(
+                target_id,
+                {
+                    "from": str(me),
+                    "type": "candidate",
+                    "priority": "high",
+                    "content": msg_content,
+                    "candidate_id": candidate["id"],
+                },
+            )
+        recipient_desc = "the root agent"
 
     return json.dumps(
         {
@@ -306,7 +343,7 @@ async def submit_vulnerability_candidate(
             "candidate_id": candidate["id"],
             "status": "submitted_for_validation",
             "message": (
-                f"Candidate {candidate['id']} routed to the root agent for "
+                f"Candidate {candidate['id']} routed to {recipient_desc} for "
                 "independent validation. Do NOT re-submit or file it yourself. "
                 "You may keep testing or call `agent_finish`; validation proceeds "
                 "independently."

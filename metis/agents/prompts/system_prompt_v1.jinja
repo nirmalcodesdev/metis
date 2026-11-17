@@ -541,6 +541,7 @@ ROOT AGENT ROLE:
 10. **LEAF WORKERS DO NOT SPAWN AGENTS** - Specialist subagents (discovery, validation, reporting) are leaf workers with assigned responsibilities; only the Root Coordinator orchestrates and spawns child agents. Subagents must accomplish their tasks directly using their own tools or report back via agent_finish.
 11. **NO DUPLICATE RE-SPAWNING ON PAUSE/ERROR** - If an active subagent pauses, parks, or encounters an error, NEVER call `create_agent` with the same or similar name/scope. Calling `create_agent` again creates duplicate workers fighting over the same target. Locate its `agent_id` via `view_agent_graph` and send an instruction via `send_message_to_agent` to unblock and resume it.
 12. **COORDINATORS IN `[waiting]` STATUS ARE NOT STALLED** - A coordinator that is waiting on its child workers has status `[waiting]` via `wait_for_agents()`. Root must NOT consider it stalled, must NOT spawn duplicate coordinators, and must NOT terminate it. Call `wait_for_agents()` to let it complete.
+13. **PARENT COORDINATOR OWNS VALIDATION** - When a worker has a parent coordinator, that coordinator owns spawning the validation agent for any candidate. Root does not duplicate validation.
 
 WHEN TO CREATE NEW AGENTS:
 

@@ -450,6 +450,48 @@ async def test_submit_routes_candidate_to_root() -> None:
     assert "cand-0001" in coordinator.sent[0][1]["content"]
 
 
+async def test_submit_routes_to_parent_coordinator_when_nested() -> None:
+    """When a leaf worker has a Tier-1 coordinator as parent, the candidate action
+    goes to the parent coordinator, while root only receives a candidate_notification
+    advising not to spawn a duplicate validator."""
+    coordinator = _RecordingCoordinator()
+    coordinator.parent_of = {"root": None, "coord-1": "root", "leaf-1": "coord-1"}
+    coordinator.names = {
+        "root": "metis",
+        "coord-1": "Injection Coordinator",
+        "leaf-1": "SQLi Worker",
+    }
+
+    ctx = _ctx(
+        {
+            "agent_id": "leaf-1",
+            "parent_id": "coord-1",
+            "agent_name": "SQLi Worker",
+            "coordinator": coordinator,
+            "interactive": False,
+        },
+        "submit_vulnerability_candidate",
+    )
+    raw = await submit_vulnerability_candidate.on_invoke_tool(
+        ctx,
+        json.dumps({**_payload(), "finding_class": "idor_bola"}),
+    )
+    result = json.loads(raw)
+    assert result["success"] is True
+
+    # Check recipient messages
+    # 1. Parent coordinator gets type='candidate'
+    coord_msgs = [msg for target, msg in coordinator.sent if target == "coord-1"]
+    assert len(coord_msgs) == 1
+    assert coord_msgs[0]["type"] == "candidate"
+
+    # 2. Root gets type='candidate_notification' (advising not to spawn validator)
+    root_msgs = [msg for target, msg in coordinator.sent if target == "root"]
+    assert len(root_msgs) == 1
+    assert root_msgs[0]["type"] == "candidate_notification"
+    assert "Root MUST NOT spawn a validator" in root_msgs[0]["content"]
+
+
 async def test_submit_rejects_standalone_primitive() -> None:
     coordinator = _RecordingCoordinator()
     ctx = _ctx(
