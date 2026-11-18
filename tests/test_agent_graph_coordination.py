@@ -257,6 +257,7 @@ async def test_agent_finish_without_report_state_still_completes() -> None:
     assert result["success"] is True
     assert result["filed_report_ids"] == []
 
+
 @pytest.mark.asyncio
 async def test_agent_finish_rejects_silent_2fa_abandonment_in_interactive_mode() -> None:
     coordinator = await _graph(interactive=True)
@@ -303,3 +304,73 @@ async def test_agent_finish_allows_completion_after_wait_for_user_in_interactive
 
     assert result["success"] is True
 
+
+@pytest.mark.asyncio
+async def test_agent_finish_rejected_when_child_workers_active() -> None:
+    """Coordinator cannot finish while its child workers are still running or waiting."""
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "metis", parent_id=None)
+    await coordinator.register("coord", "IDOR Coordinator", parent_id="root")
+    await coordinator.register("worker", "IDOR Worker 1", parent_id="coord")
+    await coordinator.attach_runtime("root", resumable=False)
+    await coordinator.attach_runtime("coord", resumable=False)
+    await coordinator.attach_runtime("worker", resumable=False)
+
+    # Worker is active (running by default). Coordinator tries to finish early.
+    result = await _call(
+        agent_finish,
+        coordinator,
+        "coord",
+        {"result_summary": "Attempting early finish while worker is running"},
+        parent_id="root",
+    )
+    assert result["success"] is False
+    assert "CHILD_AGENTS_STILL_RUNNING" in result["error"]
+    assert "IDOR Worker 1 (worker)" in result["error"]
+    assert coordinator.statuses["coord"] == "running"
+
+    # Now worker completes.
+    worker_finish = await _call(
+        agent_finish,
+        coordinator,
+        "worker",
+        {"result_summary": "Worker finished testing /api/user"},
+        parent_id="coord",
+    )
+    assert worker_finish["success"] is True
+    assert coordinator.statuses["worker"] == "completed"
+
+    # Now coordinator can finish cleanly.
+    coord_finish = await _call(
+        agent_finish,
+        coordinator,
+        "coord",
+        {"result_summary": "All workers done, consolidated findings"},
+        parent_id="root",
+    )
+    assert coord_finish["success"] is True
+    assert coordinator.statuses["coord"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_wait_for_agents_timeout_notes_active_children() -> None:
+    """When wait_for_agents times out with active children, note warns against agent_finish."""
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "metis", parent_id=None)
+    await coordinator.register("coord", "Injection Coordinator", parent_id="root")
+    await coordinator.register("worker", "SQLi Worker", parent_id="coord")
+    await coordinator.attach_runtime("root", resumable=False)
+    await coordinator.attach_runtime("coord", resumable=False)
+    await coordinator.attach_runtime("worker", resumable=False)
+
+    result = await _call(
+        wait_for_agents,
+        coordinator,
+        "coord",
+        {"reason": "Waiting for SQLi worker", "timeout_seconds": 0},
+        parent_id="root",
+    )
+    assert result["success"] is True
+    assert result["wait_outcome"] == "timeout"
+    assert "child workers are still running" in result["note"]
+    assert "Do NOT call agent_finish" in result["note"]

@@ -1020,12 +1020,32 @@ async def _append_tool_required_message(
     root_finish_tool: str = "finish_scan",
 ) -> list[dict[str, str]]:
     finish_tool = root_finish_tool if context.get("parent_id") is None else "agent_finish"
+    coordinator = context.get("coordinator")
+    me = context.get("agent_id")
+    has_active_children = False
+    if coordinator is not None and me is not None and hasattr(coordinator, "active_descendants"):
+        try:
+            active_children = await coordinator.active_descendants(me)
+            has_active_children = bool(active_children)
+        except Exception:  # noqa: BLE001
+            has_active_children = False
+
     if silent_yield:
         message = (
             "You called wait_for_user without having written anything to the user since "
             "their last message, so they would be handed a silent turn. Plain text is the "
             "only channel to the user: write your reply as plain text now, then call "
             f"wait_for_user. This is recovery attempt {attempt}/{limit}."
+        )
+    elif interactive and has_active_children:
+        message = (
+            "Your previous message ended a turn without a tool call. Plain text never ends "
+            "execution and never hands control to the user: it is shown to the user, and the "
+            "run continues. Continue immediately and call exactly one tool. "
+            "You have child workers still running or waiting; call wait_for_agents to await "
+            "their completion. You cannot call agent_finish while child workers are active. "
+            "Otherwise use the appropriate execution or planning tool. "
+            f"This is recovery attempt {attempt}/{limit}."
         )
     elif interactive:
         message = (
@@ -1036,6 +1056,16 @@ async def _append_tool_required_message(
             "text already reached them, so do not repeat it. "
             "If you are blocked waiting for another agent, call wait_for_agents. "
             f"If the whole engagement is complete, call {finish_tool}. "
+            "Otherwise use the appropriate execution or planning tool. "
+            f"This is recovery attempt {attempt}/{limit}."
+        )
+    elif has_active_children:
+        message = (
+            "Your previous response ended the autonomous run without a lifecycle tool "
+            "call. That is invalid in non-interactive mode; plain text final answers are "
+            "ignored. Continue immediately and call exactly one tool. "
+            "You have child workers still running or waiting; call wait_for_agents to await "
+            "their completion. You cannot call agent_finish while child workers are active. "
             "Otherwise use the appropriate execution or planning tool. "
             f"This is recovery attempt {attempt}/{limit}."
         )

@@ -633,6 +633,30 @@ class AgentCoordinator:
                 if aid != agent_id and status in ACTIVE_STATUSES
             ]
 
+    async def active_descendants(self, agent_id: str) -> list[dict[str, Any]]:
+        """Return all active children and further descendants of agent_id."""
+        async with self._lock:
+            descendants: set[str] = set()
+            to_check = [aid for aid, pid in self.parent_of.items() if pid == agent_id]
+            while to_check:
+                curr = to_check.pop()
+                descendants.add(curr)
+                to_check.extend(
+                    aid
+                    for aid, pid in self.parent_of.items()
+                    if pid == curr and aid not in descendants
+                )
+            return [
+                {
+                    "agent_id": aid,
+                    "name": self.names.get(aid, aid),
+                    "status": status,
+                    "parent_id": self.parent_of.get(aid),
+                }
+                for aid, status in self.statuses.items()
+                if aid in descendants and status in ACTIVE_STATUSES
+            ]
+
     async def graph_snapshot(
         self,
     ) -> tuple[dict[str, str | None], dict[str, Status], dict[str, str], dict[str, str]]:

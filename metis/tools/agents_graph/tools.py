@@ -472,13 +472,23 @@ async def wait_for_agents(  # noqa: PLR0911
         await asyncio.wait_for(coordinator.wait_for_message(me), timeout_seconds)
     except TimeoutError:
         await coordinator.mark_running(me)
+        active_children = await coordinator.active_descendants(me)
+        if active_children:
+            timeout_note = (
+                "No messages within timeout — your child workers are still running or waiting. "
+                "Call wait_for_agents() again to await their completion. "
+                "Do NOT call agent_finish while your child workers are active."
+            )
+        else:
+            timeout_note = "No messages within timeout — continue work or call agent_finish."
+
         return json.dumps(
             {
                 "success": True,
                 "wait_outcome": "timeout",
                 "timeout_seconds": timeout_seconds,
                 "reason": reason,
-                "note": "No messages within timeout — continue work or call agent_finish.",
+                "note": timeout_note,
             },
             ensure_ascii=False,
             default=str,
@@ -831,6 +841,30 @@ async def agent_finish(
             default=str,
         )
 
+    # Coordinator completion gate: Tier-1 coordinators and any subagents that spawned child
+    # workers must NOT finish while those children are still active (running, waiting, or paused).
+    if not coordinator.reserve_stopped:
+        active_children = await coordinator.active_descendants(me)
+        if active_children:
+            child_summary = ", ".join(
+                f"{c['name']} ({c['agent_id']}) [{c['status']}]" for c in active_children
+            )
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": (
+                        f"CHILD_AGENTS_STILL_RUNNING: Cannot complete while child workers ({child_summary}) "
+                        "are still active (running or waiting). You are a coordinator and must wait for all your "
+                        "workers to return their completion reports before calling agent_finish. "
+                        "Call wait_for_agents() to wait for them. If a worker is stalled or no longer needed, "
+                        "call stop_agent on that specific worker before finishing."
+                    ),
+                    "active_children": active_children,
+                },
+                ensure_ascii=False,
+                default=str,
+            )
+
     # Candidate gate removed: a finder may call agent_finish while its finding
     # candidates are still awaiting validation — settlement is owned by the
     # root agent's validators, and only finish_scan gates the scan on them.
@@ -1099,6 +1133,7 @@ async def stop_agent(
         ensure_ascii=False,
         default=str,
     )
+
 
 @function_tool(timeout=30)
 async def configure_hunt_clock(
