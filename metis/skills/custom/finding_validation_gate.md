@@ -24,15 +24,38 @@ hardcoded HumanReview gate on the filing tool.
 
 ## Who may edit a filed report
 
-Validated findings are owned by their **validators** (and the root agent):
+Validated findings are owned by their **validators** (with editorial oversight from root):
 
 - **Validators** may `update_vulnerability_report` / `delete_vulnerability_report`
-  freely — severity/CVSS corrected to demonstrated reality, late
-  counterevidence folded in, disproved findings withdrawn.
-- **Root** may edit any report (consolidation, merge, correction).
+  freely — severity/CVSS corrected to demonstrated reality, verified chain
+  steps added, disproved findings withdrawn. **Validators must never act as
+  passive scribes folding in a finder's or escalation worker's claims.** Every
+  `update_vulnerability_report` call that adds PoC steps, new sections,
+  technical claims, or severity changes requires the **exact same adversarial
+  clean-room reproduction, benign-baseline comparison, and fresh
+  `http_exchange_ids`** as initial filing.
+- **No padding on failed escalation**: if a deep-dive / escalation attempt
+  fails to increase severity or prove higher impact, NEVER pad the validated
+  report with partial anomalies, timeouts, proxy errors, or failed escalation
+  sections. Record failed escalation attempts in `record_coverage` or `notes`,
+  and leave the validated report clean.
+- **Root** may edit only editorial metadata (`title`, `description`,
+  `remediation_steps`, `cwe`, `cve`, `fix_effort`) directly in multi-agent runs,
+  and MUST delegate any `poc_description`, `poc_script_code`, `evidence`,
+  `technical_analysis`, `impact`, or `cvss_breakdown` updates (as well as
+  full-report re-verifications) to a `role="validation"` agent with matching
+  `skills=[...]`.
+- **Full-report re-verification discipline**: when a validator re-verifies an
+  existing multi-step report, it must refresh dynamic prerequisites (mint fresh
+  OOB callbacks via `configure_callback_endpoint` and load live vaulted sessions
+  via `list_principals` instead of blindly replaying expired tokens or stale
+  URLs), test every section/step against a benign baseline, and strip out any
+  disproved step via `update_vulnerability_report`.
 - **Finders cannot edit or delete a validated report.** Their new evidence
-  goes to the root agent via `send_message_to_agent`, and a validator folds it
-  in. A finder keeps edit rights only over a report it authored itself (its
+  goes to their parent coordinator or the root agent via
+  `send_message_to_agent`, which dispatches a `role="validation"` agent to
+  independently reproduce every new claim from scratch before updating the
+  report. A finder keeps edit rights only over a report it authored itself (its
   own `create_dependency_report` filing).
 
 ## The 8 HumanReview questions (validator checklist)

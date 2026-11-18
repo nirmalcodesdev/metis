@@ -518,19 +518,71 @@ def _candidate_precheck(
     return None
 
 
-def _report_mutation_guard(ctx: RunContextWrapper, report_id: str) -> dict[str, Any] | None:
-    """Refuse report edits from finder agents (validation-gate symmetry).
+_PROOF_MUTATION_FIELDS = frozenset(
+    {
+        "impact",
+        "technical_analysis",
+        "poc_description",
+        "poc_script_code",
+        "evidence",
+        "cvss_breakdown",
+    }
+)
 
-    Root and validation-role agents maintain reports freely — validator edits
-    are the gate's authority (severity correction to demonstrated reality,
-    corroboration notes, evidence refinement). A finder may edit only a
-    report it authored itself (its own dependency-CVE filing); validated
-    findings belong to their validators.
+
+def _has_proof_mutation(fields: dict[str, Any] | None) -> bool:
+    if not fields:
+        return False
+    for field in _PROOF_MUTATION_FIELDS:
+        value = fields.get(field)
+        if value is None:
+            continue
+        if isinstance(value, str):
+            if clean_optional(value) is not None:
+                return True
+        elif bool(value):
+            return True
+    return False
+
+
+def _report_mutation_guard(
+    ctx: RunContextWrapper,
+    report_id: str,
+    fields: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Refuse unverified proof edits from finders and multi-agent root.
+
+    Validation-role agents maintain reports freely — validator edits are the
+    gate's authority (severity correction to demonstrated reality, verified
+    chain steps, disproved step removal). In a multi-agent run, the Root
+    Orchestrator never touches the target directly and may edit only editorial
+    metadata directly; any substantive PoC, impact, technical analysis,
+    evidence, or CVSS change must be executed and filed by a ``role="validation"``
+    agent after clean reproduction against a baseline. Finders may edit only a
+    report they authored themselves (dependency-CVE filings).
     """
     inner = ctx.context if isinstance(ctx.context, dict) else {}
     role = inner.get("role")
     parent_id = inner.get("parent_id")
-    if parent_id is None or role == "validation":
+    if role == "validation":
+        return None
+    if parent_id is None:
+        coordinator = inner.get("coordinator")
+        parent_map = getattr(coordinator, "parent_of", None)
+        has_spawned_children = isinstance(parent_map, dict) and len(parent_map) > 1
+        if has_spawned_children and _has_proof_mutation(fields):
+            return {
+                "success": False,
+                "error": (
+                    "EDIT_RESTRICTED: As the Root Orchestrator in a multi-agent run, you never "
+                    "touch the target directly and must not write unverified PoC steps, technical "
+                    "analysis, impact, or evidence into a validated report yourself. Spawn or "
+                    "message a validation agent (role='validation') to independently reproduce "
+                    "the new steps from scratch against a baseline, capture fresh "
+                    "http_exchange_ids, and call update_vulnerability_report only for steps that "
+                    "pass clean reproduction."
+                ),
+            }
         return None
     agent_id, _ = _caller_identity(ctx)
     try:
@@ -553,9 +605,10 @@ def _report_mutation_guard(ctx: RunContextWrapper, report_id: str) -> dict[str, 
         "success": False,
         "error": (
             "EDIT_RESTRICTED: validated reports are maintained by independent "
-            "validation agents (role=validation) and the root agent. Route new "
-            "evidence to the root agent with send_message_to_agent — a "
-            "validator will fold it into the report."
+            "validation agents (role=validation). Route new evidence to your parent "
+            "coordinator or the root agent with send_message_to_agent so a validation "
+            "agent can independently reproduce the new steps from scratch before "
+            "updating the report."
         ),
     }
 
@@ -2136,6 +2189,11 @@ async def update_vulnerability_report(
     finding you can revise. Call ``list_reports`` or ``get_report`` first
     to find the id and read what the report already says.
 
+    Verification rule for added steps: every added PoC step, section, or
+    escalated claim MUST be independently reproduced from a clean state with
+    benign-baseline comparison by a validator — never append unverified
+    exploration notes, speculative claims, or failed escalation attempts.
+
     Pass only the fields you want to replace. Every other field stays as
     it is. Reporting rules of ``create_vulnerability_report`` apply to
     every field you pass, including the markdown and tone rules.
@@ -2210,10 +2268,6 @@ async def update_vulnerability_report(
             default=str,
         )
 
-    edit_guard = _report_mutation_guard(ctx, report_id)
-    if edit_guard is not None:
-        return json.dumps(edit_guard, ensure_ascii=False, default=str)
-
     fields = {
         "title": title,
         "description": description,
@@ -2241,6 +2295,9 @@ async def update_vulnerability_report(
         "fix_pr_body": fix_pr_body,
         "contextual_cvss_reasoning": contextual_cvss_reasoning,
     }
+    edit_guard = _report_mutation_guard(ctx, report_id, fields=fields)
+    if edit_guard is not None:
+        return json.dumps(edit_guard, ensure_ascii=False, default=str)
     if http_exchange_warning and all(value is None for value in fields.values()):
         return json.dumps(
             {"success": False, "error": http_exchange_warning, "report_id": report_id},

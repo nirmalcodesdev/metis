@@ -679,6 +679,50 @@ async def test_root_may_edit_any_report(report_state: ReportState) -> None:
     assert "EDIT_RESTRICTED" not in raw
 
 
+async def test_root_cannot_directly_edit_proof_fields_in_multi_agent_run(
+    report_state: ReportState,
+) -> None:
+    report_id = _filed_report(report_state)
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "metis", parent_id=None)
+    await coordinator.register("worker-1", "ssrf_solver", parent_id="root")
+
+    raw = await update_vulnerability_report.on_invoke_tool(
+        _ctx({"agent_id": "root", "coordinator": coordinator}, "update_vulnerability_report"),
+        json.dumps(
+            {
+                "report_id": report_id,
+                "update_reason": "escalation probe claimed internal access",
+                "poc_description": "Step 3: unverified escalation step",
+            }
+        ),
+    )
+    result = json.loads(raw)
+    assert result["success"] is False
+    assert "EDIT_RESTRICTED" in result["error"]
+
+
+async def test_root_may_edit_editorial_title_in_multi_agent_run(
+    report_state: ReportState,
+) -> None:
+    report_id = _filed_report(report_state)
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "metis", parent_id=None)
+    await coordinator.register("worker-1", "ssrf_solver", parent_id="root")
+
+    raw = await update_vulnerability_report.on_invoke_tool(
+        _ctx({"agent_id": "root", "coordinator": coordinator}, "update_vulnerability_report"),
+        json.dumps(
+            {
+                "report_id": report_id,
+                "update_reason": "consolidation",
+                "title": "Consolidated SSRF title",
+            }
+        ),
+    )
+    assert "EDIT_RESTRICTED" not in raw
+
+
 # ---------------------------------------------------------------------------
 # Factory role matrix
 # ---------------------------------------------------------------------------
