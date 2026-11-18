@@ -168,6 +168,21 @@ def test_incomplete_sources_are_skipped() -> None:
     )
 
 
+def test_build_bind_mounts_includes_workspace_dir_and_creates_subdirs(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    ws = tmp_path / "ws"
+
+    mounts = build_bind_mounts([_source("repo", str(repo))], workspace_dir=ws)
+
+    assert mounts == [
+        {"source": str(ws.resolve()), "target": "/workspace", "read_only": False},
+        {"source": str(repo.resolve()), "target": "/workspace/repo", "read_only": False},
+    ]
+    assert ws.is_dir()
+    assert (ws / "repo").is_dir()
+
+
 def test_manifest_entries_upload_sources_for_backends_without_bind_mounts(
     tmp_path: Path,
 ) -> None:

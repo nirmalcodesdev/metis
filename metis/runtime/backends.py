@@ -51,9 +51,59 @@ async def _docker_backend(
     options = DockerSandboxClientOptions(image=image, exposed_ports=exposed_ports)
     session = await client.create(options=options, manifest=manifest)
     await session.start()
+    await _setup_workspace_and_caido_persistence(session)
     await _sanitize_sandbox_browser_environment(session)
     await _patch_sandbox_arjun(session)
     return client, session
+
+
+async def _setup_workspace_and_caido_persistence(session: Any) -> None:
+    """Ensure /workspace is writable, restore prior Caido DB on resume, and keep syncing."""
+    if not (hasattr(session, "exec") and callable(session.exec)):
+        return
+    script = (
+        "sudo mkdir -p /workspace/.metis 2>/dev/null "
+        "|| mkdir -p /workspace/.metis 2>/dev/null || true\n"
+        "sudo chown pentester:pentester /workspace /workspace/.metis 2>/dev/null || true\n"
+        "sudo chmod a+rwx /workspace /workspace/.metis 2>/dev/null || true\n"
+        "if [ -s /workspace/.metis/caido-data.tar ]; then\n"
+        "  rm -rf /tmp/caido-restore && mkdir -p /tmp/caido-restore\n"
+        "  tar -xf /workspace/.metis/caido-data.tar -C /tmp/caido-restore 2>/dev/null || true\n"
+        '  if [ -n "$(ls -A /tmp/caido-restore 2>/dev/null)" ]; then\n'
+        "    sudo pkill -STOP -f caido-supervisor.sh 2>/dev/null || true\n"
+        "    sudo pkill -9 -x caido-cli 2>/dev/null || true\n"
+        "    sleep 0.2\n"
+        "    sudo rm -rf /home/pentester/.local/share/caido\n"
+        "    sudo mkdir -p /home/pentester/.local/share/caido\n"
+        "    sudo cp -a /tmp/caido-restore/. /home/pentester/.local/share/caido/\n"
+        "    sudo find /home/pentester/.local/share/caido -type f -name '*.db-shm' "
+        "-delete 2>/dev/null || true\n"
+        "    sudo chown -R pentester:pentester /home/pentester/.local/share/caido "
+        "2>/dev/null || true\n"
+        "    sudo pkill -CONT -f caido-supervisor.sh 2>/dev/null || true\n"
+        "    for i in $(seq 1 30); do\n"
+        "      code=\"$(curl -s -o /dev/null -w '%{http_code}' --noproxy '*' -m 2 "
+        'http://127.0.0.1:48080/graphql 2>/dev/null || true)"\n'
+        '      if [ "$code" = "200" ] || [ "$code" = "400" ]; then break; fi\n'
+        "      sleep 0.5\n"
+        "    done\n"
+        "  fi\n"
+        "  rm -rf /tmp/caido-restore\n"
+        "fi\n"
+        "if [ ! -f /tmp/.caido_sync.pid ] || "
+        '! kill -0 "$(cat /tmp/.caido_sync.pid 2>/dev/null)" 2>/dev/null; then\n'
+        "  nohup bash -c 'echo $$ > /tmp/.caido_sync.pid; while true; do sleep 5; "
+        "if [ -d /home/pentester/.local/share/caido ] && [ -w /workspace ]; then "
+        'mkdir -p /workspace/.metis && tar --exclude="*.db-shm" '
+        "-cf /workspace/.metis/caido-data.tar.tmp -C /home/pentester/.local/share/caido . "
+        "2>/dev/null && mv -f /workspace/.metis/caido-data.tar.tmp "
+        "/workspace/.metis/caido-data.tar 2>/dev/null; fi; done' >/dev/null 2>&1 &\n"
+        "fi\n"
+    )
+    try:
+        await session.exec("sh", "-c", script, timeout=45)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("Workspace/Caido persistence setup skipped or partial: %s", exc)
 
 
 async def _sanitize_sandbox_browser_environment(session: Any) -> None:

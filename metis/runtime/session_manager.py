@@ -72,6 +72,7 @@ def _caido_supervisor_env() -> dict[str, str]:
             forwarded[name] = value
     return forwarded
 
+
 # In-container noVNC gateway port for interactive browser access.
 _CONTAINER_NOVNC_PORT = 6080
 
@@ -123,13 +124,26 @@ def _host_identity_env() -> dict[str, str]:
     return {"METIS_HOST_UID": uid, "METIS_HOST_GID": gid}
 
 
-def build_bind_mounts(local_sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def build_bind_mounts(
+    local_sources: list[dict[str, Any]],
+    *,
+    workspace_dir: Path | None = None,
+) -> list[dict[str, Any]]:
     bind_mounts: list[dict[str, Any]] = []
+    ws_resolved: Path | None = None
+    if workspace_dir is not None:
+        ws_resolved = Path(workspace_dir).expanduser().resolve()
+        ws_resolved.mkdir(parents=True, exist_ok=True)
+        bind_mounts.append(
+            {"source": str(ws_resolved), "target": _WORKSPACE_ROOT, "read_only": False}
+        )
     for src in local_sources:
         ws_subdir = src.get("workspace_subdir") or ""
         host_path = src.get("source_path") or ""
         if not ws_subdir or not host_path:
             continue
+        if ws_resolved is not None:
+            (ws_resolved / str(ws_subdir).strip("/")).mkdir(parents=True, exist_ok=True)
         resolved = Path(host_path).expanduser().resolve()
         target = f"{_WORKSPACE_ROOT}/{ws_subdir}"
         read_only = bool(src.get("read_only"))
@@ -331,13 +345,17 @@ async def create_or_reuse(  # noqa: PLR0915
     image: str,
     local_sources: list[dict[str, Any]],
     extra_files: list[dict[str, Any]] | Awaitable[list[dict[str, Any]] | None] | None = None,
+    workspace_dir: Path | None = None,
     status_sink: StatusSink | None = None,
     defer: bool = False,
 ) -> dict[str, Any]:
     """Return the existing session bundle for ``scan_id`` or create a new one.
 
     Each ``local_sources`` entry exposes its host ``source_path`` at
-    ``/workspace/<workspace_subdir>`` inside the container.
+    ``/workspace/<workspace_subdir>`` inside the container. When
+    ``workspace_dir`` is supplied and the backend supports bind mounts, it is
+    bind-mounted at ``/workspace`` so all scripts, wordlists, artifacts, and
+    synced Caido state survive container exit and terminal closure.
 
     Each ``extra_files`` entry (``{"workspace_path": "/workspace/<rel>",
     "content": bytes | str}``) lands as a regular, agent-writable file at its
@@ -360,7 +378,7 @@ async def create_or_reuse(  # noqa: PLR0915
     backend = get_backend(backend_name)
 
     if backend_supports_bind_mounts(backend_name):
-        bind_mounts = build_bind_mounts(local_sources)
+        bind_mounts = build_bind_mounts(local_sources, workspace_dir=workspace_dir)
         entries: dict[str | Path, BaseEntry] = {}
     else:
         bind_mounts = []
@@ -475,6 +493,7 @@ async def create_or_reuse(  # noqa: PLR0915
             "caido_client": CaidoBootstrapHandle(
                 asyncio.create_task(_caido_when_up(), name=f"caido-bootstrap-{scan_id}")
             ),
+            "persist_workspace": workspace_dir is not None,
         }
         _SESSION_CACHE[scan_id] = bundle
         logger.info("Sandbox session for scan %s deferred and cached", scan_id)
@@ -490,6 +509,7 @@ async def create_or_reuse(  # noqa: PLR0915
         "client": client,
         "session": session,
         "caido_client": caido_client,
+        "persist_workspace": workspace_dir is not None,
     }
     _SESSION_CACHE[scan_id] = bundle
     logger.info("Sandbox session for scan %s ready and cached", scan_id)
@@ -524,6 +544,26 @@ async def _discard_session(client: Any, session: Any) -> None:
         logger.warning("Discarding a half-started sandbox session failed", exc_info=True)
 
 
+async def _flush_caido_state(session: Any) -> None:
+    """Best-effort final flush of in-container Caido data into /workspace/.metis/caido-data.tar."""
+    if getattr(session, "pending", False):
+        return
+    cmd = (
+        "if [ -d /home/pentester/.local/share/caido ] && [ -w /workspace ]; then "
+        "mkdir -p /workspace/.metis && "
+        "tar --exclude='*.db-shm' -cf /workspace/.metis/caido-data.tar.tmp "
+        "-C /home/pentester/.local/share/caido . 2>/dev/null && "
+        "mv -f /workspace/.metis/caido-data.tar.tmp /workspace/.metis/caido-data.tar "
+        "2>/dev/null; "
+        "fi"
+    )
+    try:
+        if hasattr(session, "exec") and callable(session.exec):
+            await session.exec("sh", "-c", cmd, timeout=15)
+    except Exception:  # noqa: BLE001
+        logger.debug("Final Caido state flush on cleanup failed", exc_info=True)
+
+
 async def cleanup(scan_id: str) -> None:
     """Tear down ``scan_id``'s container and drop its cache entry.
 
@@ -536,6 +576,10 @@ async def cleanup(scan_id: str) -> None:
     if bundle is None:
         logger.debug("cleanup(%s): no cached session", scan_id)
         return
+
+    if bundle.get("persist_workspace"):
+        with contextlib.suppress(Exception):
+            await _flush_caido_state(bundle["session"])
 
     caido_client = bundle.get("caido_client")
     if caido_client is not None:
@@ -560,6 +604,7 @@ async def cleanup(scan_id: str) -> None:
             docker_client.close()
         except Exception:  # noqa: BLE001
             logger.debug("cleanup(%s): docker_client.close() raised", scan_id, exc_info=True)
+
 
 async def resolve_novnc_url(session: Any) -> str:
     """Resolve the host-accessible URL for the interactive noVNC browser gateway."""

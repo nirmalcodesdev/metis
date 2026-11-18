@@ -21,10 +21,17 @@ script, or chain narrative, so a report filed under a valid class that
 
 from __future__ import annotations
 
+import json
+import logging
 import re
+import tempfile
 import threading
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
+
+
+logger = logging.getLogger(__name__)
 
 
 # Finding classes rejected as standalone findings. The techniques themselves
@@ -97,6 +104,68 @@ class CandidateRegistry:
         self._candidates: dict[str, dict[str, Any]] = {}
         self._counter = 0
         self._lock = threading.Lock()
+        self._path: Path | None = None
+
+    def _persist_locked(self) -> None:
+        """Mirror the candidate registry to disk. Callers must hold ``self._lock``."""
+        path = self._path
+        if path is None:
+            return
+        try:
+            payload = json.dumps(
+                {"counter": self._counter, "candidates": self._candidates},
+                ensure_ascii=False,
+                default=str,
+            )
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=str(path.parent),
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                tmp.write(payload)
+                tmp_path = Path(tmp.name)
+            tmp_path.replace(path)
+        except OSError:
+            logger.exception("candidates persist to %s failed", path)
+
+    def hydrate_from_disk(self, state_dir: Path) -> None:
+        """Point this registry at ``state_dir/candidates.json`` and load existing entries."""
+        with self._lock:
+            self._path = state_dir / "candidates.json"
+            self._candidates.clear()
+            self._counter = 0
+            if not self._path.exists():
+                return
+            try:
+                data = json.loads(self._path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                logger.exception(
+                    "candidates.json at %s is unreadable; starting empty",
+                    self._path,
+                )
+                return
+            if not isinstance(data, dict):
+                return
+            raw_candidates = data.get("candidates")
+            if isinstance(raw_candidates, dict):
+                for cid, entry in raw_candidates.items():
+                    if isinstance(cid, str) and isinstance(entry, dict):
+                        self._candidates[cid] = entry
+            elif isinstance(raw_candidates, list):
+                for entry in raw_candidates:
+                    if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+                        self._candidates[entry["id"]] = entry
+            counter = data.get("counter")
+            if isinstance(counter, int) and counter >= 0:
+                self._counter = counter
+            for cid in self._candidates:
+                match = re.match(r"^cand-(\d+)$", cid)
+                if match:
+                    self._counter = max(self._counter, int(match.group(1)))
 
     def submit(
         self,
@@ -122,6 +191,7 @@ class CandidateRegistry:
                 "settled_at": None,
             }
             self._candidates[candidate_id] = candidate
+            self._persist_locked()
             return candidate
 
     def get(self, candidate_id: str) -> dict[str, Any] | None:
@@ -132,10 +202,11 @@ class CandidateRegistry:
         """Record that a spawned validation agent is working on the candidate."""
         with self._lock:
             candidate = self._candidates.get(candidate_id.strip())
-        if candidate is None:
-            return
-        if validator_id and validator_id not in candidate["validators"]:
-            candidate["validators"].append(validator_id)
+            if candidate is None:
+                return
+            if validator_id and validator_id not in candidate["validators"]:
+                candidate["validators"].append(validator_id)
+                self._persist_locked()
 
     def mark_filed(self, candidate_id: str, report_id: str, validator_id: str | None) -> bool:
         """Settle a candidate as ``filed``; return False when already settled."""
@@ -148,6 +219,7 @@ class CandidateRegistry:
             candidate["settled_at"] = datetime.now(UTC).isoformat()
             if validator_id and validator_id not in candidate["validators"]:
                 candidate["validators"].append(validator_id)
+            self._persist_locked()
             return True
 
     def mark_rejected(self, candidate_id: str, reason: str, validator_id: str | None) -> bool:
@@ -161,6 +233,7 @@ class CandidateRegistry:
             candidate["settled_at"] = datetime.now(UTC).isoformat()
             if validator_id and validator_id not in candidate["validators"]:
                 candidate["validators"].append(validator_id)
+            self._persist_locked()
             return True
 
     def record_corroboration(
@@ -169,17 +242,18 @@ class CandidateRegistry:
         """Record a second validator's independent confirmation of a filed candidate."""
         with self._lock:
             candidate = self._candidates.get(candidate_id.strip())
-        if candidate is None:
-            raise KeyError(candidate_id)
-        candidate["verdicts"].append(
-            {
-                "validator_id": validator_id,
-                "verdict": "corroborated",
-                "notes": notes,
-                "at": datetime.now(UTC).isoformat(),
-            }
-        )
-        return candidate
+            if candidate is None:
+                raise KeyError(candidate_id)
+            candidate["verdicts"].append(
+                {
+                    "validator_id": validator_id,
+                    "verdict": "corroborated",
+                    "notes": notes,
+                    "at": datetime.now(UTC).isoformat(),
+                }
+            )
+            self._persist_locked()
+            return candidate
 
     def any_unsettled(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -193,12 +267,18 @@ class CandidateRegistry:
         with self._lock:
             self._candidates.clear()
             self._counter = 0
+            self._path = None
 
     def serialize(self) -> list[dict[str, Any]]:
         return self.all()
 
 
 _global_candidate_registry: CandidateRegistry | None = None
+
+
+def hydrate_candidates_from_disk(state_dir: Path) -> None:
+    """Point the global candidate registry at ``state_dir/candidates.json`` and load entries."""
+    get_global_candidate_registry().hydrate_from_disk(state_dir)
 
 
 def get_global_candidate_registry() -> CandidateRegistry:

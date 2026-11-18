@@ -262,6 +262,8 @@ async def run_metis_scan(
     run_dir.mkdir(parents=True, exist_ok=True)
     state_dir = runtime_state_dir(run_dir)
     state_dir.mkdir(parents=True, exist_ok=True)
+    workspace_dir = run_dir / "workspace"
+    workspace_dir.mkdir(parents=True, exist_ok=True)
     teardown_logging = setup_scan_logging(run_dir)
     set_scan_id(scan_id)
 
@@ -316,6 +318,7 @@ async def run_metis_scan(
         coordinator.hunt_duration_seconds = float(hunt_duration_s)
 
     from metis.recon.surface import hydrate_surface_from_disk
+    from metis.report.candidates import hydrate_candidates_from_disk
     from metis.tools.callbacks.tools import (
         hydrate_callbacks_from_disk,
         set_callback_targets,
@@ -337,6 +340,7 @@ async def run_metis_scan(
     hydrate_principals_from_disk(state_dir)
     hydrate_primitives_from_disk(state_dir)
     hydrate_surface_from_disk(state_dir)
+    hydrate_candidates_from_disk(state_dir)
     set_callback_targets(scan_config.get("targets") or [])
     hydrate_callbacks_from_disk(state_dir)
 
@@ -350,7 +354,10 @@ async def run_metis_scan(
             register_tri_profiles,
         )
 
-        profiles_dir = Path("/workspace/.metis/profiles")
+        host_profiles_dir = workspace_dir / ".metis" / "profiles"
+        profiles_dir = (
+            host_profiles_dir if host_profiles_dir.exists() else Path("/workspace/.metis/profiles")
+        )
         p_a = profiles_dir / "user_a" / "state.json"
         p_b = profiles_dir / "user_b" / "state.json"
         if p_a.exists() and p_b.exists():
@@ -459,6 +466,7 @@ async def run_metis_scan(
         image=image,
         local_sources=local_sources or [],
         extra_files=extra_files,
+        workspace_dir=workspace_dir,
         status_sink=status_sink,
     )
     report("Waiting for the first model response")

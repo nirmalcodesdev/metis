@@ -21,6 +21,7 @@ from metis.core.agents import AgentCoordinator
 from metis.report.candidates import (
     class_rejection_reason,
     get_global_candidate_registry,
+    hydrate_candidates_from_disk,
 )
 from metis.report.state import ReportState, set_global_report_state
 from metis.tools.agents_graph.tools import agent_finish
@@ -757,3 +758,30 @@ def test_factory_role_split_matrix() -> None:
     assert "create_vulnerability_report" not in coordinator
     assert "submit_vulnerability_candidate" not in coordinator
     assert "reject_finding_candidate" not in coordinator
+
+
+def test_candidate_registry_persists_and_hydrates_from_disk(tmp_path: Path) -> None:
+    state_dir = tmp_path / ".metis-state"
+    hydrate_candidates_from_disk(state_dir)
+    registry = get_global_candidate_registry()
+    cand = registry.submit(
+        finder_id="worker-1",
+        finder_name="SSRF Solver",
+        payload={"title": "SSRF", "finding_class": "ssrf"},
+    )
+    assert registry.mark_filed(cand["id"], "vuln-0001", "val-1") is True
+
+    registry.reset()
+    assert registry.all() == []
+
+    hydrate_candidates_from_disk(state_dir)
+    restored = registry.get(cand["id"])
+    assert restored is not None
+    assert restored["status"] == "filed"
+    assert restored["report_id"] == "vuln-0001"
+    next_cand = registry.submit(
+        finder_id="worker-2",
+        finder_name="IDOR Solver",
+        payload={"title": "IDOR", "finding_class": "idor_bola"},
+    )
+    assert next_cand["id"] == "cand-0002"
