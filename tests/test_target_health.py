@@ -61,8 +61,11 @@ async def test_coordinator_target_outage_hold_and_resume() -> None:
     coord.parent_of["coord1"] = "root"
     coord.metadata["coord1"] = {"role": "coordinator"}
     coord.parent_of["solver1"] = "coord1"
-    coord.metadata["solver1"] = {"role": "solver"}
+    coord.metadata["solver1"] = {"role": "solver", "task": "Test http://127.0.0.1:1/api"}
     coord.statuses["solver1"] = "running"
+    coord.parent_of["solver2"] = "coord1"
+    coord.metadata["solver2"] = {"role": "solver", "task": "Test http://127.0.0.1:2/admin"}
+    coord.statuses["solver2"] = "running"
 
     await coord.trigger_target_outage_pause(
         "http://127.0.0.1:1",
@@ -74,12 +77,13 @@ async def test_coordinator_target_outage_hold_and_resume() -> None:
         assert coord.is_target_outage_paused_for("root") is False
         assert coord.is_target_outage_paused_for("coord1") is False
         assert coord.is_target_outage_paused_for("solver1") is True
+        assert coord.is_target_outage_paused_for("solver2") is False
 
         waiter = asyncio.create_task(coord.wait_for_target_outage_resume("solver1"))
         await asyncio.sleep(0.02)
         assert not waiter.done()
 
-        await coord.resume_target_outage()
+        await coord.resume_target_outage("http://127.0.0.1:1")
         await asyncio.wait_for(waiter, timeout=1.0)
         assert coord.target_outage_paused is False
     finally:

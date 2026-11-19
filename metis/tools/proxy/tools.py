@@ -811,7 +811,7 @@ async def _record_replay_liveness(ctx: RunContextWrapper, replay: dict[str, Any]
         if is_valid_http:
             await monitor.record_success(origin, status_code=status_code)
             if getattr(coordinator, "target_outage_paused", False):
-                await coordinator.resume_target_outage()
+                await coordinator.resume_target_outage(origin)
             return False
         state, newly_unresponsive = await monitor.record_failure(
             origin,

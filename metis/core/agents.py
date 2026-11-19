@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -13,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from metis.core.health import TargetHealthMonitor
+from metis.core.health import TargetHealthMonitor, normalize_origin
 from metis.core.sessions import session_write_lock
 
 
@@ -83,10 +84,9 @@ class AgentCoordinator:
         self._reserve_stopped = False
         self._budget_paused = False
         self._operator_paused = False
-        self._target_outage_paused = False
-        self._target_outage_event = asyncio.Event()
-        self._target_outage_event.set()
-        self._outage_probe_task: asyncio.Task[None] | None = None
+        self._paused_origins: set[str] = set()
+        self._origin_outage_events: dict[str, asyncio.Event] = {}
+        self._origin_probe_tasks: dict[str, asyncio.Task[None]] = {}
         self.health_monitor = TargetHealthMonitor()
         self._resume_epoch = 0
         self._budget_policy: BudgetPolicy = "stop"
@@ -118,9 +118,11 @@ class AgentCoordinator:
 
     def mark_shutting_down(self) -> None:
         self.is_shutting_down = True
-        self._target_outage_event.set()
-        if self._outage_probe_task is not None and not self._outage_probe_task.done():
-            self._outage_probe_task.cancel()
+        for ev in self._origin_outage_events.values():
+            ev.set()
+        for task in self._origin_probe_tasks.values():
+            if not task.done():
+                task.cancel()
 
     @property
     def budget_stopped(self) -> bool:
@@ -130,7 +132,8 @@ class AgentCoordinator:
         """Signal a scan-wide budget stop and wake every parked agent so it exits."""
         async with self._lock:
             self._budget_stopped = True
-            self._target_outage_event.set()
+            for ev in self._origin_outage_events.values():
+                ev.set()
             for runtime in self.runtimes.values():
                 runtime.wake.set()
 
@@ -148,7 +151,7 @@ class AgentCoordinator:
 
     @property
     def target_outage_paused(self) -> bool:
-        return self._target_outage_paused
+        return bool(self._paused_origins)
 
     def is_solver_agent(self, agent_id: str) -> bool:
         """Return True when ``agent_id`` is a non-root solver worker."""
@@ -157,9 +160,33 @@ class AgentCoordinator:
         role = str((self.metadata.get(agent_id) or {}).get("role") or "").strip().lower()
         return role == "solver"
 
+    def _solver_target_origins(self, agent_id: str) -> set[str]:
+        """Extract normalized HTTP origins referenced in the solver's metadata/task."""
+        meta = self.metadata.get(agent_id) or {}
+        origins: set[str] = set()
+        explicit = meta.get("target_origin")
+        if isinstance(explicit, str) and explicit.strip():
+            origins.add(normalize_origin(explicit))
+        task = str(meta.get("task") or "")
+        for match in re.findall(r"https?://[^\s'\"`<>)]+", task):
+            norm = normalize_origin(match)
+            if norm:
+                origins.add(norm)
+        return origins
+
+    def _matching_paused_origins(self, agent_id: str) -> set[str]:
+        if not self._paused_origins or not self.is_solver_agent(agent_id):
+            return set()
+        solver_origins = self._solver_target_origins(agent_id)
+        if solver_origins:
+            return solver_origins & self._paused_origins
+        if len(self._paused_origins) == 1:
+            return set(self._paused_origins)
+        return set()
+
     def is_target_outage_paused_for(self, agent_id: str) -> bool:
-        """Return True if target outage hold is active and applies to ``agent_id``."""
-        return self._target_outage_paused and self.is_solver_agent(agent_id)
+        """Return True if target outage hold is active for ``agent_id``'s target origin."""
+        return bool(self._matching_paused_origins(agent_id))
 
     async def trigger_target_outage_pause(
         self,
@@ -168,41 +195,58 @@ class AgentCoordinator:
         probe_interval: float = 5.0,
         recovery_window: float = 30.0,
     ) -> None:
-        """Hold solver turns on target outage and probe for recovery in the background."""
+        """Hold solver turns targeting ``origin`` and probe for recovery in the background."""
+        key = normalize_origin(origin) or "_default"
         async with self._lock:
-            if self._target_outage_paused:
+            if key in self._paused_origins:
                 return
-            self._target_outage_paused = True
-            self._target_outage_event.clear()
-        logger.warning("target outage hold activated for %s", origin)
+            self._paused_origins.add(key)
+            ev = self._origin_outage_events.setdefault(key, asyncio.Event())
+            ev.clear()
+        logger.warning("target outage hold activated for %s", key)
 
-        if self._outage_probe_task is None or self._outage_probe_task.done():
-            self._outage_probe_task = asyncio.create_task(
+        existing = self._origin_probe_tasks.get(key)
+        if existing is None or existing.done():
+            self._origin_probe_tasks[key] = asyncio.create_task(
                 self._probe_target_recovery(
-                    origin,
+                    key,
                     probe_interval=probe_interval,
                     recovery_window=recovery_window,
                 )
             )
 
-    async def resume_target_outage(self) -> None:
-        """Lift target outage hold and wake all held solver workers."""
+    async def resume_target_outage(self, origin: str | None = None) -> None:
+        """Lift target outage hold for ``origin`` (or all origins when None) and wake solvers."""
         async with self._lock:
-            if not self._target_outage_paused:
+            if not self._paused_origins:
                 return
-            self._target_outage_paused = False
-            self._target_outage_event.set()
+            if origin is None:
+                keys = list(self._paused_origins)
+                self._paused_origins.clear()
+            else:
+                key = normalize_origin(origin) or "_default"
+                if key not in self._paused_origins:
+                    return
+                self._paused_origins.discard(key)
+                keys = [key]
+            for key in keys:
+                ev = self._origin_outage_events.get(key)
+                if ev is not None:
+                    ev.set()
             for runtime in self.runtimes.values():
                 runtime.wake.set()
-        logger.info("target outage hold lifted; solvers resumed")
+        logger.info("target outage hold lifted for %s; solvers resumed", keys)
 
     async def wait_for_target_outage_resume(self, agent_id: str) -> None:
-        """Block a solver while target outage hold is active without consuming LLM tokens."""
-        while self._target_outage_paused and not self._budget_stopped and not self.is_shutting_down:
-            if self.statuses.get(agent_id) in ("stopped", "completed", "failed"):
+        """Block a solver while its target origin outage hold is active (0 LLM tokens)."""
+        while not self._budget_stopped and not self.is_shutting_down:
+            matching = self._matching_paused_origins(agent_id)
+            if not matching or self.statuses.get(agent_id) in ("stopped", "completed", "failed"):
                 return
+            target_key = next(iter(matching))
+            ev = self._origin_outage_events.setdefault(target_key, asyncio.Event())
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
-            event_task = asyncio.create_task(self._target_outage_event.wait())
+            event_task = asyncio.create_task(ev.wait())
             wake_task = asyncio.create_task(runtime.wake.wait())
             try:
                 _, pending = await asyncio.wait(
@@ -224,20 +268,24 @@ class AgentCoordinator:
         probe_interval: float,
         recovery_window: float,
     ) -> None:
-        """Periodically probe ``origin``; resume solvers if it recovers, else alert root."""
+        """Periodically probe ``origin``; resume its solvers if it recovers, else alert root."""
         deadline = time.monotonic() + max(0.0, recovery_window)
-        while not self.is_shutting_down and not self._budget_stopped and self._target_outage_paused:
+        while (
+            not self.is_shutting_down
+            and not self._budget_stopped
+            and origin in self._paused_origins
+        ):
             await asyncio.sleep(max(0.1, probe_interval))
-            if not self.target_outage_paused or self.is_shutting_down:
+            if origin not in self._paused_origins or self.is_shutting_down:
                 return
             if await self.health_monitor.probe_liveness(origin):
-                await self.resume_target_outage()
+                await self.resume_target_outage(origin)
                 return
             if time.monotonic() >= deadline:
                 break
 
         root_id = next((aid for aid, pid in self.parent_of.items() if pid is None), None)
-        if root_id is not None and self._target_outage_paused:
+        if root_id is not None and origin in self._paused_origins:
             await self.send(
                 root_id,
                 {
@@ -246,8 +294,9 @@ class AgentCoordinator:
                     "priority": "high",
                     "content": (
                         f"[Target Outage Persistent] {origin} did not recover within "
-                        f"{int(recovery_window)}s. Solver workers remain held at 0 token cost; "
-                        "stop non-DoS solvers via stop_agent or finalize if DoS is confirmed."
+                        f"{int(recovery_window)}s. Solver workers targeting {origin} remain held "
+                        "at 0 token cost; stop non-DoS solvers via stop_agent or finalize if DoS "
+                        "is confirmed."
                     ),
                 },
             )
