@@ -783,12 +783,66 @@ async def repeat_request(
                 ensure_ascii=False,
                 default=str,
             )
-        return _format_replay_tool_result(replay)
+        target_unresponsive = await _record_replay_liveness(ctx, replay)
+        return _format_replay_tool_result(replay, target_unresponsive=target_unresponsive)
     except Exception as exc:  # noqa: BLE001
         return _err("repeat_request", exc)
 
 
-def _format_replay_tool_result(replay: dict[str, Any]) -> str:
+_REPLAY_LIVENESS_THRESHOLD = 5
+_REPLAY_LIVENESS_STATE: dict[int, dict[str, Any]] = {}
+
+
+async def _record_replay_liveness(ctx: RunContextWrapper, replay: dict[str, Any]) -> bool:
+    """Track consecutive zero-response proxy replays and notify root when target appears wedged."""
+    inner = ctx.context if isinstance(ctx.context, dict) else {}
+    coordinator = inner.get("coordinator")
+    agent_id = inner.get("agent_id")
+    key = id(coordinator) if coordinator is not None else 0
+    state = _REPLAY_LIVENESS_STATE.setdefault(key, {"streak": 0, "notified": False})
+
+    response = caido_api.parse_raw_response(replay.get("response_raw"))
+    status_code = int((response or {}).get("status_code") or 0)
+    if replay.get("status") == "DONE" and status_code > 0:
+        state["streak"] = 0
+        state["notified"] = False
+        return False
+
+    state["streak"] += 1
+    if state["streak"] < _REPLAY_LIVENESS_THRESHOLD:
+        return False
+
+    if not state["notified"] and coordinator is not None and hasattr(coordinator, "send"):
+        state["notified"] = True
+        parent_of = getattr(coordinator, "parent_of", None)
+        root_id = None
+        if isinstance(parent_of, dict):
+            for aid, pid in parent_of.items():
+                if pid is None:
+                    root_id = str(aid)
+                    break
+        if root_id is not None and root_id != agent_id:
+            await coordinator.send(
+                root_id,
+                {
+                    "from": str(agent_id or "proxy"),
+                    "type": "target_unresponsive",
+                    "priority": "high",
+                    "content": (
+                        f"[Target Unresponsive] {state['streak']} consecutive proxy replays failed "
+                        "with no HTTP response. Verify target liveness; if a DoS wedged the target, "
+                        "stop non-DoS sibling solvers via stop_agent to avoid burning budget."
+                    ),
+                },
+            )
+    return True
+
+
+def _format_replay_tool_result(
+    replay: dict[str, Any],
+    *,
+    target_unresponsive: bool = False,
+) -> str:
     response = caido_api.parse_raw_response(replay.get("response_raw"))
     payload: dict[str, Any] = {
         "success": replay["status"] == "DONE",
@@ -827,6 +881,12 @@ def _format_replay_tool_result(replay: dict[str, Any]) -> str:
             payload["runtime_anomalies"] = anom
     if replay.get("error"):
         payload["error"] = replay["error"]
+    if target_unresponsive:
+        payload["target_unresponsive_warning"] = True
+        payload["target_unresponsive_message"] = (
+            "Multiple consecutive requests received no HTTP response (status_code=0). "
+            "The target may be down or wedged from a DoS; avoid blind retries and check liveness."
+        )
     return json.dumps(payload, ensure_ascii=False, default=str)
 
 

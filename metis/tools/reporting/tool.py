@@ -1529,6 +1529,47 @@ def _caller_identity(ctx: RunContextWrapper) -> tuple[str | None, str | None]:
     return agent_id, agent_name
 
 
+async def _notify_root_if_dos_confirmed(
+    ctx: RunContextWrapper,
+    finding_class: str | None,
+    result: dict[str, Any],
+    title: str,
+    agent_id: str | None,
+) -> None:
+    """Alert the root coordinator when a DoS report is confirmed so unreachable solvers can be stopped."""
+    fc = str(finding_class or "").strip().lower()
+    if fc not in {"denial_of_service", "dos_availability"}:
+        return
+    inner = ctx.context if isinstance(ctx.context, dict) else {}
+    coordinator = inner.get("coordinator")
+    if coordinator is None or not hasattr(coordinator, "send"):
+        return
+    parent_of = getattr(coordinator, "parent_of", None)
+    root_id = None
+    if isinstance(parent_of, dict):
+        for aid, pid in parent_of.items():
+            if pid is None:
+                root_id = str(aid)
+                break
+    if root_id is None or root_id == agent_id:
+        return
+    report_id = result.get("report_id", "vuln-unknown")
+    await coordinator.send(
+        root_id,
+        {
+            "from": str(agent_id or "reporting"),
+            "type": "dos_confirmed_notice",
+            "priority": "high",
+            "content": (
+                f"[DoS Confirmed] Validated DoS report {report_id} ({title}) was filed. "
+                "If the target is now persistently unresponsive, immediately call stop_agent "
+                "on any non-DoS sibling solvers that cannot reach the target so they do not burn budget."
+            ),
+            "report_id": report_id,
+        },
+    )
+
+
 @function_tool(timeout=180, strict_mode=False)
 async def create_vulnerability_report(
     ctx: RunContextWrapper,
@@ -2129,6 +2170,14 @@ async def create_vulnerability_report(
         # Best-effort settlement: the report is already filed, so a raced
         # settlement only loses the lifecycle marker, not the evidence.
         registry.mark_filed(candidate_id, str(result.get("report_id")), agent_id)
+    if result.get("success"):
+        await _notify_root_if_dos_confirmed(
+            ctx=ctx,
+            finding_class=validation_gate.get("finding_class"),
+            result=result,
+            title=title,
+            agent_id=agent_id,
+        )
     hygiene_warning = _report_hygiene_warnings(
         impact=impact,
         poc_description=poc_description,

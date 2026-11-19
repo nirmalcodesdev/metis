@@ -286,6 +286,12 @@ async def submit_vulnerability_candidate(
         finding_class=finding_class,
         payload=payload,
     )
+    if str(finding_class_clean or "").lower() in {"denial_of_service", "dos_availability"}:
+        msg_content += (
+            "\n\n[DoS Circuit Breaker Alert] A Denial-of-Service candidate was submitted. "
+            "If the target is now persistently unresponsive, stop any non-DoS sibling solvers "
+            "via stop_agent so they do not burn turns polling a dead target."
+        )
     root_id = _root_agent_id(coordinator)
     parent_id = _parent_agent_id(coordinator, str(me), inner)
 
