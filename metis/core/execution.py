@@ -810,6 +810,10 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
         stream: Any = None
         pre_run_items: list[Any] = []
         try:
+            if coordinator.is_target_outage_paused_for(agent_id):
+                await coordinator.wait_for_target_outage_resume(agent_id)
+                if coordinator.statuses.get(agent_id) in ("stopped", "completed", "failed"):
+                    return None
             await coordinator.mark_running(agent_id)
             if session is not None:
                 max_images = context.get("max_context_images")
