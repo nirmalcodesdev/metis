@@ -56,6 +56,16 @@ where:
       control: 'the same probe rendered with securityLevel ''loose'', with htmlLabels forced on, or on a build without the sanitizer produces a live element and sets the marker, proving the probe payload can execute and the encoded output here is the hardened mode'
       basis: 'Mermaid docs, securityLevel: ''strict : ( default ) HTML tags in the text are encoded and click functionality is disabled''; skill:xss.md ''### 6. Rich-Text Editors, Markdown ASTs & Diagram Renderers'''
 
+  - situation: "the value is rendered by a different view than the one that stored it: an admin console, an email client, a PDF, or a partner embed"
+    mistake: "the writer's view encodes, and the second view is assumed to encode the same way because it uses the same template engine"
+    probe: "store the marker as user_b, then render it as an admin in the admin console AND in the transactional email, and read the DOM in both"
+    kill:
+      mechanism: 'Encoding is applied at each output context independently: the admin view and the email template each encode the stored value for their own context, so neither relies on the writer having encoded it.'
+      observation: 'The marker renders as text in both the admin DOM (innerHTML holds the escaped entity, __metis_xss undefined) and the email body, while the API JSON still carries the raw value, proving the value reached both views.'
+      control: 'The same stored value rendered by a view that skips encoding executes the marker in the browser or renders live markup in the email client, proving the payload is live and the encoding is the second view''s own.'
+      basis: 'OWASP XSS Prevention Cheat Sheet (encode at output, for the target context, at every sink); skill:xss rule 3'
+    classes: [xss, second_order]
+
 stages:
   - id: surface
     gate: {require: "sinks.count >= 1 and situation.matched >= 1"}
@@ -77,6 +87,7 @@ stages:
     reference: ["## Core Rules for the Agent"]
 
   - id: context
+    reference: ["## 1. Modern Syntactic Contexts & Non-Destructive Probes"]
     gate: {require: "profile.context_identified == true"}
     on_fail: back_to_fingerprint
     branches:
@@ -85,6 +96,8 @@ stages:
       - {when: "profile.context == 'dom_sink'", goto: ladder}
 
   - id: mxss
+    table_ref: fingerprints/sanitizers
+    reference: ["### 5. Mutation XSS (mXSS), Sanitizer Footguns & Parser Differentials"]
     gate: {require: "profile.namespace_confusion_tested == true"}
     on_fail: next_branch
     branches:
@@ -93,11 +106,19 @@ stages:
 
   - id: waf_bypass
     table_ref: fingerprints/wafs
+    # on_fail was `next_branch` with no branch table, which is a dead action: the
+    # runtime had nothing to take next, so a WAF that could not be classified
+    # left the class stranded at this stage instead of returning it to the
+    # fingerprint. `back_to_fingerprint` is the action that terminates the loop.
     gate: {require: "waf_family != null or waf_status != 403"}
-    on_fail: next_branch
-    reference: ["# WAF and 403 Bypass"]
+    on_fail: back_to_fingerprint
+    branches:
+      - {when: "waf_status != 403", goto: fingerprint}
+      - {when: "waf_family != null and waf_status == 403", goto: ladder}
+    reference: ["### Step 3: WAF Evasion & Payload Mutation"]
 
   - id: csti
+    reference: ["### 4. Client-Side Template Injection (CSTI)"]
     gate: {require: "profile.csti_tested == true"}
     on_fail: next_branch
     branches:
@@ -106,6 +127,7 @@ stages:
 
   - id: ladder
     table_ref: payloads/xss_ladders
+    reference: ["## 2. Modern Bug Bounty XSS Vectors"]
     gate: {require: "execution_marker_observed == true"}
     on_fail: next_ladder_rung
 
@@ -113,9 +135,10 @@ stages:
     mode: [dom_marker, oob_callback, console_event]
     gate: {require: "proof_artifact != null"}
     on_fail: DEMOTE_TO_SUSPECTED_NOT_FILED
-    reference: ["## Validation and Proof"]
+    reference: ["## 5. Verification Checklist Before Reporting"]
 
   - id: impact
+    reference: ["## 4. Exploitation & High-Impact Chaining"]
     ladder: [cookie_theft, ato_via_admin_bot, csrf_token_theft]
     gate: {require: "impact_step != null"}
     on_fail: FILE_AT_EXECUTION_ONLY

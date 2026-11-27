@@ -95,14 +95,38 @@ Gadget availability depends on package versions — enumerate `node_modules` in 
 - Pollution before `Object.freeze` on instance but not prototype
 - Pollution affecting newly created objects after merge
 
+> **Version cutoffs decide whether this class is worth any budget — check them in the bundle before
+> writing a payload.** The library names are the same as they were in 2020; the safe versions are not.
+> These are current as of 2026-11-27 (`fingerprints/pp_payload_shapes` carries the rows):
+>
+> | Sink | Still vulnerable | Fixed |
+> |---|---|---|
+> | `lodash` `merge`/`defaultsDeep` | `<4.17.21` | 4.17.21 for `merge` |
+> | `lodash` `unset`/`omit`/`pullAt` (array-path bypass) | 4.17.21 – 4.17.22 | **4.17.23** (CVE-2025-13465) |
+> | `lodash` array-path bypass, second class | through 4.17.23 | **4.18.1** (CVE-2026-2950) |
+> | `jQuery.extend(true, …)` | `<3.4.0` | 3.4.0 (CVE-2019-11358) |
+> | DOMPurify gadget (`CUSTOM_ELEMENT_HANDLING` via `Object.prototype`) | 3.0.1 – 3.3.3 | 3.3.4 (CVE-2026-41238) |
+>
+> So "it uses lodash" is not a finding and "lodash is patched" is not a kill: 4.18.1 is the current
+> floor, and a build on 4.17.21 is still exposed through `unset`/`omit`/`pullAt`. Read the version out
+> of the bundle (or a `package-lock`/source map) before spending requests.
+
 ## Testing Methodology
 
 1. **Identify merge points** — Search for extend/merge/defaults/deep copy on user-controlled objects
-2. **Baseline probe** — Inject benign pollution marker:
-   ```json
-   {"__proto__": {"pollutionCanary": "yes"}}
+2. **Baseline probe — use a getter, not a value** (this is the part most attempts get wrong):
+   ```js
+   // install the canary BEFORE the app merges anything
+   Object.defineProperty(Object.prototype, '__metis_canary', {
+     configurable: true,
+     get() { window.__metis_pp_hits = (window.__metis_pp_hits || 0) + 1; return 'CANARY'; },
+   });
    ```
-   Verify via response behavior, error messages, or follow-up request reading shared state
+   A plain `Object.prototype.x = 1` can be set by a merge on a *copy* and never be read, so you cannot
+   tell "pollution happened" from "pollution is unreachable". The getter only fires when the app reads
+   **through the prototype chain**, which is the actual precondition for a gadget. Read both:
+   - pollution happened: `({}).__metis_canary === 'CANARY'`
+   - pollution is reachable: `window.__metis_pp_hits > 0`
 3. **Shape variants** — Test `__proto__`, `constructor.prototype`, nested bracket notation
 4. **Channel matrix** — JSON body, query string, multipart, WebSocket for same endpoint
 5. **Gadget hunting (Node.js)** — Map polluted keys to sinks in dependency tree (ejs, pug, handlebars, child_process wrappers)

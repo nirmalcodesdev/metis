@@ -1,24 +1,74 @@
-# Server fingerprint table: the Server/X-Powered-By name and its parser
-# quirks that feed the differential and smuggling recipes.
-servers:
-  - name: nginx
-    markers: ["server: nginx", "nginx/*"]
-    quirks: "merge_slashes default on; dot-segment merge; $request_line smuggling CL.TE pairs"
-  - name: apache / httpd
-    markers: ["server: Apache"]
-    quirks: "mod_proxy TE.CL historically; AllowEncodedSlashes variations"
-  - name: express / node
-    markers: ["x-powered-by: Express"]
-    quirks: "malformed header tolerance; query parser extended mode (qs) pollution"
-  - name: tomcat / spring
-    markers: ["server: Apache-Coyote", "X-Application-Context"]
-    quirks: "semicolon path params (;jsessionid=) - ACL bypass classic"
-  - name: iis
-    markers: ["server: Microsoft-IIS"]
-    quirks: "unicode normalization; short-name enumeration (~1)"
-  - name: golang
-    markers: ["server: Go / X-Request-Id patterns"]
-    quirks: "strict header parsing; path.Clean behaviors"
-  - name: cloudflare workers / varnish / envoy
-    markers: ["cf-ray / x-varnish / x-envoy-*"]
-    quirks: "cache key normalization; h2 huffman/desync surfaces"
+# Server and header-precedence table: which component decides the host, which authorizes.
+#
+# The host rows answer one question as a probe PAIR: "which value does the routing
+# code see, and which does the authorization code see". Sending four unrelated
+# host headers and reading four unrelated responses answers nothing.
+#
+# Checked 2026-11-27.
+table: fingerprints/servers
+class: host_header
+kind: fingerprint
+checked: "2026-11-27"
+note: >-
+  A header that reflects is not a finding. The oracle is a poisoned message that
+  reaches a victim (a reset link with our host), a cache served to a second
+  client, or a state change read back. Reflection alone is the commonest false
+  positive in this class.
+source: "RFC 9110 §7.2 (Host) and §7.6.1 (forwarded); framework docs for Django ALLOWED_HOSTS, Rails, Spring, Express trust proxy, nginx proxy_pass (read 2026-11-27)"
+rows:
+  - id: host-baseline
+    when: "stage == baseline"
+    do: "send Host: <canary>.<our-domain> and read Location, absolute URLs in the body, and any reset email"
+    oracle: "the canary host appears in a link the app will send to a victim, or in a redirect Location"
+    control: "the same request with the correct Host returns links to the real host, proving the value is used and not merely echoed"
+    proves: "the app builds absolute URLs from the request host — the precondition for every row below"
+    source: "RFC 9110 §7.2: Host is the target authority; applications that build URLs from it trust an attacker-controlled value"
+  - id: x-forwarded-host
+    when: "stack == reverse_proxy"
+    do: "send X-Forwarded-Host: <canary> alongside a correct Host"
+    oracle: "the canary wins over Host in the generated absolute URL"
+    control: "sending X-Forwarded-Host with the SAME value as Host changes nothing, proving precedence rather than reflection"
+    proves: "the proxy passes XFH through and the app prefers it"
+    source: "RFC 9110 §7.6.1 (Forwarded); vendor X-Forwarded-Host convention"
+  - id: x-original-url
+    when: "stack == reverse_proxy"
+    do: "send X-Original-URL: /admin and X-Rewrite-URL: /admin against a path the ACL blocks"
+    oracle: "the admin route's body is returned for a request whose request-line path was blocked"
+    control: "the same header with a nonexistent path returns the normal 404, proving the header is read as a path"
+    proves: "path-based ACLs can be bypassed by a header the backend honours"
+    source: "framework- and proxy-specific behaviour; treat as configuration-dependent and mark UNVERIFIED per target"
+  - id: framework-allowlist
+    when: "stack == django or stack == rails or stack == spring or stack == express"
+    do: "send an unknown Host and read the error: Django raises DisallowedHost, Rails and Spring route to a default host, Express passes it through unless trust proxy is set"
+    oracle: "the framework either rejects the Host outright (a kill) or normalizes it into a generated URL (a finding path)"
+    control: "the correct Host produces the normal page on the same endpoint"
+    proves: "which framework control is active, which decides whether any host row below is worth sending"
+    source: "Django ALLOWED_HOSTS docs; Rails host authorization; Spring forwarded-header strategy; Express trust proxy"
+  - id: absolute-uri-line
+    when: "stack == any"
+    do: "send an absolute-form request line: GET http://<canary>/path HTTP/1.1 with Host: <real>"
+    oracle: "the app routes or generates links by the absolute-form authority"
+    control: "the same request in origin-form (path only) returns the normal page"
+    proves: "the server honours the request-target authority over Host"
+    source: "RFC 9112 §3.2.2 (absolute-form request target)"
+  - id: duplicate-host
+    when: "stack == any"
+    do: "send two Host headers with different values"
+    oracle: "one component uses the first and another the second, visible as a mismatch between routing and generated links"
+    control: "a single Host header produces consistent routing and links"
+    proves: "a host-header desync between two components — the semantic-confusion form of this class"
+    source: "RFC 9112 §3.2: a request with multiple Host fields is malformed; behaviour on receipt is implementation-defined"
+  - id: reset-link-poison
+    when: "stack == any and flow == password_reset"
+    do: "trigger a reset for our own account while sending the canary host, then read the delivered email"
+    oracle: "the reset link in the email points at the canary host"
+    control: "a reset triggered with the correct Host produces a link to the real host, proving the link is generated per request"
+    proves: "token theft by link — the high-severity form of host-header injection"
+    source: "RFC 9110 §7.2; skill:host_header impact section"
+  - id: cache-key-host
+    when: "stack == cdn"
+    do: "send the canary host to a cacheable page, then fetch the same path with the real host from a clean session"
+    oracle: "the clean fetch returns content built from the canary host"
+    control: "a cache-busted fetch returns the correct content, proving the cache is the vector"
+    proves: "host is unkeyed but read — cache poisoning through this class"
+    source: "RFC 9111 §4.1; skill:cache_poisoning"

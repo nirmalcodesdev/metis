@@ -1,0 +1,123 @@
+# Prototype-pollution source shapes, per parser (recipe prototype_pollution, stage `fingerprint`).
+#
+# The shape decides whether a nested key descends into a prototype at all: a
+# bracket-expanding query parser, a JSON deep-merge, and a flat urlencoded parser
+# produce three different answers for the same bytes. Read this before any gadget.
+#
+# Checked 2026-11-27.
+table: fingerprints/pp_payload_shapes
+class: prototype_pollution
+kind: fingerprint
+checked: "2026-11-27"
+note: >-
+  The canary must be a getter on Object.prototype, not a value: a merge onto a
+  copy can set a value the app never reads, and a reflected "__proto__" in the
+  response body is not pollution. The getter only fires when something reads
+  through the prototype chain, which is the precondition for every gadget.
+  A flat urlencoded parser keeps "a[b]" as one literal key and is not a source.
+source: "https://securitum.com/prototype-pollution-and-bypassing-client-side-html-sanitizers.html; https://portswigger.net/research/server-side-prototype-pollution; https://github.com/ljharb/qs (README: allowPrototypes default false); https://url.spec.whatwg.org/#concept-urlencoded-parser; RFC 8259 s7"
+rows:
+  - id: query-bracket-proto
+    when: "source == url_query and parser_family == qs_extended"
+    do: "?__proto__[polluted]=1 then ?constructor[prototype][polluted]=1 then ?a[__proto__][polluted]=1"
+    oracle: "in the page, ({}).polluted === '1' (or Object.prototype.polluted === '1') after load"
+    control: "?x=1 leaves ({}).polluted undefined on the same page, so the difference is the key shape and not the navigation"
+    proves: "the query parser expands bracket notation into object descent and does not block __proto__"
+    source: "https://github.com/ljharb/qs (README: allowPrototypes default false)"
+    checked: "2026-11-27"
+  - id: query-dot-proto
+    when: "source == url_query and parser_family == qs_allowDots"
+    do: "?__proto__.polluted=1 and ?constructor.prototype.polluted=1"
+    oracle: "({}).polluted === '1' in the page after load"
+    control: "?plain.value=1 sets a nested own property and reads back, proving dot nesting is on; a parser without allowDots keeps '__proto__.polluted' literal"
+    proves: "dots are expanded as path separators, so a filter that only blocks brackets is bypassed"
+    source: "https://github.com/ljharb/qs (README: allowDots)"
+    checked: "2026-11-27"
+  - id: json-proto-key
+    when: "source == json_body and sink == deep_merge"
+    do: "'{\"__proto__\":{\"polluted\":\"1\"}}' posted as application/json to a merge/settings endpoint"
+    oracle: "({}).polluted === '1' on a later request, or the app's own merge output shows the inherited key"
+    control: "'{\"theme\":{\"mode\":\"dark\"}}' to the same endpoint persists and reads back, proving the merge is observable at all"
+    proves: "JSON.parse produces an own '__proto__' key and the merge routine assigns through it"
+    source: "https://securitum.com/prototype-pollution-and-bypassing-client-side-html-sanitizers.html"
+    checked: "2026-11-27"
+  - id: json-constructor-path
+    when: "source == json_body and waf_blocks_proto == true"
+    do: "'{\"constructor\":{\"prototype\":{\"polluted\":\"1\"}}}'"
+    oracle: "({}).polluted === '1' although the literal __proto__ body returned 403"
+    control: "the same body with 'constructor' renamed to 'consx' leaves the prototype clean, proving the key is what carried it"
+    proves: "the bypass for a literal-string __proto__ filter; constructor.prototype reaches the same prototype"
+    source: "https://portswigger.net/research/server-side-prototype-pollution"
+    checked: "2026-11-27"
+  - id: json-unicode-escape
+    when: "source == json_body and waf_blocks_proto == true"
+    do: "'{\"\\u005f\\u005fproto\\u005f\\u005f\":{\"polluted\":\"1\"}}'"
+    oracle: "({}).polluted === '1' while the literal __proto__ body was blocked"
+    control: "'{\"\\u0074heme\":{\"mode\":\"dark\"}}' applies and reads back, proving escapes are decoded before keys exist"
+    proves: "a raw-byte WAF regex is not the merge's key; JSON unescaping happens first"
+    source: "RFC 8259 s7 (\\uXXXX escapes decode into member names)"
+    checked: "2026-11-27"
+  - id: form-bracket-constructor
+    when: "source == form_body and parser_family == qs_extended"
+    do: "constructor[prototype][canary]=yes as application/x-www-form-urlencoded"
+    oracle: "({}).canary === 'yes' after the request, or the merged settings show the inherited key"
+    control: "settings[notifications]=off on the same endpoint persists, proving the body parser is live and nested"
+    proves: "the form channel reaches the prototype even when the JSON channel is filtered"
+    source: "https://github.com/ljharb/qs (README: nested objects via brackets)"
+    checked: "2026-11-27"
+  - id: form-flat-not-a-source
+    when: "source == form_body and parser_family == urlencoded_flat"
+    do: "a[b]=c posted as application/x-www-form-urlencoded to a body-parser urlencoded endpoint with extended disabled, then read the parsed key back"
+    oracle: "the server sees the single literal key 'a[b]' (echo it in the response or a settings read), and ({}).b stays undefined"
+    control: "the same endpoint with extended enabled yields a nested object for the same bytes, proving the parser mode is what differs"
+    proves: "depth-0 urlencoded parsing is NOT a pollution source; do not file it as one"
+    source: "https://url.spec.whatwg.org/#concept-urlencoded-parser (flat name-value tuples; brackets stay literal)"
+    checked: "2026-11-27"
+  - id: canary-getter
+    when: "any"
+    do: "inject before app boot: Object.defineProperty(Object.prototype,'__metis_canary',{configurable:true,get(){window.__metis_pp_hits=(window.__metis_pp_hits||0)+1;return 'CANARY';}});"
+    oracle: "after the probe, ({}).__metis_canary === 'CANARY' AND window.__metis_pp_hits > 0"
+    control: "the same getter with a name the app never reads stays at 0 hits while the value canary reads back, separating 'polluted' from 'reachable'"
+    proves: "pollution happened AND something read through the prototype chain - the precondition for a gadget"
+    source: "ECMAScript Object.defineProperty get semantics; skill:prototype_pollution.md canary section"
+    checked: "2026-11-27"
+  - id: canary-value-readback
+    when: "any"
+    do: "Object.prototype.polluted='1' then read ({}).polluted in a fresh page context"
+    oracle: "({}).polluted === '1' in the same document after the merge ran"
+    control: "a page where only a copy was mutated returns undefined for ({}).polluted while the copy's own key reads back"
+    proves: "the write landed on Object.prototype and not on a local copy - the common false positive"
+    source: "https://securitum.com/prototype-pollution-and-bypassing-client-side-html-sanitizers.html"
+    checked: "2026-11-27"
+  - id: lodash-merge-version-gate
+    when: "sink == deep_merge and library == lodash"
+    do: "'{\"__proto__\":{\"polluted\":\"1\"}}' to the merge endpoint, then read ({}).polluted"
+    oracle: "({}).polluted === '1' means the installed lodash merge is below the fix; a clean read means it is 4.17.21 or the call uses a null-prototype target"
+    control: "an endpoint using a hand-rolled recursive assign on the same input pollutes, proving the payload shape is well formed"
+    proves: "lodash merge is fixed at 4.17.21, but 4.17.21-4.17.22 remain exposed via unset/omit/pullAt; full fix 4.18.1"
+    source: "https://github.com/advisories/GHSA-xxjr-mmjv-4gpg; https://github.com/advisories/GHSA-f23m-r3pf-42rh"
+    checked: "2026-11-27"
+  - id: jquery-extend-gate
+    when: "sink == deep_merge and library == jquery"
+    do: "$.extend(true,{},JSON.parse('{\"__proto__\":{\"polluted\":\"1\"}}')) against a page running jQuery below 3.4.0"
+    oracle: "({}).polluted === '1' in that page"
+    control: "the same page on jQuery 3.4.0 or later leaves the prototype clean, proving the version is the deciding factor"
+    proves: "the jQuery deep-extend source is dead at 3.4.0 and later; check the version before spending a payload"
+    source: "https://github.com/advisories/GHSA-6c3j-c64m-qhgq (CVE-2019-11358)"
+    checked: "2026-11-27"
+  - id: object-assign-not-a-source
+    when: "sink == shallow_assign"
+    do: "Object.assign({}, JSON.parse('{\"__proto__\":{\"x\":1}}')) then read ({}).x"
+    oracle: "({}).x stays undefined; the target's own shape may gain a prototype but Object.prototype does not"
+    control: "a recursive deep-merge on the same parsed input does set ({}).x, proving the payload is capable and the shallow call is the reason it failed"
+    proves: "Object.assign is NOT a pollution source; filing it is a false positive"
+    source: "ECMAScript Object.assign uses Set (which mutates the target's prototype, not Object.prototype); UNVERIFIED in-browser this run"
+    checked: "2026-11-27"
+  - id: echo-not-pollution
+    when: "any"
+    do: "POST the __proto__ body and read the raw JSON response body for the key, without executing anything in a page"
+    oracle: "the response echoes '__proto__' but no page evaluation of ({}).polluted returns '1' and the getter records 0 hits"
+    control: "the same body against a merge endpoint that does pollute records a getter hit, proving the echo path and the pollute path are distinguishable"
+    proves: "reflection is not pollution; this row kills the most common client-side PP false positive"
+    source: "skill:prototype_pollution.md False Positives; https://securitum.com/prototype-pollution-and-bypassing-client-side-html-sanitizers.html"
+    checked: "2026-11-27"

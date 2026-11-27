@@ -57,6 +57,16 @@ where:
       control: 'the same probe against an unpatched gadget build renders the injected outputFunctionName and returns the computed math string, or spawns through the injected `shell`, showing the trigger path observes gadget consumption'
       basis: 'CVE-2022-29078 (ejs outputFunctionName gadget); skill:prototype_pollution.md RCE Gadget Chains (version-dependent)'
 
+  - situation: "a merge runs in a worker, an export, or a cache warm-up, on a payload the API parsed hours earlier"
+    mistake: "the pollution is attempted against the request-time merge, but the durable merge happens later on the stored document"
+    probe: "store a document carrying __proto__ / constructor.prototype in a field we own, trigger the worker or export, then read a value that would only change if the prototype were polluted"
+    kill:
+      mechanism: 'Null-prototype targets and an own-property check in the merge: the worker merges into Object.create(null) or rejects __proto__/constructor/prototype keys, so a stored key cannot reach Object.prototype.'
+      observation: 'After the worker runs, the canary read through the prototype chain returns undefined and the merged output carries the crafted key as an own property instead of a prototype change.'
+      control: 'A worker using a recursive merge without the key check carries the pollution: the canary reads as the crafted value, proving the stored document reaches a vulnerable merge.'
+      basis: 'ECMAScript Object.assign and property assignment semantics; CWE-1321 (improperly controlled modification of object prototype attributes)'
+    classes: [pp, async]
+
 stages:
   - id: surface
     gate: {require: "sinks.count >= 1 and situation.matched >= 1"}

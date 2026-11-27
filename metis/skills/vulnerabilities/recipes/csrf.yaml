@@ -65,6 +65,16 @@ where:
       control: 'The same POST with Origin: https://<target-host> returns 200 and the state change is read back, proving the probe reaches the handler and only the origin check refused the null case.'
       basis: 'Fetch Standard: the Origin header serializes to null for an opaque origin (sandboxed iframe, data: URL); CWE-352.'
 
+  - situation: "a state change is reachable by a top-level GET navigation (unsubscribe, confirm, delete, one-click action)"
+    mistake: "the endpoint is guarded as if it were a POST, so SameSite=Lax permits the request because it is a top-level navigation"
+    probe: "load the action URL as a top-level navigation from a cross-site page (a link or location assignment), then read the account state afterwards"
+    kill:
+      mechanism: 'No state change on GET plus an unguessable per-request token on the confirmation step: the GET only renders a form, and the mutation requires a POST carrying a token bound to the session.'
+      observation: 'The GET renders a confirmation page and the account state is unchanged after loading it; the mutation endpoint returns 403 when posted without the token.'
+      control: 'The same GET on a legacy build performs the change (the state differs after loading), proving the navigation reaches a mutation when the split is absent.'
+      basis: 'RFC 9110 s9.2.1 (GET is safe and must not change state); SameSite=Lax sends cookies on top-level GET navigations by design'
+    classes: [csrf, medium]
+
 stages:
   - id: surface
     gate: {require: "routes.mutations >= 1 and situation.matched >= 1"}
@@ -72,12 +82,14 @@ stages:
     reference: ["# CSRF", "## Attack Surface"]
 
   - id: principals
+    scope: class
     gate: {require: "auth_pair.registered == true"}
     on_fail: switch_principal
     reference: ["### 1. Multi-Principal Token Binding Verification"]
 
   - id: matrix
     table_ref: csrf/defenses
+    scope: class
     gate: {require: "differential.complete == true"}
     on_fail: next_branch
     branches:
@@ -109,6 +121,7 @@ stages:
     reference: ["## Minimum Proof", "## Validation"]
 
   - id: impact
+    reference: ["## Impact"]
     ladder: [email_password_mfa_change, api_key_rotation, financial_transfer, login_csrf_takeover]
     gate: {require: "impact_step != null"}
     on_fail: FILE_AT_EXECUTION_ONLY

@@ -139,9 +139,31 @@ Cross-site request forgery abuses ambient authority (cookies, HTTP auth) across 
 
 ### SameSite Nuance
 
-- Lax-by-default cookies are sent on top-level cross-site GET but not POST
-- Exploit GET state changes and GET-based confirmation steps
-- Legacy or nonstandard clients may ignore SameSite; validate across browsers/devices
+> **The single most expensive false negative in this class: "it is `SameSite=Lax`, so a cross-site
+> POST cannot carry the cookie."** That is wrong for the first two minutes of a session's life.
+> Chromium's Lax+POST mitigation means **a cookie at most 2 minutes old IS sent on a top-level
+> cross-site POST** — the exception exists so that SSO redirect chains keep working, and it is
+> still shipping.
+>
+> Consequence for testing: a freshly set session cookie (just logged in, just registered, just came
+> back from SSO) is attackable by a cross-site POST for ~120 seconds. An agent that probes with an
+> old cookie and concludes "Lax blocks it" has produced a false negative on a live bug. **Test with
+> a cookie you minted seconds ago, and re-run the same attack past the two-minute mark** — the
+> difference between the two results is the proof.
+>
+> Source: [Chromium SameSite FAQ](https://www.chromium.org/updates/same-site/faq/) (Lax+POST
+> mitigation, read 2026-11-27); the `csrf/defenses` table carries the probe and its control.
+
+- `SameSite=Lax` cookies are sent on top-level cross-site **GET**, and on top-level cross-site
+  **POST within ~2 minutes of the cookie being set** (see above). Exploit GET state changes first —
+  they are not time-limited — then the POST window.
+- `SameSite=None` requires `Secure`; a `None` cookie sent over HTTP is dropped by the browser, which
+  reads as "CSRF not possible" and is really a transport misconfiguration.
+- `SameSite=Strict` still permits same-site requests from a sibling subdomain, so on a shared
+  registrable domain the attack becomes cross-origin-but-same-site. Check whether a sibling subdomain
+  hosts any user-content sink (an XSS there defeats `Strict` entirely).
+- Legacy or nonstandard clients may ignore SameSite; validate across browsers/devices rather than
+  assuming one engine's behaviour.
 
 ### Origin/Referer Obfuscation
 

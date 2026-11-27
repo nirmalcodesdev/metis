@@ -352,7 +352,7 @@ def _frontmatter_aliases() -> dict[str, str]:
     return aliases
 
 
-def normalize_skill_name(skill_name: str) -> str | None:
+def normalize_skill_name(skill_name: str) -> str | None:  # noqa: PLR0911 - one exit per resolution strategy
     """Normalize a skill name, resolving known aliases to canonical skill names."""
     if not isinstance(skill_name, str):
         return None
@@ -363,6 +363,32 @@ def normalize_skill_name(skill_name: str) -> str | None:
     available_keys = _get_all_skill_keys()
     if cleaned in available or cleaned in available_keys:
         return cleaned
+
+    # Separator drift: 35 skills declare a hyphenated ``name:`` in frontmatter
+    # (`mass-assignment`) while their file is underscored (`mass_assignment.md`),
+    # and the catalogue advertises the filename not the frontmatter. Nothing
+    # bridged the two, so `load_skill(["mass-assignment"])` — the spelling an
+    # agent reading the frontmatter would naturally use — resolved to nothing.
+    # Normalising the separator is safe because no two skills differ only by it.
+    def _variants(name: str) -> list[str]:
+        out = [name]
+        if "_" in name:
+            out.append(name.replace("_", "-"))
+        if "-" in name:
+            out.append(name.replace("-", "_"))
+        return out
+
+    for candidate in _variants(cleaned):
+        if candidate in available or candidate in available_keys:
+            return candidate
+        # category-qualified form: keep the category, vary only the leaf
+        if "/" in candidate:
+            category, leaf = candidate.rsplit("/", 1)
+            for leaf_variant in _variants(leaf):
+                qualified = f"{category}/{leaf_variant}"
+                if qualified in available_keys:
+                    return qualified
+
     bare = cleaned.split("/")[-1]
     for alias_map in (_frontmatter_aliases(), _SKILL_ALIASES):
         canonical = alias_map.get(bare)
@@ -536,6 +562,41 @@ def _candidate_skill_files(skill_name: str) -> list[Path]:
     return _bare_skill_files(skill_name)
 
 
+def _separator_variants(name: str) -> list[str]:
+    """Return the same skill name with the other word separator.
+
+    Skill files are snake_case on disk, but 35 of them declare a hyphenated
+    ``name:`` in frontmatter, so an agent that reads the frontmatter asks for
+    ``mass-assignment`` while the file is ``mass_assignment.md``. Nothing
+    bridged that, and the miss was silent: ``load_skills`` logs a warning and
+    returns nothing, so the agent proceeds without the playbook it requested.
+
+    Only the leaf changes; a category prefix is preserved.
+    """
+    def spellings(text: str) -> list[str]:
+        """The name plus its other-separator spelling (identity when neither)."""
+        found = [text]
+        if "_" in text:
+            found.append(text.replace("_", "-"))
+        if "-" in text:
+            found.append(text.replace("-", "_"))
+        return list(dict.fromkeys(found))
+
+    category, sep, leaf = name.partition("/")
+    if not sep:
+        return [v for v in spellings(name) if v != name]
+
+    # Either side may have drifted, and independently: `scan-modes/quick` drifts
+    # in the category only, `analysis/source-aware-whitebox` in the leaf only.
+    # Varying just one side silently produced no candidate in the other case.
+    out = [
+        f"{candidate_category}/{candidate_leaf}"
+        for candidate_category in spellings(category)
+        for candidate_leaf in spellings(leaf)
+    ]
+    return [v for v in dict.fromkeys(out) if v != name]
+
+
 def load_skills(skill_names: list[str], *, supports_images: bool = True) -> dict[str, str]:
     """Load skill markdown bodies (frontmatter stripped) by name.
 
@@ -550,8 +611,20 @@ def load_skills(skill_names: list[str], *, supports_images: bool = True) -> dict
 
     skill_content: dict[str, str] = {}
     for raw_skill_name in skill_names:
-        skill_name = normalize_skill_name(raw_skill_name) or raw_skill_name
+        requested = str(raw_skill_name).strip()
+        skill_name = normalize_skill_name(requested) or requested
         candidates = _candidate_skill_files(skill_name)
+        if not candidates:
+            # Separator drift, second chance: `normalize_skill_name` only knows
+            # the agent-facing skills, so internal categories
+            # (analysis/ scan_modes/ coordination/) would still miss a
+            # hyphen/underscore variant here. Retry the sibling spelling before
+            # declaring the skill missing.
+            for variant in _separator_variants(skill_name):
+                candidates = _candidate_skill_files(variant)
+                if candidates:
+                    skill_name = variant
+                    break
         if not candidates:
             logger.warning("Skill not found: %s", skill_name)
             continue

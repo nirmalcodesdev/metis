@@ -57,6 +57,16 @@ where:
       control: 'on a shell-form spawn the value `report;id` returns `uid=` output, and on a builder without grammar validation `--output=/tmp/x` is accepted and /tmp/x is created'
       basis: 'POSIX execve(2) performs no shell tokenization; skill:argument_injection.md False Positives (a delimiter that appears only in logging is not a control)'
 
+  - situation: "a background converter or report generator invokes an external tool with a filename or title a user stored earlier"
+    mistake: "the value was validated at upload time and is passed to argv verbatim by the worker, so the check and the sink are separated by a queue"
+    probe: "store a filename beginning with a dash (or containing a NUL-adjacent control character) in our own object, trigger the conversion or preview job, and read the job log or output artifact"
+    kill:
+      mechanism: 'Argument arrays with an explicit end-of-options marker: the worker passes the stored value as a single argv element after `--`, or the tool is invoked through an API that accepts a path list rather than a shell string, so a leading dash cannot become a flag.'
+      observation: 'The job output names the stored value as a literal path (the converter either reads our file or reports "no such file: -o/etc/x"), no new file appears at the path a flag would have written, and the argv the worker logged shows the value after `--`.'
+      control: 'The same stored value reaches a worker that builds a shell string and the flag applies (a file appears at the injected path, or the tool writes to a location we chose), proving that a leading dash is honoured when the marker is absent.'
+      basis: 'POSIX Utility Syntax Guidelines (the first `--` terminates option parsing, after which every element is an operand); skill:argument_injection'
+    classes: [argv, async]
+
 stages:
   - id: surface
     gate: {require: "sinks.count >= 1 and situation.matched >= 1"}
@@ -87,10 +97,14 @@ stages:
     reference: ["## Primitive 1: Option and Subcommand Injection"]
 
   - id: boundary_breakout
-    gate: {require: "differential.argv_split == true"}
+    # Gate = the boundary probes were sent; branch = whether argv was split.
+    # Gate and branch were the same expression, so the stage never distinguished
+    # "not split" from "not tried", and the config-file branch was unreachable.
+    gate: {require: "probes.boundary_probes_sent == true"}
     on_fail: next_branch
     branches:
       - {when: "differential.argv_split == true", goto: flag_ladder}
+      - {when: "differential.argv_split == false", goto: config_file_probe}
     reference: ["## Primitive 2: Argument-Boundary Breakout"]
 
   - id: config_file_probe

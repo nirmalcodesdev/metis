@@ -69,11 +69,16 @@ stages:
     ladder: [baseline_external_fetch, alternate_ip_forms, redirect_hop, userinfo_fragment_confusion, protocol_smuggling, cloud_metadata_targets, internal_service_enum, dns_rebinding]
     probes:
       ip_forms: ['2130706433', '0x7f000001', '017700000001', '[::ffff:127.0.0.1]', '127.0.0.1.nip.io']
-    gate: {require: "egress.internal_reach_confirmed == true"}
+    # Gate = the egress ladder was worked; branches = what each rung returned.
+    # Gating on internal_reach_confirmed made the branch table unreachable in
+    # both directions: before the gate there was no state to branch on, and
+    # after it the answer was already yes, so the blind and metadata rows could
+    # never be taken.
+    gate: {require: "probes.egress_rungs_sent == true"}
     on_fail: next_channel_rung
     branches:
       - {when: "channel.reflected == false", goto: blind_oast}
-      - {when: "egress.cloud_environment == true", goto: metadata}
+      - {when: "egress.cloud_environment == true and egress.metadata_reflected != true", goto: metadata}
       - {when: "egress.internal_reach_confirmed == true", goto: verify}
     reference: ["## 4. Defense Evasion & Allowlist Bypasses"]
 
@@ -107,7 +112,7 @@ stages:
     mode: [content_reflected, boolean_differential, timing_differential, oob_callback]
     gate: {require: "differential.confirmed == true or proof_artifact != null"}
     on_fail: DEMOTE_TO_SUSPECTED_NOT_FILED
-    reference: ["## Core Rules for the Agent", "## 6. Verification Checklist Before Reporting"]
+    reference: ["## Core Rules for the Agent", "## 7. Verification Checklist Before Reporting"]
 
   - id: impact
     ladder: [cloud_account_takeover_via_imds, localhost_rce_via_gopher, internal_microservice_pivot]

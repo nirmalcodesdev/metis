@@ -86,16 +86,41 @@ Open redirects enable phishing, OAuth/OIDC code and token theft, and allowlist b
 
 ### Allowlist Evasion
 
+> **Before any payload: the oracle is where the browser LANDS, not what the parameter accepts.**
+> You must resolve each candidate with the same WHATWG URL parser the browser uses, against the
+> redirect's own base, and read the resulting `origin`. A value that looks like it escapes and
+> resolves back on-origin is a **false positive**, and this class produces more of them than any
+> other. Measured in Chromium 159 (see `docs/research/client.md` §5 and the
+> `payloads/redirect_bypass_families` table):
+>
+> | Candidate | Resolves to | Verdict |
+> |---|---|---|
+> | `//evil.example` | `https://evil.example/` | **real** — scheme-relative |
+> | `/\evil.example` | `https://evil.example/` | **real** — a backslash is `/` in special URLs |
+> | `https://good.example@evil.example` | host `evil.example` | **real** — userinfo, not host |
+> | `https://evil.example#@good.example` | host `evil.example` | **real**, and it defeats a naive `endsWith('@good.example')` |
+> | `https://good.example.evil.example` | host `good.example.evil.example` | **real** — suffix match without the dot boundary |
+> | `https:evil.example` | `https://good.example/evil.example` | **NOT a finding** — stays on-origin |
+>
+> That last row is the one to internalise: relative-path confusion *stays on the allowed host* and
+> filing it is the standard way this class gets closed as invalid. Every family below is only a
+> bypass if the resolved origin is off-allowlist.
+
 **Common Mistakes**
 - Substring/regex contains checks: allows `trusted.com.evil.com`
 - Wildcards: `*.trusted.com` also matches `attacker.trusted.com.evil.net`
 - Missing scheme pinning: `data:`, `javascript:`, `file:`, `gopher:` accepted
-- Case/IDN drift between validator and browser
+- Checking the string instead of the parse: a `#` fragment (`evil#@good`) or userinfo (`evil@good`)
+  makes any `includes`/`endsWith` check pass while the browser goes to `evil`
+- Case/IDN drift between validator and browser; percent-encoded dots (`good%2eevil.example`) and
+  ideographic full stops (`good。<wbr>evil.example`-style) normalising to a dot after validation
 
 **Robust Validation**
-- Canonicalize with a single modern URL parser (WHATWG URL)
+- Canonicalize with a single modern URL parser (WHATWG URL) and compare the **parsed** `origin`
 - Compare exact scheme, hostname (post-IDNA), and an explicit allowlist with optional exact path prefixes
 - Require absolute HTTPS; reject protocol-relative `//` and unknown schemes
+- Strip `\t\r\n` and reject backslashes before parsing: in special-scheme URLs a backslash is a
+  path separator, so `/\evil.example` is `//evil.example`
 
 ### OAuth/OIDC/SAML
 

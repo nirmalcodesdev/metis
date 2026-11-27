@@ -65,6 +65,16 @@ where:
       control: 'a sibling endpoint of the same app (or the same endpoint with an admin principal) returns an extra key such as passwordHash carrying a `$2b$` value, showing the key-set diff detects raw-model serialization when it exists'
       basis: 'CWE-213 excessive data exposure; skill:mass_assignment.md section 4 (API over-exposure)'
 
+  - situation: "a write is applied by a job, an importer, or a webhook consumer rather than by the API route the schema validates"
+    mistake: "the API serialiser allowlists fields, but the worker maps the stored or inbound payload straight onto the model"
+    probe: "send a provider-shaped or CSV-shaped payload carrying a privileged field (role, tenant_id, email_verified, balance), let the worker apply it, then re-read the object after re-login"
+    kill:
+      mechanism: 'One allowlist enforced at the model boundary: the worker binds through the same explicit field list as the API (or the model rejects unknown keys), so a field the API would refuse cannot be written by the deferred path.'
+      observation: 'The privileged field is unchanged on a fresh GET after the worker runs, while the fields we are allowed to set did apply; the object shows no role or tenant change.'
+      control: 'A worker that spreads the payload onto the model sets the privileged field, visible on the fresh GET, proving the payload reaches the model and the absence above is the allowlist.'
+      basis: 'OWASP API3:2023 (mass assignment: bind only allowlisted fields, at every write path); CWE-915'
+    classes: [mass_assignment, async]
+
 stages:
   - id: surface
     gate: {require: "situation.matched >= 1 and routes.mutations >= 1"}
@@ -72,12 +82,14 @@ stages:
     reference: ["# Mass Assignment and API Over-Exposure Specialist Playbook", "## 1. High-Value Target Fields by Vulnerability Impact"]
 
   - id: principals
+    scope: class
     gate: {require: "auth_pair.registered == true"}
     on_fail: switch_principal
     reference: ["### Step 1: Client Schema & Interface Mining"]
 
   - id: matrix
     table_ref: objects/assignable_fields
+    scope: class
     gate: {require: "profile.schema_mined == true and probes.field_ladder_sent == true"}
     on_fail: next_branch
     branches:
@@ -99,6 +111,7 @@ stages:
     reference: ["### Step 5: Verification of Persisted State", "## 5. Verification Checklist Before Reporting"]
 
   - id: impact
+    reference: ["## 4. API Over-Exposure & Sensitive Data Harvesting"]
     ladder: [role_admin_grant, tier_elevation, tenant_ownership_seizure, verification_bypass, feature_flag_inversion]
     gate: {require: "impact_step != null"}
     on_fail: FILE_AT_EXECUTION_ONLY

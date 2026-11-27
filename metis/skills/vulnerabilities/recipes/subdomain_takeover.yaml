@@ -59,6 +59,16 @@ where:
       control: 'an artifact left from a removed binding has no matching TXT at the documented name and its host returns the provider''s unclaimed marker with 404, showing the correlation separates live bindings from stale artifacts'
       basis: 'GitHub Docs: Verifying your custom domain for GitHub Pages; skill:subdomain_takeover.md TXT/verification artifacts'
 
+  - situation: "a third-party service is referenced by a DNS record but the reference is to a resource that a different team still controls"
+    mistake: "the fingerprint matched a provider's generic 404 page, but the resource is an internal tenant that cannot be claimed"
+    probe: "resolve the record, read the provider's error body verbatim, and check whether the resource name corresponds to a tenant you can register — then stop before claiming anything you do not own"
+    kill:
+      mechanism: 'The dangling record points at a resource still provisioned in another account: the provider returns a tenant-specific response (a login page, an authorization error, an existing bucket denial) rather than its unclaimed-resource page.'
+      observation: 'The provider answers with an authorization or login response naming a tenant, not the "no such site/bucket/app" page, and a claim attempt on our own account is refused as already taken.'
+      control: 'A genuinely unclaimed name on the same provider returns the documented unclaimed-resource page and a claim attempt with our account succeeds, proving the fingerprint distinguishes the two states.'
+      basis: 'OWASP subdomain takeover guidance (fingerprint the provider error, confirm the resource is unclaimed, then claim with an account you own)'
+    classes: [takeover, dns]
+
 stages:
   - id: surface
     gate: {require: "sinks.count >= 1 and situation.matched >= 1"}
@@ -70,12 +80,16 @@ stages:
     ladder: [ct_log_enumeration, dns_resolution_sweep, cname_chain_graph, http_fingerprint, tls_san_check, provider_doc_check]
     probes:
       fingerprints: ['NoSuchBucket', 'Fastly error: unknown domain', 'No such app', 'The request could not be satisfied']
-    gate: {require: "channel.fingerprint_matched == true"}
+    # Gate = the fingerprints were collected; branches = which finding they
+    # produced. Gating on fingerprint_matched left the NS-delegation branch
+    # unreachable whenever the provider fingerprint did not match, which is
+    # precisely the NS case: there is no provider to fingerprint.
+    gate: {require: "probes.fingerprints_collected == true"}
     on_fail: next_channel_rung
     branches:
       - {when: "channel.orphaned_ns == true", goto: ns_claim}
-      - {when: "channel.fingerprint_matched == true", goto: provider_check}
-    reference: ["## DNS Indicators", "## HTTP Fingerprints"]
+      - {when: "channel.orphaned_ns != true and channel.fingerprint_matched == true", goto: provider_check}
+    reference: ["### DNS Indicators", "### HTTP Fingerprints"]
 
   - id: provider_check
     gate: {require: "probes.provider_claimability_checked == true"}

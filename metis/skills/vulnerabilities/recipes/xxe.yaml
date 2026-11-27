@@ -57,6 +57,16 @@ where:
       control: 'Against an edge that inspects only UTF-8, the UTF-16 request passes with no rule id while the backend parser resolves the entity and returns root:x:0:0:; that verdict mismatch proves the probe carries the payload past a UTF-8-only inspection layer.'
       basis: 'skill:xxe.md ''### 2. Autonomous WAF Evasion & XML Encoding Manipulation'' (parsers decode UTF-16 from the BOM while UTF-8-only inspection passes the stream); XML 1.0 Appendix F (autodetection of character encodings)'
 
+  - situation: "an XML document is accepted now and parsed later by an importer, a SAML validator, or an SVG/OOXML previewer"
+    mistake: "the upload endpoint only checks the content type, and the parser that eventually resolves entities is a different library with different defaults"
+    probe: "upload a document whose DOCTYPE declares an external entity pointing at our OAST host, then trigger the import, preview, or SSO validation and watch for the callback and the error text"
+    kill:
+      mechanism: 'The importer and previewer construct their parser with doctype and external-entity resolution disabled, and a DOCTYPE in the stored document is rejected at parse time.'
+      observation: 'No OAST callback arrives after the trigger, the stored document is either rejected with a DOCTYPE error or parsed with the entity left unresolved as text, and the job log shows no fetch attempt.'
+      control: 'A parser left on its defaults resolves the entity: the OAST host receives a request from the worker, or the entity expands into the output, proving the stored document reaches a resolving parser.'
+      basis: 'OWASP XML External Entity Prevention Cheat Sheet (disable DTDs on every parser, including previewers and importers); CWE-611'
+    classes: [xxe, async]
+
 stages:
   - id: surface
     gate: {require: "sinks.count >= 1 and situation.matched >= 1"}
@@ -87,17 +97,22 @@ stages:
     reference: ["### 2. Autonomous WAF Evasion & XML Encoding Manipulation"]
 
   - id: direct_channel
-    gate: {require: "differential.direct_disclosure == true"}
+    # Gate = the in-band probe was SENT; branch = whether it returned content.
+    # The old gate and branch were one expression, so a refused in-band probe
+    # never fell through to the error or OOB channel.
+    gate: {require: "probes.inband_entity_sent == true"}
     on_fail: next_branch
     branches:
       - {when: "differential.direct_disclosure == true", goto: ladder}
+      - {when: "differential.direct_disclosure == false", goto: error_channel}
     reference: ["### Direct"]
 
   - id: error_channel
-    gate: {require: "differential.error_leak == true"}
+    gate: {require: "probes.error_entity_sent == true"}
     on_fail: next_branch
     branches:
       - {when: "differential.error_leak == true", goto: ladder}
+      - {when: "differential.error_leak == false", goto: oob_channel}
     reference: ["### Error-Based"]
 
   - id: oob_channel

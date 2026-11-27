@@ -1,13 +1,97 @@
-# Impact ladders per class (§4.1 impact stage / §7.1 severity honesty).
-# Execution is not the finding; the ladder names what one more hop proves.
-rubrics:
-  xss: [cookie_theft, ato_via_admin_bot, csrf_token_theft, stored_admin_pivot]
-  sqli: [one_record_read, auth_table_read, db_superuser_hop, exec_rce]
-  ssrf: [internal_reach, cloud_metadata, iam_temp_credentials, secret_store_read]
-  idor: [cross_tenant_read_one_record, admin_impersonation, bulk_export_probe]
-  jwt: [forged_token_accepted, admin_read, admin_write]
-  open_redirect: [token_theft_via_oauth, csp_or_referrer_leak, ssrf_allowlist_bypass]
-  upload: [stored_xss, traversal_write, webshell_rce]
-  smuggling: [internal_route_reach, request_capture, cache_desync]
-  cache_poisoning: [stored_xss_via_cache, redirect_hijack, dos_bounded]
-  prototype_pollution: [dom_xss_gadget, server_side_rce_path, auth_bypass_gadget]
+# Impact ladders per class: what ONE MORE HOP would prove (recipe `impact` stage).
+#
+# Execution is not the finding. Each row names the rung, the probe that reaches
+# it, and the oracle that the rung is actually held - so an agent files at the
+# severity it can demonstrate rather than the severity it can imagine.
+#
+# Checked 2026-11-27.
+table: severity/rubrics
+class: impact
+kind: matrix
+checked: "2026-11-27"
+note: >-
+  A finding is filed at the highest rung the agent has EVIDENCE for, and the
+  report states the next rung as an available hop. Filing at an unproven rung is
+  the failure mode this table exists to stop; it is also what gets a report
+  closed as informational.
+source: "OWASP risk-rating methodology; METIS_MASTER_PLAN §3.5 proof-minimal objectives; CVSS v4.0 spec (impact metrics)"
+rows:
+  - id: xss-cookie-theft
+    when: "class == xss"
+    do: "read document.cookie in the injected context and compare with the session cookie's HttpOnly flag"
+    oracle: "the session cookie value appears in the attacker-readable string, proving HttpOnly is absent"
+    control: "a different, HttpOnly cookie is absent from the same string, proving the read is real and selective"
+    proves: "session theft by script — one rung above execution"
+    source: "OWASP session management cheat sheet: HttpOnly prevents script access"
+  - id: xss-admin-bot
+    when: "class == xss"
+    do: "store the payload in a field an admin views; observe the flag on the admin session via OOB telemetry"
+    oracle: "a callback carrying the admin session's marker arrives when the admin views the page"
+    control: "the same stored payload viewed by a non-admin does not produce that callback"
+    proves: "privileged-context execution, which is what turns stored XSS into ATO"
+    source: "skill:xss stored/dual-session discipline"
+  - id: sqli-one-record
+    when: "class == sql_injection"
+    do: "extract one row of our own test identity through the injection"
+    oracle: "the row's values appear in the response, matching a record we created"
+    control: "a boolean-false variant returns no row, proving extraction is conditional on the injection"
+    source: "OWASP WSTG SQLi; proof-minimal read per §3.5"
+  - id: sqli-superuser-hop
+    when: "class == sql_injection"
+    do: "read the current role and one privilege-gated capability (pg_read_file, xp_cmdshell availability, FILE priv)"
+    oracle: "the role or privilege is reported as sufficient for the capability"
+    control: "a genuinely low-privilege role reports the capability as unavailable, proving the check reads the real privilege"
+    proves: "whether the write/RCE rungs are reachable at all — the fact that decides the severity band"
+    source: "PostgreSQL COPY TO PROGRAM requires superuser; MSSQL xp_cmdshell requires sysadmin"
+  - id: ssrf-metadata
+    when: "class == ssrf"
+    do: "fetch a benign metadata path: AWS /latest/meta-data/instance-id, GCP instance/name, Azure instance/compute/name"
+    oracle: "an i-... id, a project name, or a VM name appears in the response"
+    control: "a nonexistent metadata path returns 404 from the metadata service, proving the read is path-specific"
+    proves: "link-local reach without exfiltrating any credential"
+    source: "AWS IMDS docs; GCP metadata docs; Microsoft Learn Azure IMDS"
+  - id: ssrf-iam-temp-cred
+    when: "class == ssrf"
+    do: "after proving reach, fetch the credential path once and record only the AccessKeyId prefix and Expiration"
+    oracle: "a JSON body with AccessKeyId, SecretAccessKey and Token"
+    control: "the same path without the role name returns 404, proving the credential path is real"
+    proves: "the highest SSRF rung; record the shape, do not use the credential"
+    source: "AWS IMDS credentials path; §3.5 proof-minimal rule"
+  - id: idor-cross-tenant
+    when: "class == idor"
+    do: "read ONE record of our own test identity through another tenant's eyes"
+    oracle: "the record's owner-only fields appear for the stranger principal"
+    control: "the same request as the owner returns those fields and as a third tenant returns 403"
+    proves: "cross-tenant read with a record we own — the authorized form of the proof"
+    source: "OWASP API1:2023 BOLA"
+  - id: idor-admin-impersonation
+    when: "class == idor"
+    do: "use the leaked admin-side object to reach an admin-only action, once"
+    oracle: "the admin action's effect appears (one object created or one setting changed)"
+    control: "the same action as the low-privilege principal returns 403"
+    source: "OWASP API5:2023 BFLA"
+  - id: jwt-forged-accepted
+    when: "class == authentication_jwt"
+    do: "present a token we forged (not stole) and read one resource that requires auth"
+    oracle: "the resource is returned to the forged token's subject"
+    control: "the same token with a corrupted signature returns 401, proving signature checking is what the forgery defeated"
+    source: "RFC 8725 §3.1 (algorithm verification); skill:authentication_jwt"
+  - id: redirect-oauth-token-theft
+    when: "class == open_redirect"
+    do: "chain the redirect into an OAuth authorize request whose redirect_uri passes validation"
+    oracle: "the authorization code arrives at our origin in the Location header"
+    control: "the same request with an unmodified redirect_uri returns the code to the client's own callback"
+    proves: "code theft, which is what makes an open redirect high rather than low"
+    source: "RFC 9700 §4.1.1 and §4.11 (BCP 240)"
+  - id: upload-webshell
+    when: "class == insecure_file_uploads"
+    do: "upload a file whose extension the server executes, then request it and read a bounded command's output"
+    oracle: "the command output appears in the response body"
+    control: "the same file stored with a non-executing extension is served as bytes, proving execution is the extension's doing"
+    source: "CWE-434; skill:insecure_file_uploads serving-path table"
+  - id: cache-poison-stored-xss
+    when: "class == cache_poisoning"
+    do: "poison the cache, then fetch the same URL from a clean session and read the poisoned body"
+    oracle: "the second, unpoisoned request returns our payload"
+    control: "a cache-busted fetch of the same URL returns the clean page, proving the cache is what served the payload"
+    source: "skill:cache_poisoning two-step verification"

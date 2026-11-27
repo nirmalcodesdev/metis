@@ -163,6 +163,21 @@ Inspect the `alg` header:
 
 ### Step 2: Algorithm "None" Attack
 
+> **Read this before you spend budget here.** `alg:none` and RS256-to-HS256 are the two attacks every
+> wordlist carries, and a current library rejects both by default (RFC 8725 §3.2 says libraries SHOULD
+> NOT consume `none` unless the caller explicitly asks; §3.1 requires the caller to pin an algorithm
+> set). That means **a rejection is the more likely outcome, and it is a fingerprint, not a dead end**:
+> it tells you the verifier pins algorithms, so the live questions move to (a) which KEY SOURCE the
+> verifier honours — `kid`, `jku`, `jwk`, `x5u` — and (b) which CLAIM the application actually trusts
+> and whether it re-reads it from the database. Run both steps anyway (they are cheap), then read the
+> rejection as information rather than as a closed line.
+>
+> Two details that decide whether a probe works at all:
+> - An unsigned token still needs its trailing dot: `header.payload.` — dropping it makes a different
+>   token that a strict parser rejects for the wrong reason.
+> - `alg` filtering is string comparison, so mixed case (`NonE`) and unexpected encodings are worth the
+>   two requests they cost; some filters compare against the literal `none` only.
+
 Some vulnerable JWT libraries accept the `none` algorithm, treating the token as unsigned:
 
 
@@ -226,6 +241,26 @@ The `kid` header tells the server which key to retrieve:
 - **Command Injection**: If `kid` is passed to a key retrieval script, test command delimiters.
 
 
+
+### Step 4b: Which Claim the Server Actually Trusts (do this before Step 5)
+
+Header attacks fail against a pinned verifier. Claim trust fails against almost everything, and it is
+cheaper to test: with a signature you can legitimately produce, change ONE claim at a time and observe
+whether the application's behaviour follows it.
+
+1. Change `role` / `is_admin` / a permission array. If the response is unchanged, the app re-reads the
+   role from the database — a genuine kill for this line.
+2. Change `tenant` / `org` / `account_id`. A different tenant's rows appearing is a BOLA-class finding,
+   not only a JWT one, and it chains straight to `data:foreign_tenant`.
+3. Change `sub` / `user_id` to a second account you own. If the session becomes that account without a
+   database check, the token is the identity — and any signing weakness becomes full ATO.
+4. Remove `aud`, then set `aud` to a sibling service's identifier, and present the token to that service.
+   RFC 8725 §3.9 requires the recipient to reject an absent or foreign audience.
+5. Set `exp` in the past, and remove `exp` entirely. RFC 7519 §4.1.4 makes `exp` optional in the format
+   but a verifier that ignores it accepts a token forever.
+
+Record which claim was load-bearing. That single fact decides whether a header attack is worth the
+remaining budget, and it is the difference between "JWT library quirk" and "account takeover".
 
 ### Step 5: Header Injection (`jwk` / `jku` / `x5u`)
 
@@ -332,6 +367,33 @@ When testing protected routes where edge gateways or modern middleware enforce J
 ---
 
 
+
+## 4b. What No Longer Works (and what its block tells you)
+
+Keep these as fingerprints, not as payloads. Each one's *failure mode* is more informative than its
+success, because it names which control the target actually has.
+
+- **`alg:none` against a current library.** Rejected by default per RFC 8725 §3.2 (libraries SHOULD NOT
+  consume `none` unless the caller explicitly requests it). The block tells you the verifier pins an
+  algorithm set — good news for the target, and a signal to spend the budget on key source and claim
+  trust instead.
+- **RS256 to HS256 with the public key as the HMAC secret.** Fixed in the libraries that were ever
+  affected (CVE-2015-9235 lineage); current JOSE implementations pin the algorithm family per key, which
+  RFC 8725 §3.1 requires ("each key MUST be used with exactly one algorithm"). A rejection here means the
+  key is bound to an algorithm — the control you were testing for.
+- **`kid` path traversal against a JWKS-backed verifier.** If keys come from a JWKS the `kid` is a map
+  lookup, not a path. The traversal only works against a verifier that resolves `kid` as a filename, which
+  is a specific and now uncommon implementation. Try `/dev/null` with an empty-string secret once; if it is
+  rejected, the lookup is a map and the line is closed.
+- **Brute-forcing an HS256 secret online.** Offline (hashcat `-m 16500` against a captured token) is still
+  worth one wordlist pass for placeholder secrets; hitting the login endpoint thousands of times is a
+  denial-of-service with a rate-limit ban attached, and it is not how this is found.
+- **`jku` pointing at an arbitrary host.** Blocked wherever the verifier applies an allowlist, which RFC
+  8725 §3.10 recommends. Test it, but expect the fetch to be refused; the *refusal* proves an allowlist
+  exists and closes the line honestly.
+- **Trusting a `role` claim that the app re-reads from the database.** The most common false positive in
+  this class: the token says `role: admin`, the app ignores it, and a scanner files it. Step 4b's
+  one-claim-at-a-time test is what separates the two, and it takes four requests.
 
 ## 5. Verification Checklist Before Reporting
 

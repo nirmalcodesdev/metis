@@ -60,6 +60,16 @@ VALID_ON_FAIL_ACTIONS: frozenset[str] = frozenset(
 
 VALID_COST_PROFILES: frozenset[str] = frozenset({"read", "write"})
 
+#: Which observation bag a stage's gate reads (see :class:`Stage`).
+VALID_STAGE_SCOPES: frozenset[str] = frozenset({"surface", "class"})
+
+#: Branch conditions that restate the stage gate. A branch whose condition is
+#: exactly the gate can only fire when the gate already passed, so writing it
+#: as a branch tells the reader a decision was made where none was. The real
+#: decision (which oracle proved the class) lives in the gate; a branch table
+#: has to add information or it hides the absence of a decision table.
+TAUTOLOGY_TOLERANCE = 0
+
 
 @dataclass(frozen=True)
 class WhereRow:
@@ -89,6 +99,21 @@ class Gate:
 
 @dataclass(frozen=True)
 class Stage:
+    """One gated step. ``scope`` decides which observations its gate reads.
+
+    ``surface`` (the default) reads only the observations recorded for the
+    surface being worked. ``class`` reads the class-wide aggregate, which is
+    what a cross-surface stage needs: a role matrix, a principal inventory, or
+    an ID-shape sweep deliberately spans routes, so a per-surface read would
+    make it unsatisfiable.
+
+    The distinction is not cosmetic. With one shared observation bag, a
+    ``differential.forged_accepted == true`` recorded on endpoint A silently
+    satisfied endpoint B's gate, and B reached ``capture`` without ever being
+    probed — a false positive that also poisoned the chain blackboard, because
+    capture carried A's binding under B's surface.
+    """
+
     id: str
     gate: Gate
     on_fail: str
@@ -101,6 +126,7 @@ class Stage:
     ladder: tuple[str, ...] = ()  # impact ladder rungs
     second_order: dict[str, Any] = field(default_factory=dict)
     emits_primitive: dict[str, Any] = field(default_factory=dict)
+    scope: str = "surface"
 
 
 @dataclass(frozen=True)
@@ -207,6 +233,7 @@ def recipe_from_dict(data: dict[str, Any], *, cls: str) -> Recipe:
                 ladder=_as_str_tuple(raw.get("ladder")),
                 second_order=_as_mapping(raw.get("second_order")),
                 emits_primitive=_as_mapping(raw.get("emits_primitive")),
+                scope=str(raw.get("scope") or "surface").strip().lower(),
             )
         )
     return Recipe(
@@ -334,6 +361,28 @@ def _basis_errors(kill: Any, *, where: str) -> list[str]:
     return problems
 
 
+def _table_errors(table_ref: str) -> list[str]:
+    """Why ``table_ref`` cannot be served, or an empty list.
+
+    A ``table_ref`` that names nothing is worse than no reference at all: the
+    agent is told a decision table exists, the playbook renders the pointer,
+    and the table's rows never arrive — so the ladder stage has no rungs and
+    the class stalls at exactly the step the plan says must not stall (§4.5).
+    A table that exists but carries no ``source``/``checked`` is nearly as bad:
+    it reads as current long after the vendor behaviour it describes changed.
+    """
+    from metis.skills.recipes.tables import table_errors
+
+    try:
+        return table_errors(table_ref)
+    except Exception:  # noqa: BLE001
+        return []  # cannot resolve the tree — do not fail the corpus on it
+
+
+def _normalise_gate(text: str) -> str:
+    return " ".join(str(text or "").split()).lower()
+
+
 def lint_recipe(  # noqa: PLR0912, PLR0915
     recipe: Recipe,
 ) -> list[RecipeLintError]:
@@ -425,6 +474,18 @@ def lint_recipe(  # noqa: PLR0912, PLR0915
                         f"stage {stage.id!r} gate references unknown state key {variable!r}",
                     )
                 )
+        if stage.scope not in VALID_STAGE_SCOPES:
+            errors.append(
+                RecipeLintError(
+                    recipe.cls,
+                    f"stage {stage.id!r} scope {stage.scope!r} must be surface|class",
+                )
+            )
+        if stage.table_ref:
+            errors.extend(
+                RecipeLintError(recipe.cls, f"stage {stage.id!r} {problem}")
+                for problem in _table_errors(stage.table_ref)
+            )
         if not stage.on_fail:
             errors.append(RecipeLintError(recipe.cls, f"law 4 — stage {stage.id!r} has no on_fail"))
         elif stage.on_fail not in VALID_ON_FAIL_ACTIONS:
@@ -447,6 +508,14 @@ def lint_recipe(  # noqa: PLR0912, PLR0915
                     RecipeLintError(
                         recipe.cls,
                         f"stage {stage.id!r} branch condition is not evaluable: {exc}",
+                    )
+                )
+            if _normalise_gate(branch.when) == _normalise_gate(stage.gate.require):
+                errors.append(
+                    RecipeLintError(
+                        recipe.cls,
+                        f"stage {stage.id!r} branch {branch.when!r} restates the gate; a "
+                        "branch must discriminate between outcomes the gate already allowed",
                     )
                 )
             branch_gotos.append((stage.id, branch.goto))
@@ -559,6 +628,126 @@ def lint_all_recipes() -> list[RecipeLintError]:
     errors: list[RecipeLintError] = []
     for recipe in load_recipes().values():
         errors.extend(lint_recipe(recipe))
+    return errors
+
+
+def _resolve_reference(ref: str, headings: list[str]) -> str | None:
+    """The heading a stage's ``reference`` pointer lands on, or None.
+
+    A dangling pointer is silent: ``_reference_sections`` skips the heading, the
+    stage serves no skill text, and the agent works the stage with the recipe
+    alone. That is survivable — the gate is what enforces the procedure — but it
+    is invisible, and it grows every time someone renumbers a section.
+    """
+    import re as _re
+
+    needle = " ".join(str(ref or "").split()).lower()
+    if not needle:
+        return None
+    pool = [" ".join(h.split()) for h in headings]
+    for heading in pool:
+        if heading.lower() == needle:
+            return heading
+    # No prefix tolerance. A pointer of "## DNS Indicators" against a skill whose
+    # heading is "### DNS Indicators" is a real defect: the authored level is
+    # wrong, and accepting it hides level drift across the whole corpus. The
+    # core-text pass below still tolerates renumbering, which is the case that
+    # legitimately changes (`## 6.` -> `## 7.`) when a section is inserted.
+
+    def level(text: str) -> int:
+        return len(text) - len(text.lstrip("#"))
+
+    def core(text: str) -> str:
+        stripped = _re.sub(r"^#+\s*", "", text.strip())
+        stripped = _re.sub(r"^\d+(?:\.\d+)*\.?\s*", "", stripped)
+        return " ".join(stripped.split()).lower()
+
+    target = core(needle)
+    if not target:
+        return None
+    # Same title text AND the same heading level: only the section NUMBER may
+    # drift, never the level. A `##` pointer against a `###` heading is a defect
+    # the corpus had (`subdomain_takeover/channel`).
+    matches = [h for h in pool if core(h) == target and level(h) == level(needle)]
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
+def stage_reference_errors() -> list[str]:
+    """Every ``reference`` pointer must land on a heading in its own skill.
+
+    Regression this prevents: inserting a section into ``ssrf.md`` renumbered
+    ``## 6. Verification Checklist`` to ``## 7.``, and the ``verify`` stage's
+    pointer went stale with no signal. Editorial edits to a skill must not be
+    able to break a stage's wiring.
+    """
+    errors: list[str] = []
+    try:
+        from metis.skills import load_skills
+    except Exception:  # noqa: BLE001
+        return errors
+    recipes = load_recipes()
+    try:
+        bodies = load_skills(sorted({recipe.skill for recipe in recipes.values()}))
+    except Exception:  # noqa: BLE001
+        return errors
+    for cls, recipe in sorted(recipes.items()):
+        body = bodies.get(recipe.skill) or bodies.get(f"vulnerabilities/{recipe.skill}") or ""
+        if not body:
+            continue
+        headings = [line.strip() for line in body.splitlines() if line.strip().startswith("#")]
+        for stage in recipe.stages:
+            errors.extend(
+                f"recipes/{cls}: stage {stage.id!r} reference {ref!r} matches no "
+                f"heading in skills/vulnerabilities/{recipe.skill}.md — the stage "
+                "would serve no skill text"
+                for ref in stage.reference
+                if _resolve_reference(ref, headings) is None
+            )
+    return errors
+
+
+def skill_frontmatter_errors() -> list[str]:
+    """Skills whose declared ``recipe:`` names nothing, or lie about their role.
+
+    The frontmatter ``recipe:`` field is the link the plan (§4.7) makes load
+    bearing: the registry reads it to decide whether a class is
+    ``recipe-incomplete``. Four core skills carried ``recipe: none`` while a
+    recipe for them existed, which silently un-linked the class from its
+    procedure — the recipe ran (or did not) with nothing enforcing it.
+
+    A ``methodology`` skill is the exception: the engine owns those (§4.7
+    rule 5), so ``none`` is correct there and is not an error.
+    """
+    errors: list[str] = []
+    try:
+        from metis.skills import get_available_skills, get_skill_metadata
+    except Exception:  # noqa: BLE001
+        return errors
+    known = set(load_recipes())
+    known_skills = {recipe.skill for recipe in load_recipes().values()}
+    for entry in get_available_skills().get("vulnerabilities", []):
+        name = str(entry.get("name") or "")
+        if not name:
+            continue
+        meta = get_skill_metadata("vulnerabilities", name)
+        declared = str(meta.get("recipe") or "").strip()
+        tier = str(meta.get("tier") or "").strip().lower()
+        cls = str(meta.get("class") or "").strip() or name
+        if meta.get("class_registry") is False:
+            continue
+        if declared in {"", "none"}:
+            if tier in {"core", "conditional"} and (cls in known or name in known_skills):
+                errors.append(
+                    f"skills/{name}: declares recipe: none but a recipe exists for "
+                    f"class {cls!r} — the class is un-linked from its procedure"
+                )
+            continue
+        if declared not in known and declared not in known_skills:
+            errors.append(
+                f"skills/{name}: declares recipe: {declared!r} which is not in the corpus"
+            )
     return errors
 
 

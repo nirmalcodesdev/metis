@@ -57,6 +57,16 @@ where:
       control: 'A resolver that passes the variable straight into findOne returns data for the operator payload where the scalar twin returned an auth error, so the validation error above is evidence of coercion rather than a generic failure.'
       basis: 'GraphQL October 2021 spec s5.6.1 (Values of Correct Type: every input value must be coercible to the type expected in its position), s3.5.3 String input coercion (only Unicode string input values are accepted; all other input values must raise a request error) and s6.1.2 (a request error during variable-value coercion fails the operation without execution); skill:nosql_injection.md ''### GraphQL Variable Injection'''
 
+  - situation: "a filter is assembled by a worker or an aggregation from stored values, after the API validated them"
+    mistake: "the API coerces types at the edge, but the worker passes the stored value into the query unchanged, so an operator object stored earlier is interpreted later"
+    probe: "store a value that the API accepts as a string but that a later parse reads as an object (a JSON-looking string, or a bracket key), trigger the worker or aggregation, and compare the result set with the benign case"
+    kill:
+      mechanism: 'Type asserted at the data access layer: the worker constructs the query with an explicit scalar cast (or validates the stored value against its schema) so a stored operator or object cannot become part of the filter.'
+      observation: 'The worker returns the same result set for the benign and the crafted stored value, and its query log shows the value as a quoted string rather than a nested document.'
+      control: 'A worker that passes the stored value through returns a widened result set (all records instead of the matching one) for the crafted value, proving the value reaches the filter as a document when the cast is absent.'
+      basis: 'MongoDB manual: query operators are documents, and a value supplied where a scalar is expected is an injection vector; CWE-943'
+    classes: [nosql, async]
+
 stages:
   - id: surface
     gate: {require: "sinks.count >= 1 and situation.matched >= 1"}

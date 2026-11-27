@@ -58,6 +58,16 @@ where:
       control: 'A route whose check lives inside the JSON body parser returns 200 with the protected body for the multipart replay without a valid token, proving the probe reaches the handler through the transmuted zone and that the 401 above is the filter running.'
       basis: 'Jakarta Servlet 6.0 s6.2.4 (a filter is mapped by url-pattern or servlet-name, the container builds that chain for the request, and the last filter invokes the target web resource, so a mapped filter runs ahead of the servlet whatever the body media type); Express 4.x guides ''Using middleware'' and ''Writing middleware'' (router-level middleware is loaded with an optional mount path, and middleware functions that are loaded first are executed first, passing control with next()); RFC 6750 s2.1 (the bearer token travels in the Authorization request header field, independent of any request body); skill:authentication_jwt.md ''### Step 6: Zonal Transmutation & Middleware Auth Bypass'' (edge middleware verifies JSON requests while legacy handlers process multipart or urlencoded bodies)'
 
+  - situation: "a token is minted by one service and verified later by a different service, a worker, or an admin console"
+    mistake: "only the minting service pins the algorithm and audience, so a token forged for one verifier is accepted by another that trusts the same keyring"
+    probe: "take a token we forged (or a token minted for our low-privilege tenant) to a sibling verifier: the admin console API, the export worker, the mobile gateway; compare with the canonical API"
+    kill:
+      mechanism: "Per-verifier algorithm and audience pinning: the verifying service declares a fixed accepted `alg` and an `aud` naming itself in its own configuration, so a token minted for service A is rejected by service B even when both trust the same key."
+      observation: 'The forged or foreign-audience token returns 401 with an audience or algorithm error from the sibling verifier, while a correctly minted token for that verifier returns 200; the error text names the mismatch rather than a generic unauthorized.'
+      control: 'A verifier that accepts any audience returns 200 for the foreign token, proving the sibling verifier path is reachable and that the rejection above is the pinning.'
+      basis: 'RFC 8725 s2.1 (validate the algorithm, never accept it from the token) and s3.9 (audience); RFC 9068 s2.2 (typ and aud for access tokens)'
+    classes: [auth, cross_service]
+
 stages:
   - id: surface
     gate: {require: "sinks.count >= 1 and situation.matched >= 1"}
@@ -82,31 +92,40 @@ stages:
     reference: ["### Step 1: JWT Inspection & Anatomy"]
 
   - id: alg_none
-    gate: {require: "differential.forged_accepted == true"}
+    # Gate = the forgery was SENT; the branch = whether the server ACCEPTED it.
+    # Gating on forged_accepted and then branching on the same expression made
+    # every JWT branch unconditional: the stage could only be reached once the
+    # forgery had already worked, so a rejected forgery never advanced the
+    # recipe to the next algorithm family.
+    gate: {require: "probes.alg_none_sent == true"}
     on_fail: next_branch
     branches:
       - {when: "differential.forged_accepted == true", goto: ladder}
+      - {when: "differential.forged_accepted == false", goto: rs_hs_confusion}
     reference: ['### Step 2: Algorithm "None" Attack']
 
   - id: rs_hs_confusion
-    gate: {require: "differential.forged_accepted == true"}
+    gate: {require: "probes.rs_hs_sent == true"}
     on_fail: next_branch
     branches:
       - {when: "differential.forged_accepted == true", goto: ladder}
+      - {when: "differential.forged_accepted == false", goto: kid_manipulation}
     reference: ["### Step 3: RS256 to HS256 Algorithm Confusion"]
 
   - id: kid_manipulation
-    gate: {require: "differential.forged_accepted == true"}
+    gate: {require: "probes.kid_variants_sent == true"}
     on_fail: next_branch
     branches:
       - {when: "differential.forged_accepted == true", goto: ladder}
+      - {when: "differential.forged_accepted == false", goto: key_header_injection}
     reference: ["### Step 4: Key ID (`kid`) Manipulation"]
 
   - id: key_header_injection
-    gate: {require: "differential.forged_accepted == true"}
+    gate: {require: "probes.key_header_variants_sent == true"}
     on_fail: next_branch
     branches:
       - {when: "differential.forged_accepted == true", goto: ladder}
+      - {when: "differential.forged_accepted == false", goto: zone_transmute}
     reference: ["### Step 5: Header Injection (`jwk` / `jku` / `x5u`)"]
 
   - id: zone_transmute

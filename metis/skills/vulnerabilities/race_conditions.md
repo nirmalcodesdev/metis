@@ -43,14 +43,28 @@ As an autonomous penetration testing agent, your objective is to identify potent
    Naive sequential HTTP requests or uncoordinated async loops cannot exploit sub-millisecond race windows due to network jitter and TCP latency. You MUST use Metis's `send_race_burst`:
    - Over **HTTP/2 (`protocol="h2"`)**: Multiplexes 20–30 streams over a single TLS connection and synchronizes final completion frames inside a single TCP segment (0ms jitter).
    - Over **HTTP/1.1 (`protocol="http1"`)**: Uses last-byte synchronization with connection pre-warming and `asyncio.Barrier`.
-2. **Execute Control Runs First (Serial vs Concurrent)**:
+2. **Execute Control Runs First (Serial vs Concurrent)** — this is a GATE, not advice:
    Before reporting a race condition, you MUST establish a baseline:
-   - **Serial Test**: Send 2 sequential requests to verify that the second request fails (e.g. returns `400 Coupon Already Used` or `403 Quota Exceeded`).
-   - **Race Burst Test**: Send 15–30 synchronized requests and prove that multiple requests return `200 OK` or `201 Created`.
+   - **Serial Test**: Send 2 sequential requests and verify the second FAILS (e.g. `400 Coupon Already Used`, `403 Quota Exceeded`, or an explicit business error).
+   - **Race Burst Test**: Send 15–30 synchronized requests and prove multiple succeed on the same object.
+
+   > **If both serial requests succeed, STOP and re-label: this is `business_logic`, not a race.**
+   > A missing limit and a broken limit look identical in a burst and completely different serially.
+   > Grinding a burst on an endpoint with no limit produces a finding whose severity you cannot
+   > defend, and reviewers close it. `race/windows` encodes this as row `serial-control-first`, which
+   > is why the recipe's `matrix` stage runs before any burst. Run the serial pair first, every time.
+   >
+   > **Match the mechanism to the protocol.** `single-packet-h2` (pre-send frames without END_STREAM,
+   > wait ~100 ms, release together with TCP_NODELAY off) is the first thing to try on HTTP/2 — it is
+   > the technique that turned a two-hour failure into a 30-second success. `last-byte-sync` is the
+   > HTTP/1.1 equivalent. A 20-connection multi-socket burst is the fallback when neither applies; do
+   > not reach for it first, because it is the least synchronized of the three.
 3. **Prove Durable State Invariant Violation**:
    Multiple `200 OK` responses are a strong signal, but true proof requires showing that the authoritative state (database ledger, user balance, inventory, seat count) was corrupted:
-   - Query the resource after the burst.
+   - Query the resource after the burst, from a **fresh** request — not the burst's own responses.
    - Prove the user received $200 from a single $50 gift card, or 5 enterprise seats from a 1-seat license.
+   - Read the number that settles it: a `redeemed_at` count, a ledger sum, a `seat_count`. "Two `200`s"
+     is a signal; "two rows in the redemption table" is the finding.
 4. **Capture Caido HTTP Exchange IDs**:
    Attach the Caido request IDs for the control run and the winning race requests in `http_exchange_ids`.
 

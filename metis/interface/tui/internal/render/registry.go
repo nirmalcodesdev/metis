@@ -106,6 +106,10 @@ func Tool(data map[string]any) string {
 		return renderWebSearch(args)
 	case "load_skill":
 		return renderLoadSkill(args, result)
+	case "get_recipe_playbook":
+		return renderRecipePlaybook(args, result)
+	case "record_recipe_observation":
+		return renderRecipeObservation(args, result)
 	case "create_note", "delete_note", "update_note", "list_notes", "get_note":
 		return renderNote(name, args, result)
 	case "create_todo", "list_todos", "update_todo", "mark_todo_done", "mark_todo_pending", "delete_todo":

@@ -2,7 +2,7 @@
 name: information-disclosure
 description: Information disclosure testing covering source maps, exposed assets, credential leakage, debug endpoints, and secret verification
 class: secrets_exposed_assets
-recipe: none
+recipe: information_disclosure
 tier: core
 display_name: Secrets and Exposed Assets (Information Disclosure, Credential Leakage, Exposed Backups/Admin)
 cwe:

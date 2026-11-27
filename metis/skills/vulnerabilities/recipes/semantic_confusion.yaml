@@ -66,6 +66,16 @@ where:
       control: 'On a fallback-enabled target the empty-intended-field request returns 200 with the fallback value''s object (the /admin page or the traversal file) while the baseline returns the default, and the ETag differs from baseline; that difference proves the probe sees which field the consumer trusted.'
       basis: 'target: whether a consumer falls back to a sibling field is this implementation''s detail, established by the empty-intended-field response versus baseline digest; skill:semantic_confusion.md'
 
+  - situation: "one component validates a field, a second component reads the same field later from a cache or a queue"
+    mistake: "both components are assumed to parse identically, but the queue or cache serialises and reconstructs the value differently"
+    probe: "send a value whose meaning differs between the two representations (a numeric string, a duplicate key, a null vs absent field), then read the effect the second component produced"
+    kill:
+      mechanism: 'One canonicalisation at the boundary: the value is normalised to a single representation before it is stored or queued, and the consuming component reads only that representation, so no second parse can disagree.'
+      observation: 'The second component acts on the same value the validator approved (the effect matches a single interpretation), and the stored or queued representation is byte-identical to the canonical form.'
+      control: 'A pipeline that queues the raw representation and lets the consumer re-parse produces a different effect for the crafted value, proving the two parses diverge when canonicalisation is absent.'
+      basis: 'RFC 8259 s4 (duplicate names are not interoperable); CWE-436 (interpretation conflict)'
+    classes: [confusion, async]
+
 stages:
   - id: surface
     gate: {require: "routes.count >= 1 and situation.matched >= 1"}
@@ -73,6 +83,7 @@ stages:
     reference: ["# Semantic Confusion", "## Core Model"]
 
   - id: probes
+    table_ref: parsers/differentials
     probes:
       discipline: "one representation axis at a time; record which component saw which representation"
       note: "select only the axes supported by the observed stack — the nine rows are the candidate set"

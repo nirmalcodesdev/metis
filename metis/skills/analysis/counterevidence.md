@@ -297,6 +297,72 @@ Negative controls make a `ruled_out` much stronger: send the payload that
 benign variant succeeds. That distinguishes "the control works" from "the
 endpoint is broken/unreachable for unrelated reasons".
 
+## The Positive Control Rule
+
+A negative result is only evidence if the probe could have produced a positive one. Before
+recording any `ruled_out`, answer: **what would this probe have returned if the flaw were
+present,** and did I observe that the probe is capable of returning it?
+
+Without a control, three separate errors all look identical from the outside:
+
+| What you think happened | What may actually have happened | How the control tells them apart |
+|---|---|---|
+| The payload was blocked | The sink never received it (WAF, proxy, encoding, wrong parameter) | Send the same payload to a known-vulnerable sibling; if it fires there, the channel works |
+| The endpoint validated the input | The endpoint dropped the request silently (400 with an empty body, a redirect to a generic page) | Read the status AND the body; a 400 whose body you never saw is not a pass |
+| The server checked authorization | The object does not exist for anyone (wrong id shape, deleted, another id space) | Request the same id as the OWNER; if the owner also gets 404, you learned nothing about authz |
+
+Practical controls, cheapest first:
+
+- **A sibling you know is weak.** The same payload against a parameter with no encoder, a
+  pre-patch build, or a route the middleware skips.
+- **A header-only differential.** Re-fetch with the defense removed at the proxy (drop the CSP
+  header, the WAF rule, the nosniff) and confirm the payload then fires. This is the single most
+  valuable control in the corpus because it converts "CSP blocked it" into a proven finding with
+  a named blocker.
+- **A deliberately broken input.** A path that cannot resolve, an id of the wrong shape, a
+  signature you corrupted. If that also returns the "safe" response, your oracle cannot
+  discriminate and every negative from it is void.
+- **The owner's own view.** For any authorization claim, the owner must be able to see the object.
+  If the owner cannot, the object is not there and the stranger's 403 means nothing.
+
+If you cannot construct a control, the honest state is `open_proof_gap`, not `ruled_out`.
+
+## Where the Primary Probe Is Blind By Construction
+
+The standard probe is a synchronous request, as the owner, reading the response body. Four whole
+families of vulnerability are invisible to it. Each needs its own probe, and each is a place
+where a scan reports "clean" while the bug is live.
+
+**1. Deferred work.** The request enqueues; a worker executes later with a service identity.
+- Probe: trigger the job and read its OUTPUT, never its `202 Accepted`.
+- Where it hides: exports, report generation, PDF/invoice renderers, digest emails, webhook
+  deliveries, batch imports, scheduled syncs.
+- Oracle: the canary appears in the produced artifact. The job's own status page is the second
+  place to look, and `/jobs/{id}/result` frequently authorizes the job id rather than the payload.
+
+**2. A different medium.** The value is rendered somewhere you are not looking: a PDF, a CSV cell,
+  an email body, a log viewer, an admin dashboard, a mobile push notification.
+- Probe: complete the flow to the point of delivery and read the delivered artifact.
+- The classic: injection stored through a public form, rendered in an internal admin console that
+  the agent never opens. Encoded on write is not encoded at every read.
+
+**3. A different identity.** The action is performed by a service, a bot, an admin, or a second
+  tenant, with its own privileges.
+- Probe: perform the write as principal A, then observe as principal B; or trigger an event owned
+  by B and read what B receives.
+- The classic: a notification or webhook built at event time from the object, ignoring the
+  requester's scope.
+
+**4. A different time.** The check and the effect are separated by a window: a cache TTL, a token
+  expiry, a capture window, a settlement cycle, a subscription renewal.
+- Probe: act inside the window allowed state, then read the state after the window closes.
+- The classic: a coupon validated at first invoice only; a refund allowed after the capture
+  window; a proration computed from the rendered quote rather than the settled amount.
+
+When you close a class, say explicitly which of these four you covered. A closure line that does
+not mention them is claiming synchronous-owner-only coverage, and saying so is more useful than
+implying more.
+
 ## Before You File a Report
 
 Run this pass on every finding before filing it:
@@ -319,6 +385,13 @@ Run this pass on every finding before filing it:
    — the one concrete piece of evidence that would raise or lower it
    (e.g. "confirmation that this route is exposed to unauthenticated
    internet traffic would raise this to critical").
+5. **Name the control you ran**, and what it returned. A report whose
+   evidence section has no control is asking the reader to trust that the
+   probe worked; a report that says "the same payload on the pre-patch build
+   returned the marker" is asking them to check one fact.
+6. **State the reproduction count.** Once is a demonstration; twice with a
+   fresh session and a fresh payload marker is a reproduction. Say which one
+   you did, and if it was once, say so rather than implying more.
 
 ## Reporting an Unconfirmed Candidate
 

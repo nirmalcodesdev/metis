@@ -65,6 +65,16 @@ where:
       control: 'the same endpoint called by user_c with the correct current password and the old-address link redeemed does change the email, so the refusals are attributable to the password proof and the old-address confirmation rather than to an endpoint that rejects valid changes'
       basis: 'CWE-620 (new password set without knowledge of the original) and CWE-639 (authorization bypass through user-controlled key); OWASP Multifactor Authentication Cheat Sheet lists ''Changing the email address associated with the account'' as a sensitive action'
 
+  - situation: "a password-reset or email-change request is fulfilled by a queued mail worker, not by the request itself"
+    mistake: "the token is minted and mailed asynchronously, so the host/user binding is decided from stored state rather than the triggering request"
+    probe: "request a reset for our own account with a canary Host and a canary user id, then read the DELIVERED email (not the 200) and try the link as a second principal"
+    kill:
+      mechanism: 'Reset token bound to the account and minted server-side at delivery time: the worker resolves the recipient and the link host from configuration rather than from the queued request payload, and the token is single-use and invalidated by a password change.'
+      observation: 'The delivered email link points at the configured host (not the canary host sent in the request), the token appears once in our mailbox, a second use returns an invalid-token page, and a link for user_a does not authenticate user_b.'
+      control: 'A reset for a second account delivers a distinct token to that account only, and reusing the first token after the password change is refused, proving the worker mints and invalidates per recipient rather than replaying a stored payload.'
+      basis: 'OWASP Forgot Password Cheat Sheet (single-use, time-limited, bound to the account); RFC 9700 s2.1 (exact string matching of redirect URIs)'
+    classes: [auth, async]
+
 stages:
   - id: surface
     gate: {require: "situation.matched >= 1 and actors.user_c_registered == true"}
@@ -72,12 +82,14 @@ stages:
     reference: ["# Account Takeover (ATO) & Authentication Specialist Playbook", "## Critical Operational Rules"]
 
   - id: principals
+    scope: class
     gate: {require: "auth_pair.registered == true and actors.destructive_target == 'user_c'"}
     on_fail: switch_principal
     reference: ["## Critical Operational Rules"]
 
   - id: matrix
     table_ref: auth/ato_paths
+    scope: class
     gate: {require: "workflow.lifecycle_mapped == true"}
     on_fail: next_branch
     branches:
@@ -137,6 +149,7 @@ stages:
 
   - id: impact
     ladder: [full_session_control, persistent_credential_change, data_exfiltration, privilege_elevation]
+    reference: ["## Reporting ATO Vulnerabilities"]
     gate: {require: "impact_step != null"}
     on_fail: FILE_AT_EXECUTION_ONLY
 

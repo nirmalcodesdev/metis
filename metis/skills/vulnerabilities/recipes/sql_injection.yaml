@@ -88,36 +88,41 @@ stages:
     reference: ["## 3. Autonomous Metis Tool Orchestration & WAF Evasion"]
 
   - id: boolean_oracle
-    gate: {require: "differential.boolean_confirmed == true"}
+    # The gate asserts the PROBE ran; the branch asserts the ORACLE answered.
+    # Gating on the oracle and then branching on the same expression made the
+    # branch unconditional: it could only fire after the gate had already
+    # decided, so the table said nothing and the failure path was unreachable.
+    gate: {require: "probes.boolean_triplet_sent == true"}
     on_fail: next_branch
     branches:
       - {when: "differential.boolean_confirmed == true", goto: union_extract}
-      - {when: "differential.timing_observed == true", goto: timing_oracle}
-      - {when: "differential.error_observed == true", goto: error_oracle}
+      - {when: "differential.boolean_confirmed == false and differential.timing_observed == true", goto: timing_oracle}
+      - {when: "differential.boolean_confirmed == false and differential.error_observed == true", goto: error_oracle}
     reference: ["### Step 2: Boolean-Blind 3-Way Differential Verification"]
 
   - id: timing_oracle
-    gate: {require: "differential.timing_confirmed == true"}
+    gate: {require: "probes.timing_samples_collected == true"}
     on_fail: next_branch
     branches:
       - {when: "differential.timing_confirmed == true", goto: union_extract}
-      - {when: "differential.error_observed == true", goto: error_oracle}
+      - {when: "differential.timing_confirmed == false and differential.error_observed == true", goto: error_oracle}
     reference: ["### Step 3: Statistical Time-Based Delay Verification"]
 
   - id: error_oracle
-    gate: {require: "differential.db_error_captured == true"}
+    gate: {require: "probes.error_payloads_sent == true"}
     on_fail: next_branch
     branches:
       - {when: "differential.db_error_captured == true", goto: union_extract}
+      - {when: "differential.db_error_captured == false and differential.boolean_confirmed == true", goto: union_extract}
     reference: ["### Step 1: Syntax & Delimiter Probing"]
 
   - id: union_extract
-    gate: {require: "differential.banner_extracted == true"}
+    gate: {require: "probes.union_column_count_probed == true"}
     on_fail: next_branch
     branches:
       - {when: "differential.banner_extracted == true", goto: ladder}
-      - {when: "differential.boolean_confirmed == true", goto: ladder}
-      - {when: "differential.timing_confirmed == true", goto: ladder}
+      - {when: "differential.banner_extracted == false and differential.boolean_confirmed == true", goto: ladder}
+      - {when: "differential.banner_extracted == false and differential.timing_confirmed == true", goto: ladder}
     reference: ["### Step 4: UNION-Based Data Extraction"]
 
   - id: ladder

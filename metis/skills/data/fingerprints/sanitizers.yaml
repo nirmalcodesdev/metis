@@ -1,28 +1,77 @@
-# Sanitizer fingerprint table (§4.4-A): marker in -> sanitized out; the
-# surviving shape names the sanitizer and its bypass family.
-sanitizers:
+# Sanitizer fingerprint table: marker in, sanitized out, surviving shape names the family.
+#
+# The fingerprint's job is to answer one question before any bypass is tried:
+# WHICH sanitizer, at WHICH version, in WHICH configuration. A DOMPurify bypass
+# payload against bleached output wastes the run; a bleached-output payload
+# against DOMPurify does the same.
+#
+# Checked 2026-11-27.
+table: fingerprints/sanitizers
+class: xss
+kind: fingerprint
+checked: "2026-11-27"
+note: >-
+  Version is the control for every one of these libraries, because 2024-2026
+  produced a continuous stream of sanitizer CVEs including inside DOMPurify's
+  own hooks and in-place modes. The string API followed by el.innerHTML is the
+  well-tested path; hooks, RETURN_DOM, IN_PLACE and custom element handling are
+  where the vulnerabilities live, so fingerprint the configuration, not just
+  the name.
+source: "DOMPurify advisory history and wiki (2026-09-09); sanitize-html advisory set; bleach/nh3/jsmoup OSV sweeps; measured against DOMPurify 3.5.0 on 2026-11-27"
+rows:
   - id: dompurify
-    marker: "<svg><style><math><foreignObject>"
-    survives: "mXSS namespace confusion, clobbering hooks, custom-hook footguns"
-    bypass_family: mxss
-    notes: "check ALLOWED_ATTR/ALLOWED_TAGS overrides; check hook regressions"
-  - id: bleach
-    marker: "<a href='javascript:...'>"
-    survives: "attribute allowlist gaps, nested entity decode"
-    bypass_family: "attribute escape + nesting"
-  - id: nh3 / ammonia
-    marker: "url schemes, srcset"
-    survives: "scheme allowlist gaps"
-    bypass_family: "scheme confusion"
+    when: "sanitizer == dompurify"
+    do: "send <svg><style><math><foreignObject><xmp> and the </p><style> re-contextualization set; compare the sanitized string to the live DOM"
+    oracle: "a tag or attribute survives in the live DOM that the sanitized string did not contain"
+    control: "a known-vulnerable DOMPurify build (3.2.3 with Object.prototype.tagNameCheck pollution) fires on the same payload while 3.5.0 does not — that pair is the version proof"
+    proves: "whether the running build predates the current fix set, which is the only reliable control"
+    source: "https://github.com/cure53/DOMPurify/wiki/Attack-Classes-Bypass-History (edited 2026-09-09)"
+  - id: dompurify-hooks
+    when: "sanitizer == dompurify and config == hooks"
+    do: "test the custom-element path: pollute Object.prototype.tagNameCheck and attributeNameCheck, then sanitize <x-x onfocus=... tabindex=0 autofocus>"
+    oracle: "the handler survives into the output"
+    control: "the same payload on a build without the pollution is stripped, proving the hook path is what let it through"
+    proves: "CVE-2026-41238 class: the config resolves through Object.prototype"
+    source: "GHSA-v9jr-rg53-9pgp (CVE-2026-41238, affected 3.0.1-3.3.3)"
   - id: sanitize-html
-    marker: "nested tags + entity double-encode"
-    survives: "parser differential vs jsdom"
-    bypass_family: "server-vs-browser parser differential"
-  - id: jsoup
-    marker: "unsafe tags with SafeList"
-    survives: "protocol allowlist gaps; preserve-relative-flags"
-    bypass_family: "policy misconfig"
+    when: "sanitizer == sanitize_html"
+    do: "allow formaction and feed <button formaction=\"javascript:...\">; also <textarea>/<xmp> raw-text carriers"
+    oracle: "the javascript: URI survives in formaction, or raw text inside xmp is emitted live"
+    control: "the same build strips javascript: from href, proving the scheme check runs but is incomplete"
+    proves: "CVE-2026-53606 class: the URI check covered only href/src/cite"
+    source: "GHSA-vccv-cmxp-4j9h (CVE-2026-53606, fixed 2.17.5)"
+  - id: bleach
+    when: "sanitizer == bleach"
+    do: "feed a disallowed scheme containing a code point above U+00A0, and a formaction URI"
+    oracle: "the disallowed scheme survives sanitization"
+    control: "a plain javascript: href is stripped by the same build"
+    proves: "whether the build predates 6.4.0, where both gaps were closed"
+    source: "GHSA-8rfp-98v4-mmr6 and GHSA-gj48-438w-jh9v (fixed 6.4.0, 2026-06-16)"
+  - id: nh3
+    when: "sanitizer == nh3"
+    do: "no known bypass in the advisory set; treat as a negative-control row"
+    oracle: "the standard payload set is stripped and stays stripped in the live DOM"
+    control: "a build with the sanitizer disabled renders the same payload live, proving the payload is real"
+    proves: "ammonia-backed sanitization with no 2026 advisory — report as 'no known advisories', never as 'safe'"
+    source: "OSV query for nh3 returned zero entries on 2026-11-27"
   - id: bluemonday
-    marker: "policy-specific attrs"
-    survives: "policy gaps per element"
-    bypass_family: "policy review"
+    when: "sanitizer == bluemonday"
+    do: "check for AllowUnsafe(true) and AllowStyling() in configuration; then the standard payload set"
+    oracle: "AllowUnsafe(true) means no sanitization at all; AllowStyling re-opens CSS injection"
+    control: "StrictPolicy on the same input strips the payload, proving which policy is loaded"
+    proves: "the policy, not the library — bluemonday's risk is its permissive options"
+    source: "bluemonday documented policy contract (UGCPolicy vs StrictPolicy); no 2024-2026 CVE found"
+  - id: jsmoup
+    when: "sanitizer == jsmoup"
+    do: "custom Safelist allowing a raw-text element whose name ends in a control character"
+    oracle: "active markup is emitted from the Cleaner"
+    control: "the same Safelist without the control character strips the markup"
+    proves: "CVE-2026-71497 class: fixed in 1.23.1"
+    source: "GHSA-pmhh-3w7g-xqp8 (CVE-2026-71497, fixed 1.23.1)"
+  - id: server-vs-browser
+    when: "sanitizer != unknown"
+    do: "take the SERVER's sanitized string from the JSON response, re-parse it in Chromium at the real sink, and diff the trees"
+    oracle: "the browser tree contains a node the server's serializer never emitted"
+    control: "a payload the server rejects identically in both trees proves the diff method itself works"
+    proves: "mXSS — the differential that no server-side sanitizer test can detect"
+    source: "DOMPurify wiki: 'jsdom's parser is not a browser parser' (2026-09-09)"

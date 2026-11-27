@@ -1,0 +1,130 @@
+# LDAP filter vs XPath predicate: which grammar the sink builds, and which
+# metacharacter proves it. Filter-grammar injections are distinguishable by one
+# property older playbooks miss - both grammars are short enough to state exactly,
+# so the fingerprint can be a syntax test rather than a payload spray.
+table: fingerprints/ldap_xpath_filters
+class: ldap_xpath_injection
+kind: fingerprint
+checked: "2026-11-27"
+note: >-
+  LDAP and XPath are different languages with different escaping rules, and the
+  commonest real bug is applying one language's escaping to the other's context.
+  For LDAP the kill is RFC 4515 escaping of * ( ) backslash NUL as \2a \28 \29
+  \5c \00; for XPath 1.0 there is no in-literal escape at all, so a quote cannot
+  be neutralised inside a literal and only variable binding helps. Fingerprint
+  first: a backslash probe tells nothing on XPath, and a font of quotes tells
+  nothing on LDAP.
+source: "docs/research/injection.md section 3 (compiled 2026-11-27); rfc-editor.org/rfc/rfc4515.txt; w3.org/TR/1999/REC-xpath-19991116; cheatsheetseries.owasp.org LDAP Injection Prevention"
+rows:
+  - id: ldap-wildcard-accepted
+    when: "grammar == unknown"
+    do: "username=a*&password=x"
+    oracle: "more than one result, or a 200 where the exact-match username=ab returns one; the wildcard is being interpreted as a substring indicator"
+    control: "username=a%2A (percent-encoded asterisk) returns zero results on a filter that escapes, so the difference between the raw and encoded asterisk is the escaping test"
+    proves: "LDAP filter context: * is a substring wildcard inside an assertion value, and its acceptance is the cheapest positive signal"
+    source: "https://www.rfc-editor.org/rfc/rfc4515.txt section 3 (filter grammar; present = attr EQUALS ASTERISK, substring = attr EQUALS [initial] any [final])"
+    checked: "2026-11-27"
+  - id: ldap-paren-balance
+    when: "grammar == unknown"
+    do: "username=admin)(&"
+    oracle: "a directory error naming an unbalanced filter or a result-set change; RFC 4515 requires every filter to be LPAREN filtercomp RPAREN, so an injected )(& either parses as a new filter or fails loudly"
+    control: "username=admin)(&)( returns the same error shape on a concatenating sink but a normal 0-result on an escaping one, so the pair distinguishes parse failure from escaped literal"
+    proves: "the filter is being concatenated rather than escaped: an escaped sink treats the whole string as an assertion value and returns 0 results with no error"
+    source: "https://www.rfc-editor.org/rfc/rfc4515.txt section 3 - 'filter = LPAREN filtercomp RPAREN'; https://cheatsheetseries.owasp.org/cheatsheets/LDAP_Injection_Prevention_Cheat_Sheet.html"
+    checked: "2026-11-27"
+  - id: ldap-escaping-differential
+    when: "grammar == ldap"
+    do: "username=*)(uid=* then username=\\2a\\29\\28uid=\\2a"
+    oracle: "the raw form returns >=1 entry or a session; the escaped form returns 0 entries, exactly like a nonexistent user. That pair is the kill observation"
+    control: "a sink that escapes returns 0 for both; a sink that concatenates returns >=1 for the first and 0 for the second - so the escaped twin is the control that proves the raw hit was the metacharacter"
+    proves: "whether RFC 4515 escaping is applied: * ( ) \\ and NUL must become \\2a \\28 \\29 \\5c \\00"
+    source: "https://www.rfc-editor.org/rfc/rfc4515.txt section 3 (valueencoding of the five octets, read 2026-11-27)"
+    checked: "2026-11-27"
+  - id: ldap-dn-vs-filter
+    when: "grammar == ldap and sink == bind_dn"
+    do: "cn=admin,ou=users,dc=corp  ->  cn=admin,ou=users,dc=corp,dc=evil"
+    oracle: "the bind succeeds against a different entry, or the lookup returns an entry from another subtree; an escaped DN fails with 'no such object' instead"
+    control: "the same extra RDN with the comma escaped (cn=admin\\,ou=users) fails to resolve on a correct implementation, proving the successful resolution was DN concatenation"
+    proves: "DN injection, which uses RFC 4514 specials (\\ # + < > , ; \" = and leading/trailing space) and NOT the RFC 4515 filter set - applying filter escaping here is the bug"
+    source: "https://cheatsheetseries.owasp.org/cheatsheets/LDAP_Injection_Prevention_Cheat_Sheet.html - 'LDAP distinguished names and LDAP search filters require different escaping rules, defined by RFC 4514 and RFC 4515, respectively'"
+    checked: "2026-11-27"
+  - id: ldap-logic-flip
+    when: "grammar == ldap and boolean_available == true"
+    do: "username=x)(!(uid=x  then username=x))(|(uid=*"
+    oracle: "the negated form returns 0 entries and the OR form returns every entry; a 200 with a changed result-set size and no error is the signal"
+    control: "the same two strings with the parens escaped (x\\29\\28!\\28uid=x) both return 0 entries, so the set-size change is the unescaped paren and not the extra characters"
+    proves: "boolean logic injection that needs no error text - the LDAP analogue of the SQL 3-way differential"
+    source: "https://www.rfc-editor.org/rfc/rfc4515.txt section 3 (filtercomp = and / or / not / item); payload shape INFERRED from the grammar"
+    checked: "2026-11-27"
+  - id: xpath-quote-tautology
+    when: "grammar == unknown"
+    do: "username=' or '1'='1&password=' or '1'='1"
+    oracle: "a node is returned / login succeeds where the same form with ' or '1'='2 returns none; XPath has no comment syntax, so the trailing quote must be balanced by the template's own closing quote"
+    control: "the '1'='2 twin returns none on the same endpoint, so the pair is a boolean differential rather than a lucky match; a parametrised XPath returns none for both"
+    proves: "XPath context, and the fact that the payload must be quote-balanced - a SQL-style trailing -- has no meaning here"
+    source: "https://www.w3.org/TR/1999/REC-xpath-19991116/#NT-Literal (Literal production, read 2026-11-27)"
+    checked: "2026-11-27"
+  - id: xpath-no-escape
+    when: "grammar == xpath"
+    do: "username=O'Brien  (a single apostrophe, no operators)"
+    oracle: "a 500 carrying an XPathException / 'Could not parse XPath expression', where the same name without the apostrophe returns a normal page - an unescaped quote cannot be represented inside an XPath 1.0 literal"
+    control: "the same value URL-encoded as %27 produces the identical error, proving the quote itself reached the parser and no transport-level filtering is responsible"
+    proves: "XPath 1.0 literals have no escape sequence, so a lone quote is a parser error rather than data; this is the structural fact that makes the class exploitable and the mitigation binding-only"
+    source: "https://www.w3.org/TR/1999/REC-xpath-19991116/#NT-Literal - 'Literal ::= '\"' [^\"]* '\"' | \"'\" [^']* \"'\"' (read 2026-11-27)"
+    checked: "2026-11-27"
+  - id: xpath-core-functions
+    when: "grammar == xpath"
+    do: "username=' or name()='user' or 'x'='x"
+    oracle: "the context node's name is compared: true only when the predicate's context is an element named user, so a true here proves core-function evaluation and identifies the document shape"
+    control: "the same payload with name()='nosuchelement' returns none, so the true result comes from the function's evaluation rather than from the tautology wrapper"
+    proves: "core XPath 1.0 functions (name, substring, string-length, concat) are available with no extensions, which is the whole extraction toolkit"
+    source: "https://www.w3.org/TR/1999/REC-xpath-19991116/ (core function library, read 2026-11-27)"
+    checked: "2026-11-27"
+  - id: xpath-concat-quote
+    when: "grammar == xpath"
+    do: "username=' or name()=concat('use','r') or '"
+    oracle: "true when concat() evaluates to the context element's name - the only way to build a literal containing a quote character, so its success distinguishes an XPath 1.0 engine from a SQL one"
+    control: "concat('use','X') returns false on the same endpoint, so the true result is the function result and not a parse quirk"
+    proves: "XPath 1.0 engine with core functions, and a payload shape that works when a quote must appear inside a compared value"
+    source: "https://www.w3.org/TR/1999/REC-xpath-19991116/ (concat in the core function library, read 2026-11-27)"
+    checked: "2026-11-27"
+  - id: xpath-count-structure
+    when: "grammar == xpath"
+    do: "username=' or count(/*)>=1 or 'x'='x  then  username=' or count(/*)>999 or 'x'='x"
+    oracle: "the first returns a node and the second returns none, proving the expression is evaluated against a real document and that count() is available for structural inference"
+    control: "count(/*)>0 and count(/*)<0 together bracket the document: one true and one false on the same endpoint, which no static page can produce for both"
+    proves: "document-structure visibility before extraction: count(/*) tells how many root elements, and the pair is a self-contained boolean oracle"
+    source: "https://www.w3.org/TR/1999/REC-xpath-19991116/ (count in the core function library, read 2026-11-27)"
+    checked: "2026-11-27"
+  - id: xpath-namespace-axis
+    when: "grammar == xpath"
+    do: "username=' or //*[local-name()='user'] or 'x'='x"
+    oracle: "a node where a namespace-prefixed //ns:user returns none - local-name() ignores the namespace, so a true result proves the predicate is evaluated over the whole document rather than a scoped prefix"
+    control: "//*[local-name()='nosuchnode'] returns none on the same endpoint, so the true result is the node-name match and not the tautology"
+    proves: "namespace-blind traversal, which matters when the document uses default namespaces and a naive //user predicate silently matches nothing"
+    source: "https://www.w3.org/TR/1999/REC-xpath-19991116/ (local-name in the core function library, read 2026-11-27); namespace behaviour on JDK XPath is INFERRED"
+    checked: "2026-11-27"
+  - id: ldap-error-text
+    when: "grammar == unknown"
+    do: "username=%00&password=x"
+    oracle: "an error body naming resultCode 34 (invalidDNSyntax) or 32 (noSuchObject), or a JNDI/LDAP exception class - Java's InitialDirContext leaks the class name; a 200 with zero results means the NUL was scrubbed"
+    control: "the same request with a normal name returns 200 and a result, so the error text is attributable to the NUL and not to the endpoint being broken"
+    proves: "which LDAP library is in the stack, which decides whether the escaping is library-provided or hand-rolled"
+    source: "https://www.rfc-editor.org/rfc/rfc4515.txt section 3 (NUL must be escaped as \\00); error-code mapping is INFERRED from LDAP result codes"
+    checked: "2026-11-27"
+  - id: xpath-2x-doc-fn
+    when: "grammar == xpath and engine_guess == saxon"
+    do: "username=' or doc('/etc/passwd') or 'x'='x"
+    oracle: "the request succeeds and the predicate evaluates to true (external entity read), or errors with a resolver message naming doc(); either outcome identifies an XPath 2.0+ engine - XPath 1.0 has no doc() function at all"
+    control: "the same payload with a function XPath 1.0 does have (string-length('a')>0) returns true on both engines, so a differing result on doc() is the version discriminator"
+    proves: "XPath 2.0/3.0 escalation surface; UNVERIFIED - no XPath 2.0/3.0 spec was fetched for this run, and whether doc() can read the filesystem depends on the resolver, so treat a true as 'engine is 2.0+' and not yet as file read"
+    source: "https://www.w3.org/TR/1999/REC-xpath-19991116/ (XPath 1.0 function list, which excludes doc()); XPath 2.0 doc() semantics UNVERIFIED on this run"
+    checked: "2026-11-27"
+  - id: grammar-discriminator
+    when: "grammar == unknown"
+    do: "send username=*)(uid=* and username=' or '1'='1 in the same field, then read which one changes the result set"
+    oracle: "LDAP answers to the paren/asterisk form (result-set size or filter error) and ignores the quote form; XPath answers to the quote form (node returned) and treats parens and asterisks as literal characters"
+    control: "each payload on the wrong grammar produces a 200 with an unchanged result set, so the pair is a two-way discriminator rather than a single positive - the reason this is a fingerprint row and not a payload row"
+    proves: "the grammar, in two requests, without needing any error text: this is the row that should run before every payload in payloads/ldap_ladders"
+    source: "https://www.rfc-editor.org/rfc/rfc4515.txt ; https://www.w3.org/TR/1999/REC-xpath-19991116/ (both read 2026-11-27)"
+    checked: "2026-11-27"

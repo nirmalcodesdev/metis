@@ -51,6 +51,40 @@ Notable source-aware skills:
 - `argument_injection` (vulnerabilities): shell-free CLI option smuggling, secondary argument-file parsing, and platform-specific argv transformation boundaries
 - `electron_desktop_apps` (technologies): Electron renderer-to-native trust boundaries, preload/IPC exposure, and navigation analysis
 
+## Recipes and the shared data tables
+
+Each vulnerability skill has a machine-checked procedure beside it under
+`vulnerabilities/recipes/<class>.yaml`: it opens with `where` rows (situation →
+mistake → probe → falsifiable kill), runs stages that each carry a gate the
+runtime can evaluate, and ends with `capture`, which declares the capability the
+class produces.
+
+A stage may name a `table_ref`, which is a decision table under
+`skills/data/<path>.yaml`. The playbook serves that table's rows to the agent in
+slices, ordered by what the fingerprint already decided — a pointer without rows
+stalls the class, so `test_every_referenced_table_exists_and_is_servable` fails
+the build rather than letting a scan discover it.
+
+Every table row carries a sendable `do`, an `oracle` readable off a real
+response, a `control` proving the probe can detect the flaw, and a `source` with
+the `checked` date. A row that cannot be closed on evidence is not a row; it is
+prose, and prose is what this layer exists to replace.
+
+```
+metis/skills/
+├── vulnerabilities/          skill prose + recipes/<class>.yaml
+├── data/                     shared decision tables (served via table_ref)
+│   ├── fingerprints/         engine, dialect, server, WAF, sanitizer, JWT
+│   ├── payloads/             per-engine and per-dialect ladders
+│   ├── auth/ objects/        id shapes, MFA flows, ATO paths, lockout
+│   └── ssrf/ uploads/ ...    egress ladders, cloud metadata, serving paths
+└── recipes/                  schema, gates, runtime, table loader
+```
+
+Contract and lints: `docs/research/TABLE_CONTRACT.md` for authoring,
+`tests/test_recipe_corpus_integrity.py` and `tests/test_recipe_yaml_integrity.py`
+for what must hold.
+
 Notable LLM security skills:
 - `llm_applications` (technologies): end-to-end OWASP 2026 LLM01-LLM10 coverage across models, RAG, vectors, agents, tools, outputs, supply chain, and resource controls
 - `llm_prompt_injection` (vulnerabilities): deep direct, indirect, multimodal, memory, and tool-result prompt-injection testing

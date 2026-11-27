@@ -57,6 +57,16 @@ where:
       control: 'next=/dashboard navigates and get url reports https://<app>/dashboard, proving the router consumes the parameter and the address-bar check would surface an off-domain jump.'
       basis: 'CWE-601; WHATWG URL Standard (location assignment resolves the value as a URL against the document base, so an absolute URL changes the origin).'
 
+  - situation: "a redirect target is consumed by a server-side fetcher, unfurler, or link-previewer rather than by a browser"
+    mistake: "the redirect was assessed as a browser-only concern, but the fetcher follows it with its own network position and credentials"
+    probe: "submit our redirect URL where a fetcher will consume it (a link preview, an import-by-URL, a webhook test, an avatar fetch) and observe whether it reaches a host we control or an internal target"
+    kill:
+      mechanism: 'The fetcher re-validates the destination after each hop against its own allowlist, rather than trusting the redirect source, so a redirect to an off-list host is refused at the hop.'
+      observation: 'The fetcher records a refusal naming the off-list host and our callback receives no request from it, while a direct fetch of an allowlisted URL still succeeds.'
+      control: 'A fetcher that follows the redirect without re-validating produces a callback from our host (or an internal fetch), proving the redirect is followed when the re-validation is absent.'
+      basis: 'OWASP Unvalidated Redirects and Forwards Cheat Sheet (validate at every hop, not only at input); CWE-601'
+    classes: [redirect, fetcher]
+
 stages:
   - id: surface
     gate: {require: "sinks.count >= 1 and situation.matched >= 1"}

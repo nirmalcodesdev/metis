@@ -2,7 +2,7 @@
 name: mass-assignment
 description: Mass assignment and API over-exposure testing for unauthorized field binding, privilege escalation, and schema introspection
 class: mass_assignment_api_exposure
-recipe: none
+recipe: mass_assignment
 tier: core
 display_name: Mass Assignment and API Over-exposure (Object Injection, Shadow APIs, Excessive Data Exposure)
 cwe:
@@ -62,6 +62,16 @@ When auditing API endpoints (especially `POST`, `PUT`, `PATCH` on profile, regis
 
 ## 2. Framework-Specific Model Binding Vectors
 
+> **The oracle is not the response — it is the field after a fresh re-read.** A `200` that echoes the
+> field back proves the binder accepted it; only a new `GET` after re-login proves it *persisted*, and
+> only a persisted privileged field is a finding. `objects/assignable_fields` carries one row per
+> binder with the shape that bypasses its allowlist; this section is the map, that table is the probe.
+>
+> **The second-order path is the one that gets missed.** The API serialiser may allowlist fields while
+> an importer, a webhook consumer, a job worker, or a draft-to-publish transition writes straight to the
+> model. Probe those as separate surfaces: set the privileged field on a draft, publish, fresh-read.
+> A CSV/XLSX import that treats the header row as a column map is the same bug with a different door.
+
 Modern frameworks handle parameter binding with unique vulnerabilities:
 
 - **Node.js / Express / TypeScript (Prisma, Mongoose, TypeORM)**:
@@ -75,7 +85,25 @@ Modern frameworks handle parameter binding with unique vulnerabilities:
 - **PHP / Laravel**:
   - Eloquent models with empty `$guarded = []` or overly permissive `$fillable` arrays.
 - **Java / Spring Boot**:
-  - `@ModelAttribute` or Jackson `@RequestBody` deserializes JSON directly into domain entity classes, populating setter methods automatically.
+  - `@ModelAttribute` binds **every** request parameter to setters on the target object, so a field you
+    never sent and the form never showed is still written. Jackson `@RequestBody` into a domain entity
+    does the same for a JSON body. The discriminator is which annotation the handler uses: `@RequestBody`
+    with a DTO is usually safe, `@ModelAttribute` with an entity usually is not.
+- **NestJS / class-transformer**:
+  - `plainToInstance` with `excludeExtraneousValues: false` (the default) keeps fields the DTO never
+    declared; `@Exclude()` only strips them when `excludeExtraneousValues: true` is set and the class
+    is actually transformed. Check the `ValidationPipe` whitelist and forbidNonWhitelisted options —
+    both default to false.
+- **Entity Framework / .NET**:
+  - `db.Update(model)` from a bound view model marks every property modified, including navigation
+    properties and `IsAdmin`-style flags the form did not post. `[Bind]`/`TryUpdateModel` without an
+    allowlist is the equivalent of `permit!`.
+
+> **The universal payload shape, in the order that beats allowlists:** top-level key, then nested object
+> (`{"user":{"role":"admin"}}`), then bracket notation (`user[role]=admin`), then array form
+> (`roles[]=admin`), then duplicate key (`role=user&role=admin`, where the last or first wins depending
+> on the framework). Send all five against the same field before concluding the binder is strict — an
+> allowlist that filters the top level routinely passes the nested form straight through.
 
 ---
 

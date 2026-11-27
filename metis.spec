@@ -21,6 +21,14 @@ for md_file in metis_root.rglob('skills/**/*.md'):
     rel_path = md_file.relative_to(project_root)
     datas.append((str(md_file), str(rel_path.parent)))
 
+# The shared decision tables under skills/data are YAML, not Markdown, and the
+# recipe layer serves their rows to the agent at run time. Without this glob a
+# frozen build ships every recipe pointing at a table that is not there: lint
+# passes on the source tree and the packaged scan stalls at the ladder stage.
+for data_file in metis_root.rglob('skills/data/**/*.yaml'):
+    rel_path = data_file.relative_to(project_root)
+    datas.append((str(data_file), str(rel_path.parent)))
+
 for jinja_file in metis_root.rglob('agents/**/*.jinja'):
     rel_path = jinja_file.relative_to(project_root)
     datas.append((str(jinja_file), str(rel_path.parent)))

@@ -1,0 +1,126 @@
+# Which XML parser resolves external entities by default in 2025-2026, by language and version (recipe xxe, stage `fingerprint`).
+#
+# The corpus's XXE false negative is version-shaped: lxml 5.0, .NET's
+# DtdProcessing=Prohibit and libxml2 2.9 all changed the default, while Java
+# JAXP did not. Sending the classic payload without checking the runtime's
+# default reads a hardened stack as "no parser", and skipping Java because
+# "modern frameworks are safe" misses the one stack that is still live.
+#
+# Checked 2026-11-27.
+table: fingerprints/xml_parsers
+class: xxe
+kind: fingerprint
+checked: "2026-11-27"
+note: >-
+  Java JAXP is the outlier that matters: FSP is on by default but the default
+  configuration does not restrict external entity resolution, so a plain
+  DocumentBuilderFactory parsing untrusted XML is still XXE-vulnerable in 2026.
+  The opposite error is lxml: since 5.0 the default is resolve_entities='internal',
+  so file:// reads need an explicit opt-in and a clean result there is the default,
+  not a control.
+source: "https://docs.oracle.com/en/java/javase/17/security/java-api-xml-processing-jaxp-security-guide.html; https://lxml.de/5.0/changes-5.0.0.html; https://learn.microsoft.com/en-us/dotnet/api/system.xml.xmlreadersettings.dtdprocessing; https://www.php.net/manual/en/function.libxml-disable-entity-loader.php; https://gitlab.gnome.org/GNOME/libxml2/-/releases/v2.13.0; https://cheatsheetseries.owasp.org/cheatsheets/XML_External_Entity_Prevention_Cheat_Sheet.html"
+rows:
+  - id: java-jaxp-default
+    when: "language == java and parser == DocumentBuilderFactory"
+    do: "POST <?xml version=\"1.0\"?><!DOCTYPE r [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><r>&x;</r> as application/xml"
+    oracle: "the parsed or transformed output contains root:x:0:0"
+    control: "the same document without the DOCTYPE returns 200 parsed normally, proving the endpoint parses XML at all"
+    proves: "still vulnerable by default in 2026: the JAXP guide states the default configuration does not restrict external entity resolution"
+    source: "https://docs.oracle.com/en/java/javase/17/security/java-api-xml-processing-jaxp-security-guide.html"
+    checked: "2026-11-27"
+  - id: java-stax-default
+    when: "language == java and parser == XMLInputFactory"
+    do: "the same DOCTYPE payload, posted to an endpoint that streams (StAX) rather than DOM-parses"
+    oracle: "entity resolved (root:x:0:0 in the output) or an error naming the external entity it tried to load"
+    control: "a document with no DTD parses cleanly, and a document with SUPPORT_DTD=false on a patched build returns the literal &x;"
+    proves: "DTD processing defaults enabled in StAX and the external-entity default is unspecified, so both flags must be set; FSP does not cover StAX"
+    source: "https://cheatsheetseries.owasp.org/cheatsheets/XML_External_Entity_Prevention_Cheat_Sheet.html (StAX section)"
+    checked: "2026-11-27"
+  - id: dotnet-xmlreader-default
+    when: "language == dotnet and parser == XmlReader"
+    do: "the same DOCTYPE payload against an endpoint that uses XmlReader.Create(stream) with settings not shown in the response"
+    oracle: "an exception naming DTD processing as prohibited (XmlException), i.e. the parser refused before resolving"
+    control: "the same endpoint with DtdProcessing.Parse and a resolver set returns root:x:0:0, proving the payload would fire if the switch were on"
+    proves: "DtdProcessing defaults to Prohibit; a modern XmlReader is safe and this row is the negative, not the finding"
+    source: "https://learn.microsoft.com/en-us/dotnet/api/system.xml.xmlreadersettings.dtdprocessing"
+    checked: "2026-11-27"
+  - id: dotnet-xmltextreader-legacy
+    when: "language == dotnet and framework_version < 4.5.2"
+    do: "the same DOCTYPE payload against an endpoint on a pre-4.5.2 framework"
+    oracle: "root:x:0:0 in the output"
+    control: "the identical request against a 4.5.2+ endpoint returns the DTD-prohibited exception, proving the version boundary rather than a different code path"
+    proves: "XmlTextReader is unsafe by default below 4.5.2, and XmlDocument is only safe from 4.5.2; check httpRuntime targetFramework, not the assembly version"
+    source: "https://cheatsheetseries.owasp.org/cheatsheets/XML_External_Entity_Prevention_Cheat_Sheet.html (.NET matrix, quoting Dean Fleming)"
+    checked: "2026-11-27"
+  - id: python-lxml-4x
+    when: "language == python and parser == lxml and version < 5.0"
+    do: "POST the DOCTYPE payload to an endpoint using lxml.etree.parse on the body"
+    oracle: "root:x:0:0 in the response or in an error body"
+    control: "pip show lxml confirms the version; on 5.0+ the same request returns the literal entity, proving the version is the deciding factor"
+    proves: "pre-5.0 lxml expands external entities by default"
+    source: "https://lxml.de/5.0/changes-5.0.0.html"
+    checked: "2026-11-27"
+  - id: python-lxml-5x-default
+    when: "language == python and parser == lxml and version >= 5.0"
+    do: "the DOCTYPE payload, then the same payload with an internal-only entity (&x; defined as a literal string)"
+    oracle: "the internal-only entity expands while the file:// entity does not, which proves resolve_entities='internal' is in effect"
+    control: "an explicit resolve_entities=True call site on the same version returns root:x:0:0, proving the opt-in exists and is the finding"
+    proves: "since lxml 5.0 external entities are NOT expanded by default; 'internal entity expansion works' is not evidence of external entity support"
+    source: "https://lxml.de/5.0/changes-5.0.0.html; https://lxml.de/FAQ.html"
+    checked: "2026-11-27"
+  - id: python-stdlib-expat
+    when: "language == python and parser == xml.etree"
+    do: "the DOCTYPE payload against an endpoint using xml.etree/xml.dom/xml.sax"
+    oracle: "no file content; Expat raises an undefined-entity or external-entity error"
+    control: "a billion-laughs entity expansion still succeeds, proving the parser runs and only external access is refused"
+    proves: "Python stdlib Expat does not access local files or open network connections by default; the residual risk is expansion DoS, not XXE"
+    source: "https://docs.python.org/3/library/xml.html"
+    checked: "2026-11-27"
+  - id: php-libxml-29-plus
+    when: "language == php and libxml_version >= 2.9.0"
+    do: "POST the DOCTYPE payload to a DOMDocument::loadXML endpoint, then repeat against a path known to pass LIBXML_NOENT"
+    oracle: "the default path returns the literal &x;; the NOENT path returns root:x:0:0"
+    control: "the NOENT path is the positive control: it proves this build can resolve entities when asked, so the clean default is a default and not a broken file read"
+    proves: "entity substitution is off by default at libxml2 >= 2.9.0; the finding is the LIBXML_NOENT/LIBXML_DTDLOAD call site"
+    source: "https://www.php.net/manual/en/function.libxml-disable-entity-loader.php"
+    checked: "2026-11-27"
+  - id: php-84-no-xxe-flag
+    when: "language == php and php_version >= 8.4"
+    do: "the DOCTYPE payload against an endpoint that sets LIBXML_NO_XXE on a libxml2 >= 2.13 build"
+    oracle: "the external entity is refused while internal entity expansion still works"
+    control: "the same build without LIBXML_NO_XXE resolves the external entity, proving the flag is the control"
+    proves: "libxml2 >= 2.13 adds XML_PARSE_NO_XXE, exposed in PHP >= 8.4; a hardened 2.13+ build can expand internal entities and refuse external ones"
+    source: "https://gitlab.gnome.org/GNOME/libxml2/-/releases/v2.13.0"
+    checked: "2026-11-27"
+  - id: php-8-deprecated-loader
+    when: "language == php and php_version >= 8.0"
+    do: "send no probe: read the source or the error text for DOMDocument::loadXML(..., LIBXML_NOENT) or LIBXML_DTDLOAD on the same endpoint you fingerprinted"
+    oracle: "the flags are present (finding) or absent (default-safe); libxml_disable_entity_loader(true) in the source proves nothing either way"
+    control: "a PHP 7 code base with libxml_disable_entity_loader(true) and no NOENT returns the literal entity, proving the deprecated call is not the control"
+    proves: "libxml_disable_entity_loader is deprecated as of PHP 8.0.0; treating its presence as a control is reading dead code"
+    source: "https://www.php.net/manual/en/function.libxml-disable-entity-loader.php"
+    checked: "2026-11-27"
+  - id: xml-parser-surface-detect
+    when: "any"
+    do: "send three bodies in one batch: a plain <r>a</r>, the DOCTYPE payload, and a malformed <r><x></r>, then read the error text"
+    oracle: "the malformed body's error names a parser or library (Xerces, Expat, libxml, .NET XmlReader, Nokogiri), which selects the rows above"
+    control: "the well-formed body returns 200, proving the endpoint parses XML rather than treating the body as text"
+    proves: "the fingerprint that picks which parser row applies, before any entity work"
+    source: "docs/research/exposure.md s4.1 (parser defaults table)"
+    checked: "2026-11-27"
+  - id: soap-and-saml-envelope
+    when: "protocol == soap or protocol == saml"
+    do: "present the DOCTYPE payload inside the envelope's first element: <!DOCTYPE soap:Envelope [<!ENTITY x SYSTEM \"file:///etc/passwd\">]> then &x; in a text node"
+    oracle: "root:x:0:0 appears in the SOAP fault detail or the assertion processing output"
+    control: "a well-formed envelope without the DOCTYPE returns the normal fault or response, proving the envelope is parsed by the same stack"
+    proves: "SOAP and SAML give you a legitimate XML body shape, so a WAF that inspects for suspicious roots still lets the DOCTYPE through"
+    source: "https://cheatsheetseries.owasp.org/cheatsheets/XML_External_Entity_Prevention_Cheat_Sheet.html"
+    checked: "2026-11-27"
+  - id: office-and-svg-carrier-detect
+    when: "upload == document"
+    do: "upload a DOCX/XLSX/ODT whose word/document.xml (or xl/workbook.xml, content.xml) carries a DOCTYPE + entity; separately upload an SVG with the same DOCTYPE"
+    oracle: "the preview or extracted text contains root:x:0:0, or an OAST hit at the preview worker"
+    control: "repackage with a benign edit only and confirm it still uploads 200, proving any rejection is the DTD and not the rezip"
+    proves: "the carrier decides reachability: document preview and SVG rasterization are separate parsers from the API's XML body"
+    source: "https://cheatsheetseries.owasp.org/cheatsheets/XML_External_Entity_Prevention_Cheat_Sheet.html"
+    checked: "2026-11-27"

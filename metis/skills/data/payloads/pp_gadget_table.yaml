@@ -1,0 +1,116 @@
+# Prototype-pollution gadget table: the exact pollution, then the observable (recipe prototype_pollution, stage `ladder`).
+#
+# A gadget row is only worth sending after the canary row in
+# fingerprints/pp_payload_shapes has already fired on the same request path.
+# Without that precondition a clean result means "the merge did not run here",
+# not "the gadget is patched", and the agent will mis-file the sink as fixed.
+#
+# Checked 2026-11-27.
+table: payloads/pp_gadget_table
+class: prototype_pollution
+kind: ladder
+checked: "2026-11-27"
+note: >-
+  The client-side gadget worth money in 2026 is a sanitizer whose own option
+  lookup reads through Object.prototype: pollute tagNameCheck/attributeNameCheck
+  and DOMPurify 3.2.3 hands back a live onfocus attribute. Fixed in 3.2.4, so
+  version the sanitizer first. Server-side rows persist for the life of the Node
+  process - mark them destructive and never run them without a restart window.
+source: "https://github.com/cure53/DOMPurify/security/advisories/GHSA-v9jr-rg53-9pgp; https://nodejs.org/api/child_process.html; https://portswigger.net/research/server-side-prototype-pollution; https://github.com/advisories/GHSA-xxjr-mmjv-4gpg"
+rows:
+  - id: dompurify-custom-element-handling
+    when: "client and sanitizer == dompurify and version <= 3.3.3"
+    do: "Object.prototype.tagNameCheck=/.*/; Object.prototype.attributeNameCheck=/.*/; then DOMPurify.sanitize('<x-x onfocus=window.__metis_xss=1 tabindex=0 autofocus>') into innerHTML"
+    oracle: "the sanitized output still contains onfocus (or the sink's [onfocus] node count is 1) and focusing it sets window.__metis_xss === 1"
+    control: "DOMPurify 3.2.4 or later returns an empty string and 0 handlers for the identical input, proving the version boundary rather than a broken payload"
+    proves: "CUSTOM_ELEMENT_HANDLING resolves its checks through Object.prototype; affected 3.0.1-3.3.3, CVSS 7.1, fixed 3.3.4"
+    source: "https://github.com/cure53/DOMPurify/security/advisories/GHSA-v9jr-rg53-9pgp (CVE-2026-41238)"
+    checked: "2026-11-27"
+  - id: dompurify-use-profiles-array
+    when: "client and sanitizer == dompurify and version < 3.3.2"
+    do: "pollute Array.prototype so a tag name is pushed into the profile list, then DOMPurify.sanitize(payload,{USE_PROFILES:{html:true}})"
+    oracle: "event-handler attributes survive sanitization on the injected element"
+    control: "the same caller with an explicit ALLOWED_ATTR list drops the handler, proving the profile path is the weak one"
+    proves: "Array.prototype pollution reaches USE_PROFILES; fixed 3.3.2"
+    source: "https://github.com/advisories/GHSA-cj63-jhhr-wcxv (CVE-2026-65913)"
+    checked: "2026-11-27"
+  - id: dompurify-depth-dos
+    when: "client and sanitizer == dompurify and version < 3.1.3"
+    do: "Object.prototype.__depth=0 then a deeply nested mXSS payload into sanitize()"
+    oracle: "the sanitizer returns markup with handlers, or the tab crashes"
+    control: "on 3.5.0 the same nesting returns clean output with no handler"
+    proves: "CVE-2024-45801; the 600-deep variant crashed the renderer in the source brief - DoS-shaped, do not run against production"
+    source: "https://github.com/cure53/DOMPurify/security/advisories/GHSA-mmhx-hmjr-r674 (CVE-2024-45801)"
+    checked: "2026-11-27"
+  - id: dompurify-in-place-hooks
+    when: "client and sanitizer == dompurify and config == in_place_or_hooks"
+    do: "pollute a handler key the app's afterSanitizeAttributes hook reads, then sanitize(html,{IN_PLACE:true}) on an element already in the DOM"
+    oracle: "the attached subtree keeps an event handler after sanitize() returns"
+    control: "the string API path (sanitize(html) then innerHTML) strips the same handler, proving the configuration is the difference"
+    proves: "2026's DOMPurify CVEs cluster in IN_PLACE / hooks / CUSTOM_ELEMENT_HANDLING, not in the string API; fixed across 3.4.12-3.5.0"
+    source: "https://github.com/advisories/GHSA-55q2-fjhq-7xh7 (CVE-2026-75838); https://github.com/advisories/GHSA-c2j3-45gr-mqc4"
+    checked: "2026-11-27"
+  - id: vue2-template-compiler
+    when: "client and framework == vue2 and build_has_compiler == true"
+    do: "Object.prototype.template='<img src=x onerror=window.__metis_xss=1>' before a component with no template option mounts"
+    oracle: "the injected markup renders and the flag becomes 1"
+    control: "the Vue 3 runtime-only build (vue.runtime.esm-bundler.js) ignores the same pollution, proving the compiler must be present"
+    proves: "UNVERIFIED - no working end-to-end chain was built for this row; treat as a lead, not a finding"
+    source: "skill:prototype_pollution.md Vue gadget section (mechanism unconfirmed this run)"
+    checked: "2026-11-27"
+  - id: handlebars-partial-injection
+    when: "server or client and framework == handlebars and version < 4.7.9"
+    do: "pollute Object.prototype.template / partial keys, then render a page whose partial name is attacker-influenced"
+    oracle: "rendered output contains the attacker template's marker (a computed expression result)"
+    control: "the same payload on 4.7.9 renders the default partial, proving the version gate"
+    proves: "CVE-2026-33916 (PP leading to XSS via partial template injection), affected 4.0.0-<4.7.9 - cite the advisory, do not invent a chain"
+    source: "OSV advisory index query https://api.osv.dev/v1/query for CVE-2026-33916 (queried 2026-11-27)"
+    checked: "2026-11-27"
+  - id: node-spawn-shell
+    when: "server and runtime == node and sink == child_process_spawn"
+    do: "pollute Object.prototype.shell=true, then trigger any spawn(cmd,args,{}) with args carrying 'x; id'"
+    oracle: "command output of id (uid=) appears in the child's output, or an OAST callback from the shelled command"
+    control: "the same trigger where the app passes {shell:false} explicitly runs no command substitution, proving the option object is read from the prototype"
+    proves: "destructive: pollution persists for the life of the process - require a restart window. Mechanism from Node docs (options.shell, options.env default process.env); end-to-end UNVERIFIED"
+    source: "https://nodejs.org/api/child_process.html (v26.13.1, options.shell and options.env)"
+    checked: "2026-11-27"
+  - id: node-node-options-env
+    when: "server and runtime == node and sink == child_process_spawn"
+    do: "pollute Object.prototype.env={NODE_OPTIONS:'--require /tmp/metis-probe.js'}, then trigger a child spawn whose options object is bare"
+    oracle: "the child process loads the module (a marker file appears or a local listener gets a connection)"
+    control: "a child spawned with an explicit env allow-list loads nothing, proving env inheritance is the mechanism"
+    proves: "destructive: process-lifetime pollution. UNVERIFIED end-to-end; the env default is documented, the exploit is not"
+    source: "https://nodejs.org/api/child_process.html (options.env default process.env)"
+    checked: "2026-11-27"
+  - id: express-json-spaces-detector
+    when: "server and framework == express"
+    do: "'{\"__proto__\":{\"json spaces\":10}}' on a merge endpoint, then GET any JSON API route"
+    oracle: "that route's JSON now arrives indented (multiple spaces per level) where it was compact before"
+    control: "the same GET before the merge is compact, and a non-Express route on the same host stays compact, proving the read came from app settings"
+    proves: "the safest server-side PP detector: Express json spaces flows into res.json; hardened in Express 4.17.3+ so a hit means an older runtime"
+    source: "https://portswigger.net/research/server-side-prototype-pollution (safe detection methods)"
+    checked: "2026-11-27"
+  - id: express-parameter-limit
+    when: "server and framework == express"
+    do: "'{\"__proto__\":{\"parameterLimit\":1}}' then GET '?a=1&b=2' on a query the app echoes back"
+    oracle: "only 'a' is visible to the app where both were before, proving the parser read the polluted limit"
+    control: "the same request before the merge shows both parameters"
+    proves: "a read-only detector; destructive only if the app relies on multi-parameter queries, so run it after the json-spaces row"
+    source: "https://portswigger.net/research/server-side-prototype-pollution"
+    checked: "2026-11-27"
+  - id: express-body-status-xss
+    when: "server and framework == express and sink == res_send_object"
+    do: "pollute Object.prototype.body and Object.prototype._body with a script-bearing string, then request a route that res.send(obj)s a JSON object"
+    oracle: "the response Content-Type becomes text/html and the body contains the attacker string unescaped"
+    control: "before the pollution the same route answers application/json with the same object, proving the type flip is the pollution"
+    proves: "destructive and stored: request-body overwrite is a lab technique. It converts a JSON API into reflected XSS with no route change"
+    source: "https://portswigger.net/research/server-side-prototype-pollution (request body overwrite)"
+    checked: "2026-11-27"
+  - id: ejs-output-function-name
+    when: "server and framework == ejs"
+    do: "pollute Object.prototype.outputFunctionName='x;process.mainModule.require(\"child_process\").execSync(\"id\");s' then render any template"
+    oracle: "the render response carries uid= output, or an OOB callback fires at render time"
+    control: "the same render before the pollution returns the normal page, and a patched ejs ignores the option"
+    proves: "CVE-2022-29078 is the canonical EJS PP-to-RCE gadget; it needs the app to pass settings objects that inherit from Object.prototype"
+    source: "https://nvd.nist.gov/vuln/detail/CVE-2022-29078"
+    checked: "2026-11-27"

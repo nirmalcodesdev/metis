@@ -66,6 +66,16 @@ where:
       control: 'On a content-type-scoped filter the member-token multipart or form variant returns the admin 200 body or applies the state change while the JSON variant returns 403; producing that split on a sibling action proves the transmute probe can reveal a parser-zone gap.'
       basis: 'target: established by this row''s observation that the same admin action returns the same 403 error code under the member token for JSON, form-urlencoded and multipart bodies with no state change, and 200 for the admin token in all three - route-level authorization that runs before body parsing and a single dispatch per action are this target''s wiring, not a protocol rule; skill:broken_function_level_authorization.md ''### Content-Type Paths'''
 
+  - situation: "a privileged transition is completed by a job, a webhook replay, or a callback rather than by the user-facing route"
+    mistake: "the role guard lives on the route that creates the job, and the transition endpoint or the replay path authorizes on the job id alone"
+    probe: "create the object as a member, then call the transition (approve, finalize, publish, export_all) or the webhook redeliver path with a member token, and read the resulting state as an admin"
+    kill:
+      mechanism: 'Authorization re-evaluated at the transition: the approve/finalize handler loads the caller identity and checks the required role on that request, rather than trusting the identity recorded when the job was created or the signature on a delivery.'
+      observation: 'The member token receives 403 from the transition endpoint and the object state stays in its pre-approval state on a fresh admin read; a replayed delivery with a member token is rejected with the same 403.'
+      control: 'The same transition with an admin token succeeds and the fresh read shows the new state, proving the endpoint works and the 403 is the role check rather than a broken route.'
+      basis: 'OWASP API5:2023 (function-level authorization must be enforced on every route that performs the function); CWE-862'
+    classes: [authz, async]
+
 stages:
   - id: surface
     gate: {require: "role_matrix.roles_inventoried >= 2 and routes.privileged >= 1"}
@@ -73,12 +83,14 @@ stages:
     reference: ["# Broken Function Level Authorization (BFLA)", "## Attack Surface"]
 
   - id: principals
+    scope: class
     gate: {require: "auth_pair.registered == true and role_matrix.tokens_collected == true"}
     on_fail: switch_principal
     reference: ["### 2. Multi-Principal Session Management & Dynamic Token Correlation"]
 
   - id: matrix
     table_ref: authz/role_matrix
+    scope: class
     gate: {require: "role_matrix.actions_mapped == true and differential.complete == true"}
     on_fail: next_branch
     branches:
@@ -117,6 +129,7 @@ stages:
 
   - id: impact
     ladder: [impersonation_sudo, refund_credit_issuance, tenant_admin_config, data_deletion_export]
+    reference: ["## Impact"]
     gate: {require: "impact_step != null"}
     on_fail: FILE_AT_EXECUTION_ONLY
 

@@ -78,11 +78,15 @@ stages:
     ladder: [extension_variants, content_type_swap, magic_polyglot, config_handler_upload, presigned_metadata_swap, archive_structure, toolchain_exploit, scan_window_race]
     probes:
       names: ['avatar.jpg.php', 'report.pdf.html', '.pHp', 'file..png']
-    gate: {require: "channel.payload_stored == true"}
+    # Gate = one upload channel was exercised; branches = which channel it was.
+    # Gating on payload_stored made the presigned and processor branches
+    # unreachable whenever the store refused the payload - exactly the case
+    # those branches exist to handle.
+    gate: {require: "probes.upload_channels_sent == true"}
     on_fail: next_channel_rung
     branches:
       - {when: "channel.presigned_flow == true", goto: presigned}
-      - {when: "channel.processor_reached == true", goto: blind_oast}
+      - {when: "channel.processor_reached == true and channel.payload_stored != true", goto: blind_oast}
       - {when: "channel.payload_stored == true", goto: serving}
     reference: ["## Detection Channels", "## Core Payloads"]
 

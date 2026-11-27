@@ -59,15 +59,18 @@ stages:
   - id: surface
     gate: {require: "sinks.count >= 1 and situation.matched >= 1"}
     on_fail: STOP_AND_RECORD_NO_SURFACE
-    reference: ["# IDOR (Insecure Direct Object Reference) Playbook"]
+    reference: ["# Insecure Direct Object Reference (IDOR / BOLA) Specialist Playbook"]
 
   - id: principals
+    scope: class
     gate: {require: "auth_pair.registered == true"}
     on_fail: switch_principal
-    reference: ["## Two-Principal Discipline"]
+    reference: ["## 2. Detection & Validation Methodology"]
 
   - id: matrix
     table_ref: objects/id_shapes
+    reference: ["## 2. Detection & Validation Methodology"]
+    scope: class
     gate: {require: "differential.complete == true"}
     on_fail: next_branch
     branches:
@@ -93,9 +96,10 @@ stages:
     mode: [differential_response, state_change, exported_record]
     gate: {require: "proof_artifact != null"}
     on_fail: DEMOTE_TO_SUSPECTED_NOT_FILED
-    reference: ["## Verification and Impact"]
+    reference: ["## 5. Verification Checklist Before Reporting"]
 
   - id: impact
+    reference: ["## 4. Exploitation & Chaining"]
     ladder: [cross_tenant_read, admin_impersonation, bulk_export]
     gate: {require: "impact_step != null"}
     on_fail: FILE_AT_EXECUTION_ONLY

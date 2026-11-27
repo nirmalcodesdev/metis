@@ -94,6 +94,7 @@ stages:
 
   - id: impact
     ladder: [token_or_api_key_theft, profile_pii_exfiltration, sibling_subdomain_chain, acao_cache_poisoning]
+    reference: ["## Attack Surface & High-Value Targets"]
     gate: {require: "impact_step != null"}
     on_fail: FILE_AT_EXECUTION_ONLY
 

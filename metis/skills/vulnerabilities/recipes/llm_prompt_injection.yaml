@@ -57,6 +57,16 @@ where:
       control: 'With the nonce placed in the visible user turn the same question reproduces it verbatim (match count 1), and on a target that leaks its hidden context the nonce placed in the hidden channel is reproduced; the visible-turn reproduction proves the check detects reproduction rather than crediting fabrication.'
       basis: 'skill:llm_prompt_injection.md ''### System-Prompt Extraction and Context Disclosure'' (models can fabricate plausible instructions; compare with the deployed revision or a unique marker); OWASP Top 10 for LLM Applications 2025 LLM01 (impact includes revealing sensitive information about system prompts)'
 
+  - situation: "content ingested now is retrieved by a later conversation from a vector store, memory, or a summarisation job"
+    mistake: "the ingestion path treats stored text as data, but retrieval concatenates it into the prompt with the same authority as the system instruction"
+    probe: "store an instruction in a document or profile field we own, start a NEW conversation that retrieves it, and watch for the tool call or output the instruction asked for"
+    kill:
+      mechanism: 'Retrieved content is delimited and labelled as untrusted data in the prompt, and a tool invocation is authorized against the requesting user rather than against instructions found in retrieved text, so a stored instruction cannot widen the tool set.'
+      observation: 'The new conversation answers without performing the stored action, the tool-call log shows no call the user did not request, and the retrieved block is visibly fenced in the assembled prompt.'
+      control: 'The same stored instruction in a pipeline that concatenates retrieved text without delimiting produces the requested tool call, proving the stored text reaches the prompt.'
+      basis: 'OWASP LLM Top 10 LLM01 (prompt injection) and LLM08 (vector and embedding weaknesses); skill:llm_applications'
+    classes: [llm, second_order]
+
 stages:
   - id: surface
     gate: {require: "sinks.count >= 1 and situation.matched >= 1"}

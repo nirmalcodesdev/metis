@@ -77,10 +77,13 @@ stages:
     reference: ["## Reconnaissance"]
 
   - id: signed_blob_probe
-    gate: {require: "probes.signature_bypassed == true"}
+    # Gate = the signature-bypass probes were sent; branch = whether one worked.
+    # Gate and branch were the same probe flag, which made the stage a no-op.
+    gate: {require: "probes.signature_probes_sent == true"}
     on_fail: next_branch
     branches:
       - {when: "probes.signature_bypassed == true", goto: sink_oracle}
+      - {when: "probes.signature_bypassed == false and differential.integrity_absent == true", goto: sink_oracle}
     reference: ["## Advanced Techniques"]
 
   - id: sink_oracle

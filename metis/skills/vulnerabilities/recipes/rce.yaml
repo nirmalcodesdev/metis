@@ -57,6 +57,16 @@ where:
       control: 'On an unpatched merge the same payload makes a later {} response include the injected key, and a spawn with NODE_OPTIONS=--require pointing at a collector-hosted module produces the check_callback_hits hit; either observation proves the pollution-to-spawn path is detectable.'
       basis: 'skill:rce.md ''### Step 5: Server-Side Prototype Pollution (SSPP) to RCE (Node.js)''; CWE-1321 (prototype pollution)'
 
+  - situation: "a document converter, thumbnailer, or report generator spawns an external tool with user-supplied content"
+    mistake: "the web path is hardened, but the worker invokes the tool on a file we uploaded, and that file is the input"
+    probe: "upload a document crafted for the converter (an image with an embedded command in a metadata field, an SVG with a handler, a template with an include) and read the produced artifact and the worker log"
+    kill:
+      mechanism: 'The converter runs with a fixed argv, an empty environment, and a resource-limited sandbox, and its input is parsed by a library rather than handed to a shell, so content inside the file cannot become an argument or a command.'
+      observation: 'The produced artifact is a normal rendering, the worker log shows the fixed argv with our file as the last operand, no OOB callback arrives, and no file appears at a path the content named.'
+      control: 'A worker that invokes the tool through a shell, or with the content in an argument position, executes the embedded command (an OOB callback or a written file), proving the content reaches an execution position.'
+      basis: 'CWE-78 (OS command injection) and CWE-88 (argument injection); OWASP File Upload Cheat Sheet (never hand uploaded content to a shell)'
+    classes: [rce, async]
+
 stages:
   - id: surface
     gate: {require: "sinks.count >= 1 and situation.matched >= 1"}
@@ -87,21 +97,24 @@ stages:
     reference: ["## 3. Defense Evasion & WAF Bypasses"]
 
   - id: math_oracle
-    gate: {require: "differential.math_evaluated == true"}
+    # Gate = the probe ran; branch = the oracle answered. Gating on the oracle
+    # and branching on the same expression made the branch unconditional.
+    gate: {require: "probes.math_payload_sent == true"}
     on_fail: next_branch
     branches:
       - {when: "differential.math_evaluated == true", goto: ladder}
+      - {when: "differential.math_evaluated == false", goto: timing_oracle}
     reference: ["#### Scenario A: Output-Visible Execution (Deterministic Arithmetic Oracle)"]
 
   - id: timing_oracle
-    gate: {require: "differential.timing_confirmed == true"}
+    gate: {require: "probes.timing_payload_sent == true"}
     on_fail: next_branch
     branches:
       - {when: "differential.timing_confirmed == true", goto: ladder}
     reference: ["#### Scenario B: Blind Execution (Statistical Timing Protocol)"]
 
   - id: argument_escalation
-    gate: {require: "differential.flag_accepted == true"}
+    gate: {require: "probes.flag_payload_sent == true"}
     on_fail: next_branch
     branches:
       - {when: "differential.flag_accepted == true", goto: ladder}

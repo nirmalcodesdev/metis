@@ -65,6 +65,16 @@ where:
       control: 'If the selector were authoritative, user_b''s replay at org_a returns 200 and org_a''s member list or export contains the new record, making the org_a and org_b replays indistinguishable.'
       basis: 'target: tenant derivation from the session is this application''s design, established by the org_a-versus-org_b replay comparison; skill:business_logic.md'
 
+  - situation: "the charged or credited amount is settled by a job on a schedule, after the user-facing quote is rendered"
+    mistake: "the invariant is checked against the rendered quote and re-derived at settlement from mutable state, so a change between the two is never re-validated"
+    probe: "quote, then change the plan/quantity/coupon before the settlement job runs, then read the settlement record and the ledger after the next cycle"
+    kill:
+      mechanism: 'Settlement recomputes and re-validates the invariant from the persisted pricing snapshot: the job asserts the settled amount equals the quoted amount or re-applies the business rule, and refuses to settle a divergent amount.'
+      observation: 'The settlement record equals the original quote (or the job logs a price-mismatch refusal and the ledger is unchanged), and re-reading the invoice after the cycle shows no unexplained delta.'
+      control: 'A settlement path that trusts the current mutable state produces a ledger delta between the quote and the settled amount, proving the job applies the changed value when the re-validation is absent.'
+      basis: 'OWASP API6:2023 (sensitive business flows must enforce their constraints at execution time); skill:business_logic second-order section'
+    classes: [business, async]
+
 stages:
   - id: surface
     gate: {require: "workflow.archetype != null and situation.matched >= 1"}
@@ -72,6 +82,7 @@ stages:
     reference: ["# Business Logic Flaws Specialist Playbook", "## 1. The Domain Archetype & Invariant Extraction Matrix"]
 
   - id: principals
+    scope: class
     gate: {require: "auth_pair.registered == true"}
     on_fail: switch_principal
     reference: ["### Step 6: Multi-Tenant Workspace & Role Bleed"]
@@ -80,6 +91,7 @@ stages:
     table_ref: workflow/invariants
     probes:
       invariants: [balance_non_negative, total_recompute, quantity_positive, coupon_max_uses, refund_lte_capture, ledger_conservation, seats_within_plan, tenant_immutable, single_use_token_once, entitlements_locked]
+    scope: class
     gate: {require: "workflow.invariants_probed == true"}
     on_fail: next_branch
     branches:
@@ -111,6 +123,7 @@ stages:
 
   - id: impact
     ladder: [zero_dollar_purchase, workflow_step_skip, quota_overrun, tenant_privilege_retention]
+    reference: ["## 1. The Domain Archetype & Invariant Extraction Matrix"]
     gate: {require: "impact_step != null"}
     on_fail: FILE_AT_EXECUTION_ONLY
 

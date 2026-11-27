@@ -2,7 +2,7 @@
 name: sql_injection
 description: SQL injection testing covering boolean differential, statistical timing, union extraction, modern ORMs, and WAF evasion
 class: sqli
-recipe: none
+recipe: sql_injection
 tier: core
 display_name: SQL Injection (SQLi - Blind, Error-based, Time-based, In-band)
 cwe:
@@ -136,17 +136,58 @@ When query results are reflected on the page:
 ## 3. Autonomous Metis Tool Orchestration & WAF Evasion
 
 ### 1. Autonomous WAF Evasion Engine
-When `repeat_request` reports `blocked_by_waf: true` or a `403 Forbidden` response:
-1. Craft evasion variants in your custom scripts:
-   - Comment slicing: `'/**/UNION/**/SELECT/**/1,version()-- -`
-   - Case variation: `' uNiOn SeLeCt 1,version()-- -`
-   - Double URL-encoding: `%2527%2520UNION%2520SELECT`
-2. Replay variants using:
-   - **Inline Comment Slicing**: `UNION/**/SELECT` or `/*!50000SELECT*/`
+
+**Test the WAF before you try to bypass it.** Send `?id=1 AND 1=1` — a tautology no application
+errors on. If that is 403, the WAF parses SQL and evasion research is worth the budget. If it is
+200, the WAF is not your obstacle and every family below is wasted requests: go back to the
+oracle ladder and find out why the payload did not fire.
+
+**"WAF bypass" is a property of a ruleset version, not of a payload.** The families below are
+ranked by whether they still defeat the shipped OWASP CRS, which is the best available proxy for
+a modern managed WAF. Cloudflare ships CRS as its OWASP Core Ruleset, so a CRS-covered family is
+covered there by default.
+
+**Still worth sending (in this order):**
+
+1. **Oversize-body truncation — the highest-yield family in 2026, and vendors document it.**
+   Put ~64-128 KB of benign padding before the payload: `{"pad":"AAAA…","id":"1' OR '1'='1"}`.
+   The WAF inspects only up to its body limit; the sink parses the whole body. Cloudflare's
+   managed rules inspect up to a size that varies by plan and exposes a `http.request.body.truncated`
+   signal; AWS WAF documents 8 KB on ALB by default (up to 64 KB) and 16 KB on CloudFront/API Gateway.
+   Oracle: the padded request returns 200 with SQL behaviour while the short request with the same
+   payload is 403. Mitigated only by an explicit "block oversize body" rule.
+2. **JSON-wrapped payloads** — still live on unpatched appliances, though current CRS added explicit
+   coverage (rules 942540/942550 reference the Claroty JSON-in-SQL research). Oracle: the plain form
+   is 403 and the wrapped form reaches the sink. The difference is itself the finding: the WAF parses
+the body as form data, not JSON.
+3. **HTTP parameter pollution against a first-occurrence WAF** — `?id=1&id=1' OR '1'='1`. CRS
+   inspects all values, so this is ruleset-dependent; success is evidence about the WAF's parameter
+   model, not about SQL. Confirm the framework takes the last value before trusting it.
+4. **Multipart or chunked body** where a proxy de-chunks differently from the WAF. Pair with a
+   smuggling check rather than treating it as a SQL technique.
+
+**Keep as FINGERPRINTS, not bypasses — do not grind these:**
+
+- **MySQL versioned comments `/*!50000SELECT*/`** — CRS rule 942500 matches this family explicitly
+  ("can be used to bypass SQLi detection") and 942440 matches bare `/*!`/`*/`. It is no longer a
+  reliable CRS bypass. It *is* a reliable **dialect discriminator**: on MySQL the body executes, on
+  Postgres it is an inert comment and the request stays syntactically valid. Use it to answer
+  "which engine" — that is what it is now for.
+- **`/**/` comment slicing and `%0a`/`%09`/`%0c` whitespace** — CRS normalises comments before
+  matching (`t:replaceComments` on 942130/942131/942160/942350/942540/942560, `t:removeCommentsChar`
+  on 942190) and matches on `[\s\x0b]` throughout, so these collapse to ordinary whitespace first.
+  Fallback only, never primary.
+- **Case variation (`uNiOn SeLeCt`)** — case-insensitive matching is universal; this has been dead
+  for a decade. It costs one request to confirm, then stop.
+- **Double URL-encoding `%2527`** — the sink receives `%27`, not `'`, unless a second decode happens
+  downstream. Only worth sending when the fingerprint showed two decode layers.
+- **Overlong UTF-8 (`%c0%a7`) and `%u0027`** — overlong forms are invalid per RFC 3629 and `%u`
+  decoding is IIS/legacy only. CRS runs `t:urlDecodeUni`. Dead except against an app that NFKC-folds
+  *after* the WAF; keep only the **fullwidth → NFKC** case (`%EF%BC%87`) for that target class.
+
+**Still fully valid, engine-side rather than WAF-side:**
    - **Hex String Literals**: `0x61646d696e` instead of `'admin'`
    - **Alternative Operators**: Replace `=` with `LIKE`, `IN (...)`, or `BETWEEN`
-   - **Whitespace / Linebreak Alternatives**: `%0a`, `%09`, `%0c` instead of spaces
-   - **Double URL Encoding**: `%2527%2520OR%25201%253D1`
 
 ### 2. HTTP Zonal Transmutation
 When edge WAF rules inspect JSON bodies or query parameters:

@@ -32,6 +32,7 @@ from agents import function_tool
 
 from metis.skills.recipes.gates import evaluate_gate
 from metis.skills.recipes.schema import Recipe, Stage, get_recipe, load_recipes
+from metis.skills.recipes.tables import table_slice_for
 
 
 logger = logging.getLogger(__name__)
@@ -161,6 +162,46 @@ def _class_state(cls: str) -> dict[str, Any]:
             "kills": [],
             "positives": [],
             "surface_frozen_until": None,
+            "on_fail_history": [],
+            "updated_at": None,
+            #: Per-surface progress: {surface: {...same shape...}}. A gate reads
+            #: this bag by default so evidence gathered on one endpoint cannot
+            #: satisfy another endpoint's stage.
+            "surfaces_state": {},
+        },
+    )
+
+
+def _surface_key(surface: str) -> str:
+    """Stable bucket key for a surface: URL minus query, lower-cased.
+
+    Query strings vary per probe (`?q=a` / `?q=b`), so keying on the raw URL
+    would scatter one endpoint's evidence across dozens of buckets and make
+    every gate unsatisfiable. The path is the surface; the parameter is part of
+    the observation, not the identity.
+    """
+    key = " ".join((surface or "").strip().lower().split())
+    if not key:
+        return "__class__"
+    cut = key.find("?")
+    if cut > 0:
+        key = key[:cut]
+    return key.rstrip("/") or key
+
+
+def _surface_state(cls: str, surface: str) -> dict[str, Any]:
+    """The progress record for one surface of one class."""
+    state = _class_state(cls)
+    buckets = state.setdefault("surfaces_state", {})
+    key = _surface_key(surface)
+    return buckets.setdefault(
+        key,
+        {
+            "current_stage": "surface",
+            "stage_reached": {},
+            "observations": {},
+            "kills": [],
+            "positives": [],
             "on_fail_history": [],
             "updated_at": None,
         },
@@ -319,7 +360,7 @@ def _evaluate_stage_gate(recipe: Recipe, stage: Stage, state: dict[str, Any]) ->
     return {"gate_passed": gate_passed, "branch_taken": branch_taken, "eval_state": eval_state}
 
 
-def record_observation(  # noqa: PLR0912
+def record_observation(  # noqa: PLR0912, PLR0915 - one linear procedure, split hurts readability
     cls: str,
     stage_id: str,
     observations: dict[str, Any],
@@ -361,61 +402,82 @@ def record_observation(  # noqa: PLR0912
             }
 
     with _recipes_lock:
-        state = _class_state(recipe.cls)
-        _merge_observations(state["observations"], observations)
+        class_state = _class_state(recipe.cls)
         now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
-        state["updated_at"] = now
+        class_state["updated_at"] = now
         if surface:
-            surfaces = state.setdefault("surfaces", [])
+            surfaces = class_state.setdefault("surfaces", [])
             if surface not in surfaces:
                 surfaces.append(surface)
 
-        verdict = _evaluate_stage_gate(recipe, stage, state)
+        # Two bags, and which one a gate reads is a property of the stage:
+        # a role matrix or an ID-shape sweep spans routes and needs the class
+        # aggregate, while a probe stage must only see its own surface. Reading
+        # the aggregate everywhere let endpoint A's `forged_accepted` satisfy
+        # endpoint B's gate, so B captured A's finding under B's URL.
+        surface_state = _surface_state(recipe.cls, surface)
+        _merge_observations(class_state["observations"], observations)
+        _merge_observations(surface_state["observations"], observations)
+        surface_state["updated_at"] = now
+        scoped_state = class_state if stage.scope == "class" else surface_state
+
+        verdict = _evaluate_stage_gate(recipe, stage, scoped_state)
         gate_passed = verdict["gate_passed"]
         response: dict[str, Any] = {
             "success": True,
             "class": recipe.cls,
             "stage": stage.id,
+            "scope": stage.scope,
+            "surface": surface,
             "gate": stage.gate.require,
             "gate_passed": gate_passed,
         }
 
         if gate_passed:
-            if stage.id not in state["stage_reached"]:
-                state["stage_reached"][stage.id] = {
+            if stage.id not in surface_state["stage_reached"]:
+                surface_state["stage_reached"][stage.id] = {
                     "reached_at": now,
                     "surface": surface,
                 }
+            class_state["stage_reached"].setdefault(
+                stage.id, {"reached_at": now, "surface": surface}
+            )
             if stage.id == "surface" and surface:
                 seeded = seed_where_hypotheses(recipe.cls, surface)
                 if seeded:
                     response["hypotheses_seeded"] = seeded
 
             if stage.id == "capture":
-                emitted = _emit_capture_primitive(recipe, state, surface)
+                # Capture reads the surface bag: the binding that proves this
+                # finding must be the binding recorded for this endpoint.
+                emitted = _emit_capture_primitive(recipe, surface_state, surface)
                 response["primitive_emitted"] = emitted
                 _persist_locked()
                 return response
 
             if verdict["branch_taken"]:
                 target = verdict["branch_taken"]
-                state["current_stage"] = target
+                surface_state["current_stage"] = target
                 response["branch_taken"] = target
                 response["next_stage"] = target
             else:
                 next_stage = _next_stage(recipe, stage.id)
-                state["current_stage"] = next_stage
+                surface_state["current_stage"] = next_stage
                 response["next_stage"] = next_stage
+            class_state["current_stage"] = surface_state["current_stage"]
             # A positive freezes new surface for the class until proven.
-            state["positives"].append({"stage": stage.id, "surface": surface, "at": now})
+            entry = {"stage": stage.id, "surface": surface, "at": now}
+            surface_state["positives"].append(entry)
+            class_state["positives"].append(entry)
         else:
-            state["on_fail_history"].append({"stage": stage.id, "at": now})
+            surface_state["on_fail_history"].append({"stage": stage.id, "at": now})
+            class_state["on_fail_history"].append({"stage": stage.id, "at": now})
             response["on_fail"] = stage.on_fail
             response["guidance"] = _on_fail_guidance(stage.on_fail, stage)
         _persist_locked()
 
-    response["current_stage"] = state.get("current_stage")
-    response["stage_reached"] = sorted(state.get("stage_reached", {}).keys())
+    response["current_stage"] = surface_state.get("current_stage")
+    response["stage_reached"] = sorted(surface_state.get("stage_reached", {}).keys())
     return response
 
 
@@ -648,6 +710,7 @@ def recipe_playbook(class_name: str) -> dict[str, Any]:
         "stages_completed": reached,
         "current_stage": {
             "id": stage.id,
+            "scope": stage.scope,
             "gate": stage.gate.require,
             "on_fail": stage.on_fail,
             "branches": [{"when": b.when, "goto": b.goto} for b in stage.branches],
@@ -660,6 +723,13 @@ def recipe_playbook(class_name: str) -> dict[str, Any]:
         },
         "observations_so_far": observations,
     }
+    if stage.table_ref:
+        # The stage names a decision table; serve its rows or say it is missing.
+        # A pointer without rows is the failure this whole layer exists to stop:
+        # the agent is told a table exists, receives a filename, and stalls.
+        payload["current_stage"]["table"] = table_slice_for(
+            stage.table_ref, observations=observations
+        )
     if stage.id == "capture":
         payload["current_stage"]["emits_primitive"] = stage.emits_primitive
         payload["current_stage"]["second_order"] = stage.second_order

@@ -2,7 +2,7 @@
 name: account_takeover
 description: Account takeover (ATO) and authentication vulnerability testing covering password reset poisoning, OAuth hijacking, MFA bypass, and session tampering
 class: account_takeover_auth
-recipe: none
+recipe: account_takeover
 tier: core
 display_name: Account Takeover and Authentication Flaws (OAuth/SSO, Password Reset Poisoning, CORS Exfiltration, Session Hijacking)
 cwe:

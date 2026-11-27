@@ -94,10 +94,15 @@ stages:
     reference: ["### 1. Autonomous WAF Evasion Engine"]
 
   - id: wrapper_probe
-    gate: {require: "differential.wrapper_accepted == true"}
+    # Gate = the wrapper probes were sent; branch = whether the wrapper resolved.
+    # Gating on wrapper_accepted made the stage self-satisfying: it could only
+    # pass once the answer was already known, so the encoding ladder was never
+    # reached through this path.
+    gate: {require: "probes.wrappers_sent == true"}
     on_fail: next_branch
     branches:
       - {when: "differential.wrapper_accepted == true", goto: ladder}
+      - {when: "differential.wrapper_accepted == false", goto: encoding_ladder}
     reference: ["### LFI Wrappers and Techniques"]
 
   - id: ladder

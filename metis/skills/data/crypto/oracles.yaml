@@ -1,19 +1,62 @@
-# Crypto oracles (§4.4-E crypto_timing_oracles -> hop primitive): the probe
-# and the detection signal for each oracle family.
-oracles:
-  - family: padding_oracle
-    probe: "flip one block's bytes; observe padding error vs mac error distinction"
-    detection: "distinguishable error messages or timing for padding vs mac failure"
-    hop_note: "decrypt/forge one token of our own — proof-minimal"
-  - family: timing_comparison
-    probe: "verify_timing_differential across HMAC prefix lengths (canary or math check)"
-    detection: "statistically significant per-byte timing differential"
-  - family: bit_flipping
-    probe: "flip role/permission bits in a token encrypted without integrity"
-    detection: "privilege change accepted"
-  - family: length_extension
-    probe: "extend SHA256(key||msg) with suffix data"
-    detection: "extended request accepted with forged signature"
-  - family: weak_prng
-    probe: "sample N tokens; check entropy/predictability (math verification)"
-    detection: "tokens predictable from observed sequence"
+# Crypto oracles: the probe and the detection signal per oracle family.
+#
+# This table supports the hop library, not a recipe stage: a padding oracle or a
+# timing comparison is a PRIMITIVE an agent holds, not a vulnerability class.
+# Each row is proof-minimal by design - forge or decrypt one token of our own,
+# then stop.
+#
+# Checked 2026-11-27.
+table: crypto/oracles
+class: crypto_timing_oracles
+kind: ladder
+checked: "2026-11-27"
+note: >-
+  The measurement discipline is the whole table. A timing oracle needs a
+  statistical claim (many samples, a control distribution, an effect larger than
+  the noise), not one fast response; and a padding oracle needs the two error
+  states to be distinguishable in a way a MITM could also distinguish, or it is
+  not an oracle.
+source: "RFC 8017 (PKCS#1 v1.5 padding); NIST SP 800-38A; CWE-208 (observable timing discrepancy); CWE-209"
+rows:
+  - id: padding-oracle
+    when: "primitive == decryption"
+    do: "flip one byte of the final ciphertext block and compare the response for a padding error against the response for a MAC/decrypt error"
+    oracle: "a distinguishable status, message, length or body between the two error classes"
+    control: "a correctly padded ciphertext returns the plaintext path, proving both error branches are reachable and the distinction is the ciphertext's doing"
+    proves: "the two failure modes are distinguishable, which is the oracle's precondition"
+    source: "RFC 8017 §7.2 (padding errors are a distinct condition from integrity failure); CWE-209"
+  - id: timing-comparison
+    when: "primitive == comparison"
+    do: "measure response time across increasing correct-prefix lengths of a token/HMAC, with N samples per length and a shuffled order"
+    oracle: "a monotonic increase in median latency with prefix length that exceeds the control distribution's spread"
+    control: "random guesses of the same lengths show no monotonic trend, proving the trend is the comparison and not warm-up"
+    proves: "a non-constant-time comparison, which needs many samples and a control — never a single fast response"
+    source: "CWE-208; the sample-count and control requirement is the point of the row"
+  - id: bit-flipping
+    when: "primitive == malleable_ciphertext"
+    do: "flip one bit in an encrypted token's role or permission region and re-present it"
+    oracle: "the server accepts the modified token and the decoded claim differs in exactly the flipped position"
+    control: "the same bit flipped in a region with a MAC returns an integrity error, proving integrity is checked where present"
+    proves: "the ciphertext is not integrity-protected, so the plaintext is attacker-writable"
+    source: "CWE-353 (missing integrity check); CBC bit-flipping is a cipher property"
+  - id: ecb-pattern
+    when: "primitive == block_cipher"
+    do: "encrypt two plaintexts differing by one byte in the same block position and compare ciphertext blocks"
+    oracle: "identical ciphertext blocks for identical plaintext blocks at the same offset"
+    control: "two plaintexts differing in a block-boundary position produce fully different blocks"
+    proves: "ECB mode, which leaks structural equality without any key recovery"
+    source: "NIST SP 800-38A §6.1 (ECB mode: identical blocks encrypt identically)"
+  - id: jwt-key-confusion
+    when: "primitive == signature"
+    do: "sign a token with HMAC using the server's PUBLIC key bytes as the secret, and declare alg HS256"
+    oracle: "the token is accepted"
+    control: "the same token signed with a random secret of the same length is refused"
+    proves: "the verifier selects the algorithm from the token header instead of pinning it"
+    source: "RFC 8725 §2.1 and §3.1: algorithms must be validated, never taken from the token"
+  - id: hash-length-extension
+    when: "primitive == mac"
+    do: "forge MAC(secret || message || padding || extension) from a known MAC(secret || message) when the construction is H(secret||msg)"
+    oracle: "the extended message verifies under the original secret"
+    control: "H(msg || secret) as the construction refuses the same extension, proving the construction matters"
+    proves: "a length-extendable MAC construction (MD5/SHA-1/SHA-2 without HMAC)"
+    source: "RFC 2104 §2 (HMAC exists precisely to prevent this); CWE-328"

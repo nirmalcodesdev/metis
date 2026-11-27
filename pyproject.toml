@@ -1,6 +1,6 @@
 [project]
 name = "metis-agent"
-version = "1.14.0"
+version = "1.15.0"
 description = "AI hunter agents that find, prove, and fix vulnerabilities in your apps"
 readme = "README.md"
 license = "Apache-2.0"

@@ -1,0 +1,97 @@
+# JWT header fingerprint: which header parameter the verifier actually honours.
+#
+# The question this table answers is not "is this a JWT" but "which part of the
+# header does the verifier read, and which does it ignore". A verifier that pins
+# `alg` and resolves keys only from its own JWKS is expensive to attack; one that
+# reads `alg`, `kid`, `jku`, `jwk` or `x5u` from the token is a different problem.
+#
+# Checked 2026-11-27.
+table: fingerprints/jwt_headers
+class: authentication_jwt
+kind: fingerprint
+checked: "2026-11-27"
+note: >-
+  `alg:none` and RS256-to-HS256 are the two attacks every wordlist carries, and
+  modern libraries reject both by default — so a rejection is a fingerprint, not a
+  dead end: it tells you the verifier pins algorithms, which moves the attack to
+  the key-source parameters (jku, jwk, x5u, kid) and to claim trust. Spend the
+  budget where the verifier reads, not where the tutorial did.
+source: "RFC 8725 (read 2026-11-27): s2.1 the none and RS256->HS256 attacks, s3.1 algorithm verification, s3.2 none consumption, s3.9 audience, s3.10 kid/jku/x5u handling, s3.11 explicit typing; RFC 7515 s4.1 header parameters and s4.1.3 jwk; PortSwigger Web Security Academy JWT (read 2026-11-27); CVE-2015-9235"
+rows:
+  - id: alg-pinned
+    when: "stage == baseline"
+    do: "decode the header and payload; note alg, typ, kid, and whether jku/jwk/x5u/x5c are present"
+    oracle: "the header names an algorithm and a key identifier; the payload carries role, tenant, sub or aud claims the app acts on"
+    control: "re-sign the SAME payload with the declared algorithm and the real key: it is accepted, proving the token path is live and your re-signing tool matches the server"
+    proves: "which claims exist to tamper with, and whether a key-source parameter is even present"
+    source: "RFC 7515 s4.1 (header parameters); RFC 8725 s3.1"
+  - id: alg-none
+    when: "header_has == alg"
+    do: "set alg to none, none with mixed case (NonE), and none with a trailing dot kept: header.payload. (the payload must still end with a dot)"
+    oracle: "the token is accepted and the payload's claims are honoured"
+    control: "the same payload with a valid signature is accepted, so the endpoint works; and a token with a corrupted signature is refused, so verification is on"
+    proves: "the verifier trusts the header's alg instead of pinning it — RFC 8725 s3.1's exact failure"
+    source: "RFC 8725 s2.1 ('The algorithm can be changed to none by an attacker') and s3.2 (libraries SHOULD NOT consume none unless explicitly requested); PortSwigger JWT: 'the payload part must still be terminated with a trailing dot'"
+  - id: rs-hs-confusion
+    when: "header_alg == RS256 or header_alg == RS384 or header_alg == ES256"
+    do: "re-sign the payload with HMAC-SHA256 using the server's PUBLIC key bytes (PEM, or the raw modulus) as the HMAC secret, and declare alg HS256"
+    oracle: "the token is accepted"
+    control: "the same payload signed with a random secret of the same length is refused, proving the acceptance depends on the public key being used as the secret"
+    proves: "CVE-2015-9235 class: the verifier selects the algorithm family from the token"
+    source: "RFC 8725 s2.1 (RS256 changed to HS256, 'using the RSA public key as the HMAC shared secret'); CVE-2015-9235"
+  - id: kid-traversal
+    when: "header_has == kid"
+    do: "set kid to ../../../../dev/null, ../../../../etc/hostname, and a path to a file whose contents you can predict; sign with HS256 using that file's contents (empty string for /dev/null) as the secret"
+    oracle: "the token is accepted with the file-derived secret"
+    control: "a kid that names a nonexistent file is refused or errors, proving the kid is resolved as a path"
+    proves: "the kid is used as a filesystem path with no allowlist"
+    source: "PortSwigger JWT: kid directory traversal, 'signing the token with an empty string will result in a valid signature' for /dev/null"
+  - id: kid-injection
+    when: "header_has == kid"
+    do: "set kid to a SQL or LDAP metacharacter payload and watch for a database error, a changed response time, or an auth bypass"
+    oracle: "an error naming SQL/LDAP syntax, or a token accepted with an unexpected key"
+    control: "a kid of a normal key id returns the normal path with no error"
+    proves: "the kid reaches a query, not a map lookup — which turns this into a second injection class"
+    source: "RFC 8725 s3.10 ('Applications should ensure that this does not create SQL or LDAP injection vulnerabilities')"
+  - id: jku
+    when: "header_has == jku"
+    do: "point jku at a JWK Set you host whose key you control, sign with your private key, and set kid to match"
+    oracle: "the token is accepted, and your host receives the fetch"
+    control: "the same token with jku pointing at the legitimate JWKS is accepted, proving the fetch path works and only the host check is missing"
+    proves: "the verifier fetches keys from an attacker-chosen URL"
+    source: "RFC 8725 s3.10 (jku/x5u 'may contain an arbitrary URL' and SHOULD be matched to a whitelist); PortSwigger JWT jku section"
+  - id: jwk-embedded
+    when: "header_has == jwk or stage == header_injection"
+    do: "embed your own public key in the jwk header, sign with the matching private key, and update kid to the embedded key's kid"
+    oracle: "the token is accepted using the embedded key"
+    control: "the same payload signed by your key but WITHOUT the embedded jwk is refused, proving the server used the embedded key rather than its own"
+    proves: "the verifier trusts a key carried in the token itself"
+    source: "RFC 7515 s4.1.3 (jwk header parameter); PortSwigger JWT jwk section"
+  - id: x5u-x5c
+    when: "header_has == x5u or header_has == x5c"
+    do: "supply a self-signed certificate chain you control via x5u (a URL) or x5c (inline chain)"
+    oracle: "the token is accepted with your certificate as the trust anchor"
+    control: "a chain signed by an unrelated CA is refused, proving chain validation runs but does not anchor to a trusted root"
+    proves: "certificate-chain trust is taken from the token"
+    source: "RFC 8725 s3.10; PortSwigger JWT x5c note (CVE-2017-2800 and CVE-2018-2633 are the historical chain-parsing cases)"
+  - id: claim-trust
+    when: "stage == ladder"
+    do: "change one claim at a time (role, tenant, sub, email, aud) with a VALID signature you can produce, and read which change the app acts on"
+    oracle: "the app's behaviour changes with the claim — a new menu, a different tenant's rows, an admin route"
+    control: "changing a claim the app ignores (a display name) changes nothing, proving the response tracks the authoritative claim and not incidental rendering"
+    proves: "which claim the app trusts and whether it re-reads it from the database — RFC 8725 s3.10's 'do not trust received claims'"
+    source: "RFC 8725 s3.10 and s3.12 (mutually exclusive validation rules for different JWT kinds)"
+  - id: cross-service-aud
+    when: "stage == verification"
+    do: "present a token minted for service A to service B, and a token with no aud at all"
+    oracle: "service B accepts it, or accepts the aud-less token"
+    control: "a token minted for B is accepted by B, proving B's verifier works"
+    proves: "audience is not validated, so a token from a lower-trust service reaches a higher-trust one"
+    source: "RFC 8725 s3.9 ('the relying party MUST validate the audience value, and if absent or not associated with the recipient, it MUST reject the JWT')"
+  - id: exp-and-nbf
+    when: "stage == verification"
+    do: "present an expired token, a token with nbf in the future, and a token with no exp"
+    oracle: "the token is accepted despite the temporal claim"
+    control: "a token inside its window is accepted, proving the verifier runs and the acceptance is not universal"
+    proves: "temporal claims are parsed but not enforced"
+    source: "RFC 7519 s4.1.4 (exp) and s4.1.5 (nbf); RFC 8725 s3.10"

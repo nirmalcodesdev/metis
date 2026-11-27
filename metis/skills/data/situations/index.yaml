@@ -1,35 +1,85 @@
-# Situations index (METIS_MASTER_PLAN §2.2): what crosses the boundary
-# decides which classes apply. The hunter's program-level read, as data.
-# Each row: the situation an operator notices, the classes it attracts, and
-# the first fingerprint to run.
-situations:
-  - situation: "a value is echoed back into a response"
-    classes: [xss, semantic_confusion, open_redirect, header_injection]
-    first_fingerprint: "encoder/waf fingerprint on the reflection context"
-  - situation: "a value is concatenated into a query, command, template or path"
-    classes: [sql_injection, nosql_injection, rce, ssti, path_traversal_lfi_rfi, argument_injection]
-    first_fingerprint: "dialect or engine fingerprint, then error/timing oracle"
-  - situation: "an object id appears in a path, body or query"
-    classes: [idor, broken_function_level_authorization, mass_assignment]
-    first_fingerprint: "id shape + route alias inventory"
-  - situation: "a user-supplied URL is fetched server-side"
-    classes: [ssrf, open_redirect, llm_prompt_injection]
-    first_fingerprint: "egress path: direct -> redirect-follow -> blind OAST"
-  - situation: "a token, session or redirect moves inside a login flow"
-    classes: [authentication_jwt, mfa_bypass, account_takeover, csrf]
-    first_fingerprint: "token header claims + flow state machine"
-  - situation: "a check is followed by an action"
-    classes: [race_conditions, business_logic]
-    first_fingerprint: "mechanism: single-packet vs last-byte-sync; invariant list"
-  - situation: "a parser boundary sits in front of the app (proxy<->app, HTTP/1<->2, JSON<->XML, a cache)"
-    classes: [http_request_smuggling, semantic_confusion, cache_poisoning]
-    first_fingerprint: "layer ownership: which side wins a conflicting header"
-  - situation: "user content is shown to another user, above all an admin"
-    classes: [xss, csrf, llm_prompt_injection]
-    first_fingerprint: "second-order render view fingerprint"
-  - situation: "a file with a user-controlled name or type is stored or served"
-    classes: [insecure_file_uploads, path_traversal_lfi_rfi, rce, xss]
-    first_fingerprint: "extension/content-type ladder + serving path"
-  - situation: "an LLM or agent decides over user-controlled text"
-    classes: [llm_prompt_injection, agentic_system_security]
-    first_fingerprint: "tool-permission matrix"
+# Situations index: what crosses the boundary decides which classes apply.
+#
+# This is the program-level read that runs before any class is selected. Each row
+# is a situation an operator notices, the classes it attracts, and the FIRST
+# fingerprint to run - so an agent starts with a decision, not a payload.
+#
+# Checked 2026-11-27.
+table: situations/index
+class: surface
+kind: matrix
+checked: "2026-11-27"
+note: >-
+  The last three rows are the ones a scan misses: a second-order render, a
+  deferred consumer, and a privilege-dependent view. They matter because the
+  primary probe is a synchronous request as the owner, and those situations are
+  only visible later, by another identity, in another medium.
+source: "METIS_MASTER_PLAN §2.2; OWASP Top 10 2025 mapping; docs/research/access.md §8 (async/export blind spots)"
+rows:
+  - id: echoed-value
+    when: "observation == reflection"
+    do: "fingerprint the encoder per character on the reflected value, in the exact syntactic context"
+    oracle: "a character survives unencoded that the context requires encoded"
+    control: "a character the context does not require is encoded anyway, proving an encoder (not a passthrough) is active"
+    proves: "whether any injection class is live at this sink before choosing one"
+    source: "OWASP XSS Prevention Cheat Sheet (contextual encoding)"
+  - id: concatenated-value
+    when: "observation == concatenation"
+    do: "send the delimiter set for the suspected parser (quote, backtick, brace, semicolon) and diff against baseline"
+    oracle: "a parser error, a row-count shift, or an arithmetic evaluation"
+    control: "the same delimiter in a bound position produces no change"
+    proves: "which of SQL/NoSQL/command/template/path is live at this sink"
+    source: "OWASP WSTG; skill:semantic_confusion"
+  - id: object-id-present
+    when: "observation == object_id"
+    do: "inventory the id shape, then request a neighbour as a second principal"
+    oracle: "an owner-only field appears for the stranger"
+    control: "the owner sees the field and a nonexistent id 404s"
+    proves: "whether the id is the authorization boundary"
+    source: "OWASP API1:2023"
+  - id: server-side-fetch
+    when: "observation == url_fetch"
+    do: "run rung S1 of the SSRF egress ladder: fetch a marker URL you host"
+    oracle: "the marker appears in the response, or an OAST hit arrives"
+    control: "a 404 marker path is also relayed, proving error bodies are not dropped"
+    source: "skill:ssrf"
+  - id: token-in-flow
+    when: "observation == auth_material"
+    do: "read the token header and claims, and map the flow state machine before probing"
+    oracle: "a claim the server acts on differs from a claim it merely echoes"
+    control: "a token with a corrupted signature is refused, proving verification happens"
+    proves: "which of JWT/MFA/ATO/CSRF applies, and which claim is authoritative"
+    source: "RFC 8725; RFC 9700"
+  - id: check-then-act
+    when: "observation == toctou"
+    do: "identify the invariant the check protects, then burst requests to break it"
+    oracle: "the invariant is violated on a fresh state read"
+    control: "the same number of sequential requests leaves the invariant intact"
+    source: "PortSwigger single-packet attack research"
+  - id: parser-boundary
+    when: "observation == parser_boundary"
+    do: "send a request that means two different things to the two parsers on the path"
+    oracle: "the second parser acts on a request the first did not authorize"
+    control: "a request both parsers read identically produces one consistent effect"
+    source: "RFC 9112 §6.1; skill:http_request_smuggling"
+  - id: second-order-render
+    when: "observation == stored_then_rendered"
+    do: "store a marker as one principal, render as a second (admin) principal"
+    oracle: "the admin's render shows the marker executing or the value decoded differently than the writer's view"
+    control: "the writer's own view shows the marker encoded, proving the encode-on-write path works and the admin view is the gap"
+    proves: "the second-order render — the classical blind spot in reflected-only testing"
+    source: "skill:xss rule 3 (dual-session stored evidence)"
+  - id: deferred-consumer
+    when: "observation == async_consumer"
+    do: "trigger the deferred path (export, report, webhook, digest, job) and read its OUTPUT, not its 202"
+    oracle: "the canary appears in the exported file, the delivered payload, or the job result"
+    control: "the same trigger with a benign value produces an output without the canary"
+    proves: "second-order execution in a worker, which a synchronous probe cannot see"
+    source: "docs/research/access.md §8 (async/export blind spots)"
+  - id: privilege-dependent-view
+    when: "observation == privileged_view"
+    do: "compare the same object's field set across owner, stranger and admin"
+    oracle: "a field present for admin is present for the stranger, or absent for the owner"
+    control: "a field that is genuinely admin-only is absent for both owner and stranger"
+    proves: "whether authorization is per-field or per-route — the difference that hides most BOLA"
+    source: "OWASP API1:2023; docs/research/access.md §1.3"

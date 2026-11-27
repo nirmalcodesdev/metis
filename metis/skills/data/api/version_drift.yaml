@@ -1,0 +1,137 @@
+# Shadow-API drift matrix: given one working versioned route, decide which other
+# prefix, alias or host runs the same handler with weaker controls. Used by the
+# shadow_api recipe `matrix` stage.
+table: api/version_drift
+class: shadow_api
+kind: matrix
+checked: "2026-11-27"
+note: >-
+  The false negative this table prevents: a candidate prefix returns 404, the
+  agent records "old version removed", and the row closes. RFC 9110 s15.5.5 says
+  404 means "not willing to disclose that one exists" as much as "no route", and
+  s15.5.4 lets a 403 be masked as 404, so a 404 is only evidence when it is
+  byte-identical to a baseline 404 of the same shape. A different body, header
+  set, Server banner or trace id means something routed the request. Compare
+  signatures, and prefer a 405 with Allow, which proves existence by MUST.
+source: "https://owasp.org/API-Security/editions/2023/en/0xa9-improper-inventory-management; https://www.rfc-editor.org/rfc/rfc9110.html; https://tc39.es/ecma426/ (all read 2026-11-27)"
+rows:
+  - id: version-prefix-drift
+    when: "routes.versioned == true"
+    do: 'for a working GET /api/v2/users/me, request /api/v1/users/me, /api/v3/users/me, /api/v1.0/users/me, /api/v2.1/users/me, /api/beta/users/me, /api/legacy/users/me, /api/internal/users/me with the same token'
+    oracle: 'a non-current prefix returns 200 with a body shape the current prefix also returns, so the same handler is mounted twice'
+    control: 'GET /api/v2/users/me returns 200 and GET /api/v9/users/me returns the baseline 404 signature, proving the token and path shape are right and the 404 baseline is real'
+    proves: 'the version surface is wider than the documented one; this row only establishes routing, the drift rows below establish the weakness'
+    source: "https://owasp.org/API-Security/editions/2023/en/0xa9-improper-inventory-management (read 2026-11-27)"
+    checked: "2026-11-27"
+
+  - id: auth-weaker-on-legacy
+    when: "differential.auth_weaker_on_legacy == true"
+    do: 'replay the same request on /v1 and /v2 with (a) an expired access token, (b) a token from a lower-privilege account, (c) no Authorization header, (d) a token whose signature was altered in one byte'
+    oracle: 'the legacy prefix returns 200 with data for a token the current prefix answers 401 to'
+    control: '/v2 with the same expired or low-privilege token returns 401/403, proving the token really is invalid there and the legacy 200 is acceptance, not a cache'
+    proves: 'authentication was added at the newer layer only; the finding is the token differential on one payload across two versions'
+    source: "https://owasp.org/API-Security/editions/2023/en/0xa9-improper-inventory-management (read 2026-11-27)"
+    checked: "2026-11-27"
+
+  - id: field-drift-extra
+    when: "differential.fields_extra_on_legacy == true"
+    do: 'GET the same object id on /v1 and /v2 as the owner, then diff the JSON key sets: look for passwordHash, mfaSecret, internalNotes, cost, margin, ssn, stripeCustomerId'
+    oracle: 'the legacy key set is a strict superset of the current one, and a key matches ^\$2[aby]\$ (bcrypt) or an otpauth:// URI'
+    control: 'a field present in both versions returns identical values for the owner, proving the two responses describe the same object and the diff is version-specific'
+    proves: 'the old serialiser was never narrowed; field-level over-exposure is a data-disclosure finding on its own'
+    source: "https://owasp.org/API-Security/editions/2023/en/0xa3-broken-object-property-level-authorization (read 2026-11-27)"
+    checked: "2026-11-27"
+
+  - id: validation-weaker-on-legacy
+    when: "differential.validation_weaker_on_legacy == true"
+    do: 'send the payload the current version rejects to the legacy prefix: PATCH /v1/users/me with {"role":"admin"} or {"email":"not-an-email"}, plus an over-long string and a nested object where a scalar is expected'
+    oracle: 'the legacy prefix returns 200 and the value persists on a fresh GET, while /v2 returns 422/400 for the byte-identical body'
+    control: 'a legitimate field change succeeds on both prefixes, proving the body shape and the readback are correct and the difference is validation'
+    proves: 'validation lives in the newer controller; request validation is not a security control on the old one'
+    source: "https://owasp.org/API-Security/editions/2023/en/0xa3-broken-object-property-level-authorization (read 2026-11-27)"
+    checked: "2026-11-27"
+
+  - id: rate-limit-missing-on-legacy
+    when: "differential.rate_limit_missing_on_legacy == true"
+    do: 'send the same 30-request burst that /v2 answers with 429 to the legacy prefix: start with the reset-token or OTP endpoint whose 6-digit space makes throttling load-bearing'
+    oracle: 'the legacy prefix answers 200/401 for all 30 with no 429 and no Retry-After, where /v2 429s at the same ordinal'
+    control: '/v2 with the identical burst returns 429 at the measured ordinal, proving the burst reaches the same handler shape and the counter exists on one side'
+    proves: 'the limiter sits in front of the current prefix only (OWASP API9 names the beta host running the same API without the production rate limit)'
+    source: "https://owasp.org/API-Security/editions/2023/en/0xa9-improper-inventory-management (read 2026-11-27)"
+    checked: "2026-11-27"
+
+  - id: 404-signature-baseline
+    when: "routes.versioned == true"
+    do: 'for each candidate record status line, full header set and order, body SHA-256, body length, Server, X-Powered-By, Allow and any trace id; compare against GET /api/v9/<same-shape> which cannot exist'
+    oracle: 'the candidate 404 differs from the baseline 404 in body template, length, header set or banner, or returns 401/403/405 instead of 404, so the path reached something'
+    control: 'the baseline /api/v9/<same-shape> 404 is captured first and is byte-stable across two fetches, proving the comparison target is not itself fluctuating'
+    proves: 'a 404 does not disprove existence: RFC 9110 s15.5.5 covers "not willing to disclose", s15.5.4 permits masking a 403 as 404. Identity of the 404 is the only negative'
+    source: "https://www.rfc-editor.org/rfc/rfc9110.html (read 2026-11-27)"
+    checked: "2026-11-27"
+
+  - id: 405-allow-enumeration
+    when: "routes.versioned == true"
+    do: 'send a deliberately wrong method to each candidate (POST to a GET-only path, and OPTIONS) and read the Allow header'
+    oracle: '405 with Allow: GET, POST names the methods and proves the path is mounted; OPTIONS returning an Allow set does the same'
+    control: 'the same wrong method on the baseline /api/v9/<same-shape> returns 404 with no Allow, proving 405 is the path-specific signal'
+    proves: 'existence plus the method inventory, without needing the route to answer a correct request (RFC 9110 s15.5.6 requires Allow on a 405)'
+    source: "https://www.rfc-editor.org/rfc/rfc9110.html (read 2026-11-27)"
+    checked: "2026-11-27"
+
+  - id: route-alias-drift
+    when: "routes.versioned == true"
+    do: 'for a working /api/v2/users/me try the alias family: /api/v2/Users/me, /api/v2/users/me/, /api/v2/users/me.json, /api/v2/users/me/..;/, /api/v2//users/me, /api/v2/users/me?format=json'
+    oracle: 'an alias returns the same body as the canonical path while the canonical path is guarded (403) or audited, so a second route reaches the same handler'
+    control: 'the alias on a path that does not exist returns the baseline 404, proving the alias mechanism does not fabricate routes'
+    proves: 'path-normalisation aliases duplicate the route surface; the recipe alias_upgrade stage consumes this to test whether the alias skips the guard'
+    source: "https://docs.spring.io/spring-framework/reference/web/webmvc/filters.html (read 2026-11-27)"
+    checked: "2026-11-27"
+
+  - id: openapi-spec-drift
+    when: "differential.spec_diff_complete == true"
+    do: 'pull /openapi.json, /swagger.json, /v2/api-docs, /api-docs, /swagger/v1/swagger.json, /openapi.yaml; diff the documented paths against the paths observed in traffic or the JS bundle'
+    oracle: 'a path present in traffic but absent from the spec returns 200 with data, so the running router is a superset of the published contract'
+    control: 'a path present in both returns its documented response, proving the spec describes this deployment and the diff is meaningful'
+    proves: 'documentation blind spot (OWASP API9): the spec is not the router, so absence from it is not absence from the service'
+    source: "https://owasp.org/API-Security/editions/2023/en/0xa9-improper-inventory-management (read 2026-11-27)"
+    checked: "2026-11-27"
+
+  - id: sourcemap-retrieval
+    do: 'GET /api/v2/users/me.js.map, /static/js/main.<hash>.js.map, /assets/index.<hash>.js.map; then grep each served bundle for sourceMappingURL= and read any SourceMap: response header'
+    oracle: '200 with JSON containing "version":3 and a populated sourcesContent that names internal route handlers and field names'
+    control: 'a random .map path returns the baseline 404 with the same signature, proving maps are not served blanket-wide'
+    proves: 'the full route and field inventory without brute force; ECMA-426 fixes version to 3 and defines sourcesContent and both linking forms'
+    source: "https://tc39.es/ecma426/ (read 2026-11-27)"
+    checked: "2026-11-27"
+
+  - id: js-bundle-route-extraction
+    do: 'grep each served chunk for /api/, fetch(, axios., "operationName", "path": and GraphQL query names; then send each extracted route as GET with the member token and again with no Authorization header'
+    oracle: 'an extracted route returns 200 with data, or 401/403 with an app-specific JSON envelope, where a random path returns the baseline 404'
+    control: 'a documented route extracted the same way returns its known response, proving extraction and replay are faithful'
+    proves: 'the client bundle is an undocumented spec; routes reachable only from the bundle are the shadow surface'
+    source: "https://owasp.org/API-Security/editions/2023/en/0xa9-improper-inventory-management (read 2026-11-27)"
+    checked: "2026-11-27"
+
+  - id: mobile-only-endpoint
+    do: 'unzip the APK/IPA, run strings and grep for /api/, hostnames and GraphQL operation names, then replay each candidate against the production host'
+    oracle: 'an endpoint that appears only in the mobile binary returns 200 with data on the public host'
+    control: 'a known endpoint taken from the same binary returns its known response, proving the extraction and the host mapping are right'
+    proves: 'a second, unreviewed client kept a route the web app dropped; the legacy auth and rate-limit drift rows then apply to it'
+    source: "https://owasp.org/API-Security/editions/2023/en/0xa9-improper-inventory-management (read 2026-11-27)"
+    checked: "2026-11-27"
+
+  - id: zombie-webhook-receiver
+    do: 'from an archived spec or an old JS bundle, find a legacy receiver path and POST an unsigned privileged event to it: {"type":"order.paid","id":"<own order>"} or {"type":"user.verified"}'
+    oracle: '200 and the event is applied (the order reads paid, the user reads verified) although the payload carried no signature'
+    control: 'the same payload to the current receiver returns 401 with a signature error, proving the current receiver validates and the legacy one does not'
+    proves: 'the old version is still mounted and unpatched (OWASP API9: old versions that remain reachable are the classic zombie)'
+    source: "https://owasp.org/API-Security/editions/2023/en/0xa9-improper-inventory-management (read 2026-11-27)"
+    checked: "2026-11-27"
+
+  - id: error-driven-route-dump
+    do: 'send malformed JSON, a wrong Content-Type, an over-long path segment and a bogus array where an object is expected; then GET /actuator/mappings, /rails/info/routes, /__debug__/, /api/v2/__routes'
+    oracle: 'a stack trace or route table naming internal paths, controller names or host names that the spec does not mention'
+    control: 'the same malformed body against a path that does not exist returns a generic 404 with no framework detail, proving the error detail is route-specific'
+    proves: 'discovery input for every other row in this table; a framework debug endpoint is a finding only when reachable by an unprivileged principal'
+    source: "https://owasp.org/API-Security/editions/2023/en/0xa9-improper-inventory-management (read 2026-11-27)"
+    checked: "2026-11-27"

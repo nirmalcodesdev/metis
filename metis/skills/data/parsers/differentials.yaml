@@ -1,21 +1,71 @@
-# Parser differential table (§4.4-C): the boundary, the two parses, and the
-# oracle that tells them apart.
-differentials:
-  - boundary: "reverse proxy <-> app path normalization"
-    pair: ["/%2e%2e/", "/..;/", "/./internal", "/internal/../admin"]
-    oracle: "backend serves an admin route the proxy ACL should block"
-  - boundary: "frontend <-> backend transfer-encoding"
-    pair: ["CL.TE", "TE.CL", "TE.TE obfuscation"]
-    oracle: "desync detected by timing delay or captured next request"
-  - boundary: "http/1.1 <-> http/2 semantics"
-    pair: ["h2 header case/whitespace", "h2 :path vs h1 request line"]
-    oracle: "h2.CL desync or header smuggling observed"
-  - boundary: "json <-> xml parsers (content-type confusion)"
-    pair: ["application/json body as XML", "duplicate keys", "type juggling"]
-    oracle: "second parser accepts structure the first rejected"
-  - boundary: "cache key <-> response selection"
-    pair: ["unkeyed header", "normalized path variant"]
-    oracle: "poisoned response served to another visitor"
-  - boundary: "unicode/percent normalization"
-    pair: ["%c0%af", "overlong UTF-8", "best-fit map"]
-    oracle: "ACL mismatch on normalized path"
+# Parser differential table: the boundary, the two parses, and the oracle that separates them.
+#
+# A differential is only a finding when the two components disagree about the
+# SAME request. So every row pairs one probe with the effect that proves the
+# second component read something the first did not authorize.
+#
+# Checked 2026-11-27.
+table: parsers/differentials
+class: semantic_confusion
+kind: differential
+checked: "2026-11-27"
+note: >-
+  The first component is usually the authorizer and the second the actor, which
+  is why this class reaches authorization bypass without a single payload that
+  looks malicious. One representation axis at a time: if two axes change in one
+  probe, a difference cannot be attributed.
+source: "RFC 9112 §6.1 and §7; RFC 3986 §2.2; WHATWG URL; skill:semantic_confusion"
+rows:
+  - id: proxy-path-normalization
+    when: "boundary == reverse_proxy_to_app"
+    do: "send /%2e%2e/, /..;/, /./internal and /internal/../admin as the same request"
+    oracle: "the backend serves an admin route the proxy ACL should have blocked"
+    control: "the canonical /admin path is blocked by the proxy, proving the ACL exists and the encoded form is what evaded it"
+    proves: "proxy normalizes before matching; the app normalizes after — the gap is the finding"
+    source: "RFC 3986 §2.2 (reserved characters are not equivalent to their decoded form)"
+  - id: transfer-encoding
+    when: "boundary == frontend_to_backend_framing"
+    do: "send CL.TE, TE.CL and TE.TE obfuscation (case, whitespace, duplicate headers) with a timing-sensitive trailing request"
+    oracle: "a delay on a poisoned request, or the next request on the connection receiving our prefix"
+    control: "a well-formed request on the same connection is answered immediately, proving the timing difference belongs to the malformed framing"
+    proves: "the two components disagree on message length"
+    source: "RFC 9112 §6.1 and §6.3 (message body length, transfer codings)"
+  - id: h1-h2-semantics
+    when: "boundary == h1_to_h2"
+    do: "send h2 header case/whitespace variations and a Content-Length alongside :path"
+    oracle: "the h2 front-end and h1 back-end disagree, visible as a desync or a smuggled header"
+    control: "the same request without the conflicting header is answered normally"
+    proves: "h2-to-h1 downgrade loses or reinterprets a header"
+    source: "RFC 9113 §8.2.2 (header field casing is not preserved across a downgrade)"
+  - id: json-to-form
+    when: "boundary == json_to_form"
+    do: "send a JSON body with a Content-Type the app does not expect, then the same fields as form-encoded"
+    oracle: "the second parse applies a field the first parse validated away"
+    control: "the declared Content-Type path validates the same field and rejects it, proving validation runs on only one parse"
+    source: "RFC 9110 §8.3 (Content-Type determines the representation)"
+  - id: xml-to-json
+    when: "boundary == xml_to_json"
+    do: "send the same logical document as XML and as JSON where the gateway accepts both"
+    oracle: "one form reaches a field the other cannot express"
+    control: "a field both forms can express is handled identically, proving the conversion is usually lossless"
+    source: "XML 1.0 §2.4 (attribute vs element semantics do not round-trip)"
+  - id: cache-key
+    when: "boundary == cache_to_app"
+    do: "vary a header the cache ignores but the app reads; then request the URL clean"
+    oracle: "the clean request receives the value the app derived from the ignored header"
+    control: "varying a header the cache does key on produces a distinct cache entry"
+    proves: "which inputs the cache treats as part of the key — the definition of unkeyed input"
+    source: "RFC 9111 §4.1 (cache key construction); skill:cache_poisoning"
+  - id: unicode-normalization
+    when: "boundary == identity_fields"
+    do: "register and log in with the same string in NFC vs NFD, and with a homoglyph of an existing name"
+    oracle: "the account store treats them as distinct while the auth check treats them as equal — or the reverse"
+    control: "both forms of a non-colliding string resolve to the same account, proving normalization runs at all"
+    source: "Unicode UAX #15 (normalization forms); UTS #39 (confusables)"
+  - id: ipv4-parse
+    when: "boundary == url_validator_to_client"
+    do: "send 0x7f000001, 2130706433, 127.1 and 017700000001 to the same sink"
+    oracle: "the validator's error echoes the literal while the client resolved it to a blocked address"
+    control: "a plain 127.0.0.1 is refused by the validator with the resolved form in the message"
+    proves: "the validator compares strings and the client compares resolved addresses"
+    source: "inet_aton(3): all four forms are accepted"

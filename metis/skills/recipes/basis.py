@@ -55,13 +55,37 @@ PRIMARY_REFERENCE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bMicrosoft Learn\b", re.IGNORECASE),
     re.compile(r"\bPHP manual\b", re.IGNORECASE),
     re.compile(r"\bSpring Boot reference\b", re.IGNORECASE),
-    re.compile(r"\bv?\d+(?:\.\d+)*\s+API\b"),
-    re.compile(r"\bAPI\b"),
-    re.compile(r"\bdocs?\b", re.IGNORECASE),
-    re.compile(r"\bdocumentation\b", re.IGNORECASE),
-    re.compile(r"\bspec(?:ification)?\b", re.IGNORECASE),
-    re.compile(r"\bmanual\b", re.IGNORECASE),
-    re.compile(r"\breference\b", re.IGNORECASE),
+    # Version-pinned vendor API docs: "Express 4.x API", "Prisma 5.2 API".
+    # Deliberately NOT a bare ``\bAPI\b``: "the API is secure" is not a citation,
+    # yet a bare-API pattern classifies it as primary and lets an unsourced
+    # mechanism through lint. Same reasoning kills the bare ``\breference\b``
+    # pattern -- "because it is a reference implementation" was passing.
+    re.compile(r"\bv?\d+(?:\.\d+)*(?:\.x)?\s+API\b"),
+    # A capitalised proper noun followed by a doc noun ("the Fetch Standard",
+    # "the HTML spec"). Lower-case prose mentions do not qualify.
+    re.compile(r"\b[A-Z][A-Za-z0-9.+-]{2,}\s+(?:Standard|Specification|spec)\b"),
+    re.compile(
+        r"\b(?:vendor|product|platform|framework|library|official)\s+docs?\b",
+        re.IGNORECASE,
+    ),
+    # A capitalised product name before "docs": "PostgreSQL docs 9.16",
+    # "Prisma docs: Raw queries", "Mermaid docs". Prose like "I read the docs
+    # once" stays lower case and does not qualify.
+    re.compile(r"\b[A-Z][A-Za-z0-9.+-]{2,}\s+docs?\b"),
+    # Named standards and specs whose title does not end in "spec"/"standard":
+    # "the Source Map Revision 3 spec", "the GraphQL October 2021 spec",
+    # "the MCP authorization spec 2025-06-18", "OpenID Connect Core 1.0
+    # specification". A capitalised title followed (within a few words) by
+    # spec/specification/standard, or a dated spec revision, is a citation.
+    re.compile(
+        r"\b[A-Z][A-Za-z0-9.+-]{2,}(?:\s+[A-Za-z0-9.:+-]+){0,4}\s+(?:spec|specification|standard)\b"
+    ),
+    re.compile(r"\bspec\s+\d{4}-\d{2}-\d{2}\b", re.IGNORECASE),
+    re.compile(r"\bsection\s+\d+(?:\.\d+)*\b", re.IGNORECASE),
+    re.compile(r"\bs\d+(?:\.\d+)+\b"),
+    re.compile(r"\bdocs?\.\w+\.(?:com|org|io|net|dev)\b", re.IGNORECASE),
+    # man pages: git-clone(1), curl(1), dig(1), mmap(2)
+    re.compile(r"\b[a-z][a-z0-9_-]{1,24}\([1-9]\)"),
     # repo source citation: path/to/file.py:45-52
     re.compile(r"\b[\w./-]+\.(?:py|js|ts|go|java|rb|php|cs|jinja|yaml):\d+"),
 )
@@ -150,6 +174,60 @@ GENERAL_CLAIM_TERMS: tuple[str, ...] = (
 )
 
 
+#: Sentence-start filler that is capitalised without naming a source. Kept
+#: out of the doc-citation rule so "The docs say it is safe" is not a citation.
+DOC_FILLER: frozenset[str] = frozenset(
+    {
+        "the",
+        "this",
+        "that",
+        "these",
+        "those",
+        "our",
+        "their",
+        "its",
+        "see",
+        "read",
+        "from",
+        "per",
+        "and",
+        "but",
+        "also",
+        "then",
+        "when",
+        "where",
+        "which",
+        "because",
+        "since",
+        "there",
+        "here",
+        "it",
+        "we",
+        "i",
+    }
+)
+
+_DOC_NOUN_RE = re.compile(r"\b(docs?|documentation)\b", re.IGNORECASE)
+_CAPITALISED_RE = re.compile(r"\b[A-Z][A-Za-z0-9.+-]{1,}\b")
+
+
+def _names_a_product_doc(text: str) -> bool:
+    """True when a capitalised product name sits beside a doc noun.
+
+    Catches "GitHub Docs", "Jinja sandbox docs", "Rails API documentation",
+    "AWS S3 presigned URL upload docs" -- all real citations that a pure regex
+    for lowercase ``docs`` missed, which made the lint reject correct rows and
+    would have pushed authors to delete good sources to satisfy it.
+    """
+    if not _DOC_NOUN_RE.search(text):
+        return False
+    for match in _CAPITALISED_RE.finditer(text):
+        token = match.group(0)
+        if token.lower() not in DOC_FILLER:
+            return True
+    return False
+
+
 def basis_kind(basis: str) -> str:
     """Classify a basis: ``primary`` | ``target`` | ``skill`` | ``none``."""
     text = (basis or "").strip()
@@ -162,6 +240,8 @@ def basis_kind(basis: str) -> str:
         return "primary"
     if lowered.startswith("skill:"):
         return "skill"
+    if _names_a_product_doc(text):
+        return "primary"
     return "none"
 
 

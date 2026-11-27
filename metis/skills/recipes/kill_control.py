@@ -72,6 +72,7 @@ OBSERVABLE_TOKENS: tuple[str, ...] = (
     "computes",
     "evaluates",
     "performs",
+    "discriminating",
     "records",
     "persists",
     "omits",
@@ -154,6 +155,56 @@ OBSERVABLE_TOKENS: tuple[str, ...] = (
     "observable",
 )
 
+#: Named artifacts that make an observation checkable even when no status code
+#: or verdict verb appears. A kill that says "the export job wrote no row" is
+#: checkable; a lint that demands a status code instead pushes authors toward
+#: "returns 200", which on job, export and cache sinks is what BOTH outcomes
+#: return. These tokens are the honest observables for second-order paths, so
+#: the vocabulary has to contain them or the corpus cannot describe them.
+ARTIFACT_TOKENS: tuple[str, ...] = (
+    "set-cookie",
+    "content-type",
+    "content-disposition",
+    "location:",
+    "etag",
+    "vary:",
+    "age:",
+    "x-cache",
+    "cf-cache-status",
+    "cache-control",
+    "access-control-allow-origin",
+    "access-control-allow-credentials",
+    "x-frame-options",
+    "www-authenticate",
+    "row",
+    "document",
+    "object",
+    "record",
+    "entry",
+    "file",
+    "directory",
+    "listing",
+    "job",
+    "export",
+    "queue",
+    "email",
+    "message",
+    "webhook",
+    "outbox",
+    "session",
+    "claim",
+    "signature",
+    "balance",
+    "quantity",
+    "total",
+    "price",
+    "counter",
+    "quota",
+    "attempt",
+    "challenge",
+    "nonce",
+)
+
 
 @dataclass(frozen=True)
 class KillControl:
@@ -205,15 +256,24 @@ def kill_control_from_value(value: Any) -> KillControl:
 
 
 def _has_observable(text: str) -> bool:
-    """True when the text names a checkable outcome.
+    """True when the text names a checkable outcome or artifact.
 
     Tolerance: match an exact token, or share a 5-character stem with one, so
     "reflected" satisfies "reflects" and "discriminating" satisfies
     "discriminate". Vague prose ("properly secured", "looks fine") shares no
     stem with anything here and still fails.
+
+    Two vocabularies count: an outcome (a status, a verdict verb, a diff) and
+    an artifact (a named header, a stored object, a job's output row). A kill
+    that says "the export job wrote no row" is checkable even though it names
+    no status code; demanding one pushed authors into status-code theatre, and
+    on export and job sinks 200 is what *both* outcomes return, so the artifact
+    is the only honest observable there.
     """
     lowered = f" {text.lower()} "
     if any(token in lowered for token in OBSERVABLE_TOKENS):
+        return True
+    if any(token in lowered for token in ARTIFACT_TOKENS):
         return True
     words = [word for word in re.split(r"[^a-z0-9]+", text.lower()) if len(word) >= 5]
     stems = {token[:5] for token in OBSERVABLE_TOKENS if len(token) >= 5}

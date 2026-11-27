@@ -66,6 +66,16 @@ where:
       control: 'An unlinked admin route returns 200 with data for a principal that receives 403 on the documented equivalent, which the alias comparison above does not reproduce.'
       basis: 'target: established by this row''s observation that each harvested path returns the control-404 signature or the same status and error envelope as its documented equivalent for the same principal - whether an undocumented path is mounted on the same router and middleware chain as the documented one is this target''s wiring and no standard governs handler sharing, so an undocumented path is not by itself a bypass; skill:shadow_api.md ''## Stage 4'' (Undocumented Routes) and ''## Minimum Proof'''
 
+  - situation: "a retired API version still routes traffic and still processes callbacks or jobs"
+    mistake: "the current version validates signatures and scopes, the old one only checks that the route exists"
+    probe: "send an unsigned or low-scope request to the old version prefix and to the old callback URL, then read whether the effect occurred"
+    kill:
+      mechanism: 'Retired versions are unrouted at the edge: the old prefix returns 410 or 404 from the gateway before reaching any application code, so no handler exists to skip a check.'
+      observation: 'The old prefix returns 410/404 with no application headers and no effect on state, while the current prefix behaves normally.'
+      control: 'A version left routed processes the unsigned request and produces the effect, proving the old handler is reachable when the gateway retires nothing.'
+      basis: 'OWASP API9:2023 (improper inventory management: retired versions must be decommissioned, not merely undocumented)'
+    classes: [api, versioning]
+
 stages:
   - id: surface
     gate: {require: "hypotheses.discovery_sources >= 2"}
@@ -73,12 +83,14 @@ stages:
     reference: ["# Shadow / Zombie APIs", "## When to Trigger"]
 
   - id: principals
+    scope: class
     gate: {require: "auth_pair.registered == true"}
     on_fail: switch_principal
     reference: ["## Autonomous Metis Tool Orchestration for Shadow / Zombie APIs"]
 
   - id: matrix
     table_ref: api/version_drift
+    scope: class
     gate: {require: "routes.versioned >= 1 and differential.spec_diff_complete == true"}
     on_fail: STOP_AND_RECORD_NO_SURFACE
     branches:
@@ -110,6 +122,7 @@ stages:
     reference: ["## Minimum Proof"]
 
   - id: impact
+    reference: ["## Impact"]
     ladder: [legacy_auth_bypass, unvalidated_input_chain, pii_field_exposure, unthrottled_abuse]
     gate: {require: "impact_step != null"}
     on_fail: FILE_AT_EXECUTION_ONLY

@@ -238,6 +238,20 @@ DoS surface (use only with explicit authorization scope):
 
 ## Bypass Techniques
 
+> **Read this before you decide `$where` is dead.** The widely repeated claim that server-side JavaScript
+> was "disabled since MongoDB 4.4" is wrong, and believing it costs a real finding. `security.javascriptEnabled`
+> still defaults to **true**; `$where` was **deprecated in 8.0**, which means it still executes and MongoDB
+> logs a deprecation warning. That warning is a *detection lever for the defender*, not a mitigation for you.
+> The accurate 2026 position is: probe it, and treat execution as expected on a self-hosted or default-configured
+> deployment; managed services (Atlas) restrict it separately, which is a per-platform question, not a version one.
+>
+> Two consequences for the probe:
+> - A `$where` that returns documents is the direct case. A `$where` that only *evaluates* (a `sleep`, an
+>   expensive loop) is a timing oracle — `sleep()` returns `undefined` (falsy), so no documents come back
+>   and latency is the only signal. Do not read "zero rows" as "not injectable".
+> - The deprecation warning is a **server-side log line you cannot see**. Never record "deprecated" as the
+>   kill reason; record either the driver rejecting the operator or the query returning a validation error.
+
 **Type Coercion**
 - Send operators as arrays: `{"$gt": [""]}` — some drivers coerce arrays
 - Mix string and object types in the same request to trigger parser branches
@@ -248,6 +262,13 @@ DoS surface (use only with explicit authorization scope):
 
 **Operator Alternatives**
 - `$nin` (not in), `$exists: false`, `$type` — alternative operators that reach the same result when `$ne` is filtered
+- `$regex` for blind extraction — the oracle is a boolean whose truth you control per character:
+  `{"username":{"$regex":"^a"}}` returns the admin row, `{"username":{"$regex":"^b"}}` does not.
+  Walk the prefix one character at a time. This is the cheapest full credential recovery in the class and
+  it needs no JavaScript at all, so it survives every `javascriptEnabled: false` deployment.
+- `$expr` / `$function` in an aggregation: `$function` must sit inside an expression context (`$expr`,
+  `$project`, `$addFields`), not as a top-level filter. A top-level `{"$function": …}` is silently treated
+  as a field name, which reads as "no injection" when it is a syntax mistake.
 - `$not` wrapping another operator: `{"field": {"$not": {"$eq": "value"}}}`
 - `$expr` with `$ne` for complex comparisons: `{"$expr": {"$ne": ["$password", "wrong"]}}`
 

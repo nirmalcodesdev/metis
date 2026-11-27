@@ -62,6 +62,32 @@ Before testing, identify the application archetype and derive the corresponding 
 | **Developer / Cloud Platform** | API Key, Project, Build Pipeline, Webhook, Storage Quota | `storage_used <= storage_quota`; `api_calls <= plan_rate_limit`; `private_repo_locked` | Quota exhaustion bypass, webhook SSRF loop, unpaid compute provisioning |
 | **Identity & Access / Auth** | Registration, MFA Token, Invite Link, Password Reset | `single_use_token_consumed_exactly_once`; `mfa_verified == true_before_session_mint` | Step skipping in onboarding, token replay, OTP rate limit evasion, invite link re-use |
 
+> **This table is the *domain* view. `workflow/invariants` is the *probe* view** — one row per
+> invariant, each with the request to send, the state to re-read, and the control that proves the
+> endpoint works. Where they disagree, the table wins: it is dated and carries a source per row.
+> This matrix is here to help you pick which domain you are looking at, not to define the payload.
+
+### The invariants this matrix is missing (and they are where the money is)
+
+The rows above are all *synchronous*: check a state, break it, read the state back. Four families are
+invisible to that shape because the check and the effect are separated in time. They are in
+`workflow/invariants` (`renewal_recheck`, `idempotency`, `approval_required`) and in the `where`
+rows of this recipe, but worth naming here because agents skip them:
+
+| Invariant | Why the synchronous probe misses it | The probe that catches it |
+|---|---|---|
+| `settled_amount == quoted_amount` | The quote is validated; the settlement job re-derives from mutable state later | Quote, change plan/quantity/coupon, then read the settlement record after the cycle |
+| `discount_valid_at_each_invoice` | A coupon is validated at the first invoice only | Apply the discount, let it renew, inspect the next invoice |
+| `proration == contract_delta` | Proration is computed at render time, not at settlement | Change the plan twice inside one billing cycle |
+| `replayed_idempotency_key == one_effect` | The key is checked; the body is not bound to it | Same idempotency key, two different bodies |
+| `refund_window_enforced_at_refund` | The window is checked when rendering the UI, not when issuing the refund | Refund after the window closes, via the API |
+| `actor != approver` | The approval is recorded at creation time | Self-approve, then replay the approval step |
+
+> **Numbers discipline.** Every probe above uses numbers and objects the agent owns, on its own test
+> account, once. A violation is proven by re-reading authoritative state — a ledger row, an invoice
+> total, a `redeemed_at` — never by a status code. `200` with an unchanged balance is the normal
+> case; `200` with a changed one is the finding.
+
 ---
 
 ## 2. Autonomous Testing Methodology & Workflow Execution

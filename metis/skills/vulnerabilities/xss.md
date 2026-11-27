@@ -30,6 +30,16 @@ As an autonomous penetration testing agent, your objective is to prove uncontrol
 
 ## Core Rules for the Agent
 
+0. **A `<script>` Inserted via `innerHTML` NEVER Executes — do not file it, and never use node count as an oracle.**
+   Measured in Chromium 159 on 2026-11-27: injecting `<script>window.__metis_xss=1</script>` through an `innerHTML` sink
+   produces `window.__metis_xss === undefined` **and** a script node present in the DOM. The node exists, a regex matches
+   it, and nothing ran. This is the single most common false negative in automated XSS checks, and it is why every row
+   in `payloads/xss_ladders` asserts the flag rather than the markup:
+   - WRONG oracle: `sink.querySelectorAll('script').length > 0`
+   - RIGHT oracle: `String(window.__metis_xss) === '1'` or `document.title === 'PWNED'`
+   The one exception is an element handler (`onerror`, `onload`, `onfocus`): those *do* fire through `innerHTML`, which
+   is why the ladders use `<img src=x onerror=…>` and not `<script>`.
+
 1. **Never Rely on Unverified `alert(1)` in Headless Mode**:
    Headless Chromium (`agent_browser`) automatically dismisses modal dialogs (`alert`, `confirm`, `prompt`). A payload executing `alert(1)` will produce no visible state change and will fail validation. You MUST use DOM-observable side effects:
    - `document.title = 'METIS_XSS_VERIFIED'`

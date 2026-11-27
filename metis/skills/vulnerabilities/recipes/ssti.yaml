@@ -84,11 +84,15 @@ stages:
     reference: ["### Engine Fingerprinting"]
 
   - id: eval_confirm
-    gate: {require: "differential.second_math_confirmed == true"}
+    # Gate = the second, independent expression was sent. Branch = whether it
+    # evaluated. The old gate/branch pair was the same expression, so the stage
+    # could only be entered after confirmation and `back_to_fingerprint` was
+    # unreachable - the one path that catches a coincidental 49.
+    gate: {require: "probes.second_expression_sent == true"}
     on_fail: back_to_fingerprint
     branches:
       - {when: "differential.second_math_confirmed == true", goto: ladder}
-      - {when: "differential.math_evaluated == false", goto: blind_oracle}
+      - {when: "differential.second_math_confirmed == false", goto: blind_oracle}
     reference: ["## Testing Methodology"]
 
   - id: waf_evasion

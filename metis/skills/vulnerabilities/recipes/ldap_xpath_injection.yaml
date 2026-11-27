@@ -49,6 +49,16 @@ where:
       control: 'A target that leaks the match result returns a longer body or 200 versus 404 for the known-match control against the known-non-match; if that pair also returns identical responses, the probe is incapable here and the line is recorded as untested rather than ruled out.'
       basis: 'target: response invariance under a match/non-match pair is measured on this endpoint, established by the byte-identical paired responses; skill:ldap_xpath_injection.md'
 
+  - situation: "a directory filter is built by an SSO or password-reset worker from a stored username or group attribute"
+    mistake: "the login path escapes the filter, but the worker builds a second filter from stored data with no escaping, so the injection is second-order"
+    probe: "store a username or group value containing a filter metacharacter through an admin or self-service field, then trigger the SSO sync or reset lookup and watch that worker's response time and errors"
+    kill:
+      mechanism: 'Escaped filter construction in the worker builder as well as the login path: stored attribute values pass through the RFC 4515 escaping function before concatenation, so a metacharacter stored earlier stays a literal when the worker composes the filter.'
+      observation: 'The worker treats the stored metacharacter as a literal (the sync finds no match, or matches only the exact stored string), its error text contains no filter syntax, and its latency does not vary with a true/false sub-filter appended to the stored value.'
+      control: 'A worker that concatenates unescaped returns a widened result set or a distinguishable error when the stored value carries a filter metacharacter, proving the stored value reaches the filter when escaping is absent.'
+      basis: 'RFC 4515 s3 (each of the metacharacters must be escaped with a backslash and its hex value); OWASP LDAP Injection Prevention'
+    classes: [ldap, async]
+
 stages:
   - id: surface
     gate: {require: "sinks.count >= 1 and situation.matched >= 1"}
@@ -77,21 +87,27 @@ stages:
     reference: ["### 3. Autonomous Metis Tool Orchestration & Differential Normalization"]
 
   - id: ldap_boolean
-    gate: {require: "differential.boolean_confirmed == true"}
+    # Gate = the filter probes were sent; branch = whether the boolean oracle
+    # answered. The old gate and branch were the same expression, so the stage
+    # was unreachable until the oracle had already confirmed and the fall-through
+    # to blind inference never happened.
+    gate: {require: "probes.ldap_filter_sent == true"}
     on_fail: next_branch
     branches:
       - {when: "differential.boolean_confirmed == true", goto: blind_inference}
+      - {when: "differential.boolean_confirmed == false", goto: xpath_boolean}
     reference: ["### 1. LDAP Filter Probing"]
 
   - id: xpath_boolean
-    gate: {require: "differential.xpath_confirmed == true"}
+    gate: {require: "probes.xpath_filter_sent == true"}
     on_fail: next_branch
     branches:
       - {when: "differential.xpath_confirmed == true", goto: blind_inference}
+      - {when: "differential.xpath_confirmed == false and differential.timing_confirmed == true", goto: blind_inference}
     reference: ["### 2. XPath 1.0 / 2.0 Filter Probing"]
 
   - id: blind_inference
-    gate: {require: "differential.prefix_inference_worked == true"}
+    gate: {require: "probes.prefix_walk_started == true"}
     on_fail: next_branch
     branches:
       - {when: "differential.prefix_inference_worked == true", goto: ladder}

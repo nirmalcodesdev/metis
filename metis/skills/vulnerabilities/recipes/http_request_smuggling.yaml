@@ -58,6 +58,16 @@ where:
       control: 'A pair with Content-Length larger than the body makes the follow-up stall or return the previous response, showing the accounting detects an unconsumed-body sink; the matched follow-up responses in the CL.0 case are then evidence the origin read the declared body.'
       basis: 'skill:http_request_smuggling.md CL.0, 0.CL, and Double Desync (a lone timeout or 400 does not establish the boundary shift; a controlled follow-up does); RFC 9112 s6.3.'
 
+  - situation: "a desync poisons the connection pool shared by other users, so the effect appears on a request you did not send"
+    mistake: "the probe is judged by its own response, when the finding is what the NEXT request on that connection received"
+    probe: "send the malformed framing with a prefix naming a canary path, then send a normal benign request on a fresh connection to the same origin and read whether it receives your prefix's response"
+    kill:
+      mechanism: 'The front-end and back-end agree on message framing, or the connection is not reused across clients: the front-end normalises transfer-encoding and content-length and rejects a request carrying both, and each client gets its own upstream connection.'
+      observation: 'The benign follow-up request receives its own correct response, no canary path appears in any response we did not request, and the malformed request is rejected with 400 rather than answered.'
+      control: 'A known-desynced pair makes the benign follow-up receive the prefix response or a 404 for the canary path, proving the probe can detect the desync when the framing check is absent.'
+      basis: 'RFC 9112 s6.1 and s6.3 (a message with both Transfer-Encoding and Content-Length must be treated as an error); CWE-444'
+    classes: [smuggling, shared_state]
+
 stages:
   - id: surface
     gate: {require: "routes.count >= 1 and situation.matched >= 1"}

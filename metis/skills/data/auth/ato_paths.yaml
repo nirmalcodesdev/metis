@@ -1,0 +1,90 @@
+# Account-takeover path table: which sibling of authentication carries the flaw.
+#
+# ATO is a composite: the capability comes from a reset flow, an email-change, an
+# OAuth link, a registration race, or a session fixation. This table routes the
+# agent to the path the target actually exposes before it spends budget on the
+# ones it does not.
+#
+# Checked 2026-11-27.
+table: auth/ato_paths
+class: account_takeover
+kind: matrix
+checked: "2026-11-27"
+note: >-
+  Two of these are cheap and routinely missed. Pre-account-takeover needs no bug
+  at all in the target: register the victim's email before they sign up through
+  SSO, and the link that follows binds their identity to your account. And the
+  reset link's HOST is decided per request in most frameworks, which is why
+  host-header injection and ATO are the same finding seen from two sides.
+source: "RFC 9700 (read 2026-11-27): s2.1 exact redirect-URI matching, s4.1.1 redirect-URI attacks on the code grant, s4.2 Referer leakage, s4.5 code injection, s4.7 CSRF/state, s4.11 open redirection; OWASP Forgot Password Cheat Sheet; OpenID Connect Core 1.0 s5.1 (email_verified); CWE-287, CWE-640, CWE-384"
+rows:
+  - id: reset-host-poison
+    when: "flow == password_reset"
+    do: "trigger a reset for our own account with a canary Host / X-Forwarded-Host, then read the delivered email and try the link"
+    oracle: "the link points at the canary host, and the token in it is accepted"
+    control: "a reset with the correct Host produces a link to the real host that is also accepted, proving the link is generated per request and the canary is what changed it"
+    proves: "token theft by link — the token itself is valid, only the destination was chosen by us"
+    source: "OWASP Forgot Password Cheat Sheet; skill:host_header reset-link row"
+  - id: reset-token-referrer
+    when: "flow == password_reset"
+    do: "open the reset link with a page that loads a third-party resource, and read the Referer the third party receives"
+    oracle: "the token appears in the Referer header at the third-party host"
+    control: "the same page with the token stripped from the URL sends no token in Referer"
+    proves: "the token leaks to any third party the reset page loads (analytics, fonts, CDN)"
+    source: "OWASP Forgot Password Cheat Sheet (Referer leakage); CWE-200"
+  - id: reset-no-binding
+    when: "flow == password_reset"
+    do: "request a reset for user A, then present A's token while authenticated as, or alongside, user B's identifier"
+    oracle: "the token is accepted for the wrong account, or a token issued to A resets B"
+    control: "A's token resets A, proving the token works and the binding is what the probe changes"
+    proves: "the token is not bound to the account it was issued for"
+    source: "OWASP Forgot Password Cheat Sheet (bind the token to the account); CWE-640"
+  - id: email-change-no-proof
+    when: "flow == profile"
+    do: "change the account email to an address we control and check whether the OLD address is notified and whether the change takes effect before verification"
+    oracle: "the new address is active (a reset sent there arrives) without confirming from the old address"
+    control: "a change to an address we do not control, from a session that lacks the right, is refused, proving the endpoint authorizes"
+    proves: "email change is a silent ATO: the attacker now owns recovery"
+    source: "OWASP ASVS v5 V2.5 (account recovery must not be hijackable by a contact-detail change); CWE-620"
+  - id: oauth-link-no-verify
+    when: "flow == oauth"
+    do: "sign in with a provider account whose EMAIL MATCHES the victim's local account, without proving control of that email at the provider"
+    oracle: "the local account is linked to the provider identity and we land authenticated as the victim"
+    control: "the same provider account with a different email creates a NEW local account, proving the link is decided by email match"
+    proves: "account linking trusts an unverified email claim"
+    source: "OpenID Connect Core 1.0 s5.1 (email_verified is true only where the OP took affirmative steps); CWE-287"
+  - id: pre-account-takeover
+    when: "flow == sso"
+    do: "register the victim's corporate email locally before they first sign in through SSO, then complete a link/merge prompt in our favour"
+    oracle: "the victim's SSO login lands in the account we created, so we hold the recovery channel"
+    control: "a fresh email with no pre-registration creates its own account, proving the merge is what bound us"
+    proves: "no bug in the target is required — only that local registration is open and merge trusts the local record"
+    source: "OAuth/OIDC account-linking research (pre-account-takeover); CWE-287"
+  - id: oauth-state
+    when: "flow == oauth"
+    do: "start the authorization request, drop or fix the state parameter, and complete the callback with a code minted for our own account"
+    oracle: "the callback completes and the session becomes the account tied to the code we chose"
+    control: "a callback with a valid state for this session completes normally, proving the flow works and state is what the probe removes"
+    proves: "missing or unvalidated state — login CSRF that becomes ATO when combined with a linking step"
+    source: "RFC 9700 s4.7 (CSRF/state) and s4.5 (code injection); CWE-352"
+  - id: redirect-uri-lax
+    when: "flow == oauth"
+    do: "request authorize with redirect_uri set to a path on the client that redirects onward (an open redirect), keeping the registered prefix"
+    oracle: "the code arrives in the Location header of the onward redirect at our host"
+    control: "the byte-identical registered redirect_uri returns the code to the client's own callback"
+    proves: "the code is delivered off-origin — the chain that makes open redirect critical"
+    source: "RFC 9700 s2.1 and s4.1.3 (exact redirect_uri matching); skill:open_redirect oauth_abuse stage"
+  - id: session-fixation
+    when: "flow == session"
+    do: "obtain a session identifier before authenticating, then authenticate and check whether the identifier changed"
+    oracle: "the pre-authentication identifier is still valid and now carries the authenticated session"
+    control: "a fresh login issues a new identifier, proving rotation normally happens"
+    proves: "no rotation on privilege change, so a planted identifier becomes an authenticated session"
+    source: "OWASP Session Management Cheat Sheet (renew the session identifier on authentication); CWE-384"
+  - id: login-csrf
+    when: "flow == session"
+    do: "log a victim's browser into OUR account via a cross-site form post, then observe what they do next"
+    oracle: "the victim's subsequent actions (saved address, uploaded document) land in our account"
+    control: "the same form post with an origin the app checks is refused, proving the check exists elsewhere"
+    proves: "login CSRF — the precondition for the data-capture variants of ATO"
+    source: "OWASP CSRF guidance; CWE-352"

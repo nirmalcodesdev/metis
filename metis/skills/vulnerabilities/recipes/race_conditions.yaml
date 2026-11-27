@@ -64,12 +64,14 @@ stages:
     reference: ["# Race Conditions & Concurrency Specialist Playbook", "## 1. High-Payout Bug Bounty Race Windows"]
 
   - id: principals
+    scope: class
     gate: {require: "auth_pair.registered == true"}
     on_fail: switch_principal
     reference: ["### Step 3: Multi-Session & Principal Overlay Racing"]
 
   - id: matrix
     table_ref: race/windows
+    scope: class
     gate: {require: "probes.serial_control_complete == true and probes.serial_second_rejected == true"}
     on_fail: RECORD_AS_NOTE
     branches:
@@ -116,6 +118,7 @@ stages:
 
   - id: impact
     ladder: [financial_double_spend, negative_balance_overdraft, single_use_token_replay, rate_limit_bypass]
+    reference: ["## 1. High-Payout Bug Bounty Race Windows"]
     gate: {require: "impact_step != null"}
     on_fail: FILE_AT_EXECUTION_ONLY
 
