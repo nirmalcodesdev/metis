@@ -86,6 +86,47 @@ graph knows what each worker was armed with.
 
 ---
 
+## The recipe pointer — why an agent finds the recipe at all
+
+The recipe layer exists, but for a while **no real run ever called it**. The tools were
+registered, the tables were written, and the gates worked; the agent simply had no reason to
+look. Two defects caused that, both now fixed:
+
+1. **Nothing advertised the recipe where the agent reads.** The only instruction lived in one
+   paragraph of a ~170k-character system prompt, and that paragraph renders only when
+   `applicable_classes` is non-empty. No vulnerability skill mentioned recipes at all — grep
+   `recipe` across `metis/skills/vulnerabilities/*.md` and you got zero hits.
+2. **The advance call rejected the documented shape.** `record_recipe_observation` declared
+   `observations: str`, so the SDK's validation refused the object that every instruction tells
+   the agent to send. The first attempt errored before the function ran.
+
+Now every skill body carries a generated pointer, appended at render time by
+`augment_skill_bodies()` in both load paths (the preloaded `<specialized_knowledge>` block and
+the on-demand `load_skill` tool), so it appears exactly where the agent is reading:
+
+```
+### GATED RECIPE — `xss`
+
+This class carries a recipe of 10 stages (surface → fingerprint → context → mxss → waf_bypass → ...).
+Call `get_recipe_playbook("xss")` before your first probe and work the current stage.
+Current stage: `surface`.
+Its gate passes only on observed facts: `sinks.count >= 1 and situation.matched >= 1`.
+Advance with `record_recipe_observation("xss", "<stage>", {...})`: the runtime evaluates the gate
+against what you observed, never your prose.
+```
+
+Rule 17 (`RECIPE-FIRST`) repeats the requirement outside the applicability block, so it survives
+even when the class registry fails to render.
+
+| Skill | Pointer |
+|---|---|
+| 35 of 39 vulnerability skills | yes — one per class that owns a recipe |
+| `attack_chaining`, `403_waf_bypass`, `crypto_timing_oracles`, `browser_security` | no — they are techniques, not classes |
+| `reconnaissance`, `frameworks`, `tooling`, `protocols`, `cloud`, `custom`, `technologies` | no — reference material |
+
+Coverage is asserted in `tests/test_recipe_skill_wiring.py`, which also pins both argument
+shapes for `record_recipe_observation` and the presence of both tools in the shared tool list.
+
 ## Layer 3 — the recipe: one stage at a time (this is the part that changed)
 
 The skill is prose the agent reads. The recipe is a procedure the runtime **checks**.

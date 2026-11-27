@@ -795,7 +795,7 @@ def _reference_sections(recipe: Recipe, stage: Stage) -> dict[str, str]:
 def record_recipe_observation(
     class_name: str,
     stage: str,
-    observations: str,
+    observations: dict[str, Any] | str,
     surface: str = "",
     hypothesis_id: str = "",
 ) -> str:
@@ -811,11 +811,12 @@ def record_recipe_observation(
     Args:
         class_name: Vulnerability class (e.g. ``xss``).
         stage: The recipe stage you worked (see get_recipe_playbook).
-        observations: JSON object of what you observed, using the stage's
-            expected keys (e.g. {"profile": {"<": "raw", "\"": "html_encoded"},
+        observations: What you observed, as an object using the stage's
+            expected keys — e.g. {"profile": {"<": "raw"},
             "encoding_profile": {"complete": true}} or, at capture,
-            {"binding": {...}, "second_order": {"answered": true, "route": "..."},
-            "value": "...", "oracle": {...}}).
+            {"binding": {...}, "second_order": {"answered": true,
+            "route": "..."}, "value": "...", "oracle": {...}}.
+            A JSON string is also accepted.
         surface: The endpoint/URL/file:line the observations belong to. A
             probe-backed stage without a hypothesis on this surface is
             refused (hypothesis-first, law 2) in enforce mode.
@@ -833,3 +834,70 @@ def record_recipe_observation(
         hypothesis_id=hypothesis_id or None,
     )
     return json.dumps(result, default=str)
+
+
+def _recipe_for_skill(skill_name: str) -> Recipe | None:
+    """Resolve the recipe a skill carries, by the skill it declares (not by class)."""
+    wanted = _normalize_skill_key(skill_name)
+    if not wanted:
+        return None
+    for recipe in load_recipes().values():
+        if _normalize_skill_key(recipe.skill) == wanted:
+            return recipe
+    return None
+
+
+def _normalize_skill_key(name: str) -> str:
+    """Compare ``mass-assignment``, ``mass_assignment`` and paths alike."""
+    last = (name or "").strip().lower().replace("\\", "/").rsplit("/", 1)[-1]
+    return last.replace("-", "_")
+
+
+def recipe_brief_for_skill(skill_name: str) -> str:
+    """A 4-line pointer telling the agent its class has a gated recipe.
+
+    Returns "" when the skill carries no recipe, or on any failure: a prompt
+    render must never break because the recipe layer is unavailable.
+    """
+    try:
+        recipe = _recipe_for_skill(skill_name)
+        if recipe is None:
+            return ""
+        stages = recipe.stage_ids()
+        if not stages:
+            return ""
+        first = recipe.stages[0]
+        gate = first.gate.require if first.gate else ""
+        # Current stage reflects progress already made in this run.
+        with _recipes_lock:
+            state = _recipes_state.get(recipe.cls) or {}
+        current = state.get("current_stage") or stages[0]
+        lines = [
+            "",
+            f"### GATED RECIPE — `{recipe.cls}`",
+            "",
+            f"This class carries a recipe of {len(stages)} stages "
+            f'({" → ".join(stages)}). Call `get_recipe_playbook("{recipe.cls}")` '
+            "before your first probe and work the current stage.",
+            f"Current stage: `{current}`.",
+        ]
+        if gate:
+            lines.append(f"Its gate passes only on observed facts: `{gate}`.")
+        lines.extend(
+            [
+                f'Advance with `record_recipe_observation("{recipe.cls}", "<stage>", '
+                "{...})`: the runtime evaluates the gate against what you observed, never "
+                "your prose. A failed stage returns the recipe's `on_fail` action — follow it "
+                "instead of repeating the probe.",
+                "",
+            ]
+        )
+        return "\n".join(lines)
+    except Exception:  # noqa: BLE001
+        logger.debug("recipe brief unavailable for %s", skill_name, exc_info=True)
+        return ""
+
+
+def augment_skill_bodies(bodies: dict[str, str]) -> dict[str, str]:
+    """Append each skill's recipe pointer, leaving skills without one untouched."""
+    return {name: body + recipe_brief_for_skill(name) for name, body in bodies.items()}
