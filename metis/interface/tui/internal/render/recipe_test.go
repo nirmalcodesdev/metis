@@ -74,6 +74,17 @@ func TestRecipePlaybookRendersTheDecisionNotTheJSON(t *testing.T) {
 	}
 }
 
+func TestRecipePlaybookMarksATruncatedTableAsPageable(t *testing.T) {
+	res := recipePlaybookResult()
+	current := res["current_stage"].(map[string]any)
+	table := current["table"].(map[string]any)
+	table["rows_total"] = 16
+	table["has_more"] = true
+	out := Tool(tool("get_recipe_playbook", map[string]any{"class_name": "xss"}, res, "completed"))
+	// An operator must see that the ladder continues, not read "3 of 16" as all of it.
+	requireContains(t, out, "3 of 16", "+13 more")
+}
+
 func TestRecipePlaybookMarksAStageItHasAlreadyReached(t *testing.T) {
 	out := Tool(tool("get_recipe_playbook",
 		map[string]any{"class_name": "xss"}, recipePlaybookResult(), "completed"))

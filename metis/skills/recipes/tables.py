@@ -65,6 +65,9 @@ REQUIRED_ROW_FIELDS: tuple[str, ...] = ("id", "do", "oracle", "source", "checked
 #: Rows served to an agent in one slice. Enough for a decision, few enough to
 #: read: the point of a table is to pick a rung, not to enumerate the space.
 DEFAULT_SLICE = 8
+#: Hard ceiling for an agent-requested slice. A ladder table is ~16 rows; the cap
+#: exists so a malformed ``max_rows`` cannot paste a whole corpus into context.
+MAX_TABLE_ROWS = 50
 
 #: Keys under which a legacy table keeps its list of entries.
 LEGACY_LIST_KEYS: tuple[str, ...] = (
@@ -145,22 +148,31 @@ class Table:
     note: str = ""
 
     def slice(
-        self, *, decided: dict[str, Any] | None = None, limit: int = DEFAULT_SLICE
+        self,
+        *,
+        decided: dict[str, Any] | None = None,
+        limit: int = DEFAULT_SLICE,
+        offset: int = 0,
     ) -> list[TableRow]:
         """Rows worth serving now: matching rows first, then the cheapest rest.
 
         A row whose ``when`` names a value the fingerprint decided is promoted;
         when nothing matches, the table's own order is the author's ranking
         (cheapest first), so the head of the table is always served.
+
+        ``offset`` walks that ranked order, so paging a table hands out the
+        promoted rows first and then continues down the author's ladder — the
+        caller never sees a rung twice and never loses one it has not seen.
         """
+        start = max(0, offset)
         decided = decided or {}
         if not decided:
-            return list(self.rows[:limit])
+            return list(self.rows[start : start + limit])
         matched: list[TableRow] = []
         rest: list[TableRow] = []
         for row in self.rows:
             (matched if _row_matches(row, decided) else rest).append(row)
-        return (matched + rest)[:limit]
+        return (matched + rest)[start : start + limit]
 
 
 def _row_matches(row: TableRow, decided: dict[str, Any]) -> bool:
@@ -366,8 +378,15 @@ def table_slice_for(
     *,
     observations: dict[str, Any] | None = None,
     limit: int = DEFAULT_SLICE,
+    offset: int = 0,
 ) -> dict[str, Any]:
-    """The payload a playbook embeds for a stage's ``table_ref``."""
+    """The payload a playbook embeds for a stage's ``table_ref``.
+
+    A table is a ladder, not a page: the caller must be able to walk past the
+    first slice. Every payload therefore reports where the slice sits
+    (``offset``/``next_offset``/``has_more``) and, when truncated, says so in
+    words the agent cannot mistake for "this is the whole table".
+    """
     ref = (table_ref or "").strip()
     table = load_table(ref)
     if table is None:
@@ -376,19 +395,35 @@ def table_slice_for(
             "available": False,
             "error": f"no data table at skills/data/{ref}.yaml",
         }
+    start = max(0, offset)
     decided = _decided_from_observations(observations or {})
-    rows = table.slice(decided=decided, limit=limit)
-    return {
+    total = len(table.rows)
+    rows = table.slice(decided=decided, limit=limit, offset=start)
+    served = len(rows)
+    has_more = start + served < total
+    payload: dict[str, Any] = {
         "table_ref": ref,
         "available": True,
         "kind": table.kind,
         "table": table.name,
         "checked": table.checked,
         "note": table.note,
-        "rows_total": len(table.rows),
-        "rows_served": len(rows),
+        "rows_total": total,
+        "rows_served": served,
+        "offset": start,
+        "has_more": has_more,
+        "next_offset": start + served if has_more else None,
         "rows": [row.to_dict() for row in rows],
     }
+    if has_more:
+        payload["paging_hint"] = (
+            f"rows {start + 1}-{start + served} of {total}. This stage's table continues: "
+            f"call get_recipe_playbook(<class>, row_offset={start + served}) before "
+            "concluding the stage — a rung you never saw is a rung you never tried."
+        )
+    elif total and start >= total:
+        payload["paging_hint"] = f"row_offset {start} is past the last of {total} rows."
+    return payload
 
 
 def lint_all_tables() -> list[str]:

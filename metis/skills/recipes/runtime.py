@@ -32,7 +32,11 @@ from agents import function_tool
 
 from metis.skills.recipes.gates import evaluate_gate
 from metis.skills.recipes.schema import Recipe, Stage, get_recipe, load_recipes
-from metis.skills.recipes.tables import table_slice_for
+from metis.skills.recipes.tables import (
+    DEFAULT_SLICE,
+    MAX_TABLE_ROWS,
+    table_slice_for,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -682,7 +686,12 @@ def _where_row_payload(row: Any) -> dict[str, Any]:
     }
 
 
-def recipe_playbook(class_name: str) -> dict[str, Any]:
+def recipe_playbook(
+    class_name: str,
+    *,
+    table_limit: int | None = None,
+    table_offset: int = 0,
+) -> dict[str, Any]:
     """Raw playbook payload served by the ``get_recipe_playbook`` tool."""
     recipe = get_recipe(class_name)
     if recipe is None:
@@ -728,7 +737,10 @@ def recipe_playbook(class_name: str) -> dict[str, Any]:
         # A pointer without rows is the failure this whole layer exists to stop:
         # the agent is told a table exists, receives a filename, and stalls.
         payload["current_stage"]["table"] = table_slice_for(
-            stage.table_ref, observations=observations
+            stage.table_ref,
+            observations=observations,
+            limit=table_limit if table_limit and table_limit > 0 else DEFAULT_SLICE,
+            offset=max(0, table_offset),
         )
     if stage.id == "capture":
         payload["current_stage"]["emits_primitive"] = stage.emits_primitive
@@ -737,7 +749,7 @@ def recipe_playbook(class_name: str) -> dict[str, Any]:
 
 
 @function_tool(strict_mode=False)
-def get_recipe_playbook(class_name: str) -> str:
+def get_recipe_playbook(class_name: str, max_rows: int = 0, row_offset: int = 0) -> str:
     """Get the gated recipe playbook for a vulnerability class (§4.7, sliced).
 
     Returns the class's recipe: its where rows (where this class hides, the
@@ -748,10 +760,25 @@ def get_recipe_playbook(class_name: str) -> str:
     via record_recipe_observation, and the runtime advances or tells you the
     on_fail action.
 
+    A stage's decision table is a ladder, not a page. The payload reports
+    ``rows_total``, ``rows_served``, ``has_more`` and ``next_offset``; when
+    ``has_more`` is true the rest of the ladder is one call away. Do not
+    conclude a stage from a truncated slice — a rung you never saw is a rung
+    you never tried.
+
     Args:
         class_name: Vulnerability class (e.g. ``xss``, ``idor``, ``ssrf``).
+        max_rows: Rows of the stage's table to return. 0 (default) = 8; hard
+            maximum 50. Ask for more only when the payload says ``has_more``.
+        row_offset: Where to start in the table's ranked order (promoted rows
+            first, then the author's ladder). Pass the payload's
+            ``next_offset`` to continue.
     """
-    return json.dumps(recipe_playbook(class_name), default=str)
+    limit = DEFAULT_SLICE if max_rows <= 0 else min(int(max_rows), MAX_TABLE_ROWS)
+    return json.dumps(
+        recipe_playbook(class_name, table_limit=limit, table_offset=row_offset),
+        default=str,
+    )
 
 
 def _reference_sections(recipe: Recipe, stage: Stage) -> dict[str, str]:

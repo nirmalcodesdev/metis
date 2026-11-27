@@ -213,6 +213,10 @@ func renderRecipePlaybook(args map[string]any, result any) string {
 				b.WriteString("\n    " + Dim().Render("table  ") + Col(Cyan).Render(ref) +
 					Dim().Render(fmt.Sprintf("  %d of %d rows",
 						intOrZero(table["rows_served"]), intOrZero(table["rows_total"]))))
+				if truthy(table["has_more"]) {
+					b.WriteString(Dim().Render(fmt.Sprintf("  +%d more",
+						intOrZero(table["rows_total"])-intOrZero(table["rows_served"]))))
+				}
 				if ids, ok := table["rows"].([]any); ok && len(ids) > 0 {
 					var names []string
 					for _, r := range ids {

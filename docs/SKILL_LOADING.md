@@ -245,7 +245,7 @@ What each element is for:
 | `gate` verbatim | the contract the agent must satisfy — prose cannot satisfy it |
 | `on fail` | the runtime's next action when the gate is not met |
 | `branches` | where the gate can send the agent; shows a decision was actually taken |
-| `table … 3 of 10 rows` | the decision table was served, and it was sliced, not dumped |
+| `table … 3 of 10 rows  +7 more` | the table was served as a page; `+N more` means page it |
 | `prose …` | which section of the playbook this stage is reading |
 | `priors N where-row(s)` | how thick this class's priors are |
 | `✗ PROBE_WITHOUT_HYPOTHESIS` | the hypothesis-first gate refused a probe with no stated expectation |
@@ -270,20 +270,29 @@ agent calls get_recipe_playbook("xss")
         │
         ├─ stage "ladder" has table_ref: payloads/xss_ladders
         │        │
-        │        ├─ table_slice_for("payloads/xss_ladders", observations={...}, limit=8)
+        │        ├─ table_slice_for("payloads/xss_ladders", observations={...},
+        │        │                  limit=8, offset=0)
         │        │        ├─ load_table()        reads metis/skills/data/payloads/xss_ladders.yaml
         │        │        ├─ validate           id / do / oracle / source / checked
-        │        │        └─ slice(decided=...) promote rows whose `when` matches what the
-        │        │                               fingerprint already decided, cap at 8
+        │        │        └─ slice(decided=..., offset=) promote rows whose `when` matches what
+        │        │                               the fingerprint decided, then walk the ranking
         │        └─ attached to current_stage["table"] in the reply
         │
-        └─ reply: where rows + current stage + its prose slice + up to 8 table rows
+        └─ reply: where rows + current stage + its prose slice + a page of table rows
 ```
 
-The agent sees the rows in the tool result. It never learns a filename, cannot request
-"table X", and cannot ask for the whole table — the slice is the only shape it gets. That is
-deliberate: 630 rows across 49 tables would swamp a context window, and the point of a table
-is to pick a rung, not to enumerate the space.
+The agent sees the rows in the tool result. It never learns a filename and cannot request
+"table X"; it gets a page. That is deliberate: 630 rows across 49 tables would swamp a context
+window, and the point of a table is to pick a rung, not to enumerate the space.
+
+**The page is not a wall.** A table is a ladder: 44 of 49 hold more rows than one slice, and
+the 16-row ladders were the problem — after eight failed rungs the agent needed the rows it
+could never see. Every slice therefore reports `rows_total`, `rows_served`, `offset`,
+`has_more` and `next_offset`, and when rows remain the payload carries a `paging_hint`:
+`rows 1-8 of 16 … call get_recipe_playbook(<class>, row_offset=8)`. The tool accepts
+`max_rows` (default 8, hard cap 50) and `row_offset`; paging walks the *ranked* order, so
+promoted rows come first and a page never repeats a rung or skips one. The TUI marks a
+truncated table `+8 more`. Rule 17 tells the agent to page before concluding a stage.
 
 ### The four use cases, by what the stage needs
 
@@ -459,7 +468,7 @@ reachable.
 | `load_skill` | full markdown, as a tool result | on demand, mid-task | ~10–20 KB |
 | Recipe playbook | where rows + current stage + its prose slice + its table slice | `get_recipe_playbook(class)` | ~5–30 KB |
 | Stage prose | one `##` section | inside the playbook | ~0.5–2 KB |
-| Stage table | up to 8 rows | inside the playbook | ~1–7 KB |
+| Stage table | a page of 8 rows by default (max 50, `row_offset` to continue) | inside the playbook | ~1–7 KB |
 
 ---
 
