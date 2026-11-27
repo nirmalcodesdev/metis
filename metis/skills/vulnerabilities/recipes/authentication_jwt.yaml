@@ -1,0 +1,150 @@
+# JWT & Token Mechanism Flaws — gated recipe (ladder archetype, §4.3-A / §4.4).
+# Opens with where, fingerprints the token header (alg family, kid/jku/jwk/x5u)
+# before any forgery, branches the forgery ladder (alg-none, RS->HS confusion,
+# kid/jwk/jku/x5u, zonal middleware gap), and requires the 4-probe differential
+# proving the backend accepted the forged token before emitting
+# jwt_authentication_bypass at capture.
+class: authentication_jwt
+skill: authentication_jwt
+archetype: ladder
+display_name: JWT & Token Mechanism Flaws (alg:none, kid Confusion, Weak HMAC)
+cwe: "347"
+principals: [anonymous, user_a, user_b, admin]
+cost_profile: read
+description: >
+  Prove the backend server accepted an unsigned or forged token with the 4-probe
+  differential (baseline, anonymous, invalid control, forged) — client-side
+  decoding is never proof — then climb to administrative claims before filing.
+
+where:
+  - situation: "an Authorization bearer JWT with the alg header visible (RS256/HS256/ES256)"
+    mistake: "verification does not pin the algorithm to the expected family"
+    probe: "4-probe differential: baseline authenticated, anonymous, junk-signature control, then the forged token"
+    kill:
+      mechanism: 'Algorithm pinning in the verifier: the library is configured with an explicit accepted algorithm set (for example RS256 only) and each verification key is bound to exactly one algorithm, so a token whose header alg falls outside that set is rejected before the signature comparison.'
+      observation: 'The forged token returns 401 or 403 with the same status and error code as the junk-signature control, while the baseline token returns 200 with the protected body and the anonymous request returns 401; the forged response body contains no elevated claim value.'
+      control: 'A verifier that trusts the header alg accepts the same forged token with 200 and the elevated claim reflected in the response body, proving the four-probe differential can detect acceptance and that a 401 on the forged probe is a rejection rather than a dead route.'
+      basis: 'RFC 8725 s3.1 Perform Algorithm Verification (libraries MUST let the caller specify the supported algorithm set and MUST NOT use other algorithms; each key used with exactly one algorithm)'
+  - situation: "an RS256 public key published via jwks.json or oauth keys"
+    mistake: "the alg is not enforced, so the public key is accepted as an HMAC secret"
+    probe: "HS256 token signed with the public key string, claims elevated, replayed against a protected route"
+    kill:
+      mechanism: 'Key-type separation in the verifier: the verification key and algorithm pair come from server configuration (an RSA public key used only with RS256), so an HS256 token does not reach an HMAC path that could treat the published public key string as a shared secret.'
+      observation: 'The HS256 token built with the jwks public key string as the HMAC secret and role elevated to admin returns 401 with the same status and error shape as the junk-signature control, while the unmodified RS256 token returns 200; the HS256 response contains no admin-only field or admin-only route body.'
+      control: 'A verifier that dispatches on the header alg accepts the same HS256 token with 200 and honors the admin claim, proving the probe builds a token the confused verifier would accept and that the 401 above is key-type separation.'
+      basis: 'RFC 8725 s2.1 (alg changed from RS256 to HS256, library validates with the RSA public key as the HMAC secret; CVE-2015-9235) and s3.1'
+  - situation: "a kid header consumed for key lookup"
+    mistake: "kid interpolated into a file path, SQL query, or retrieval script"
+    probe: "kid=/dev/null with an empty-string-key HS256 signature, then the SQL-injection kid form"
+    kill:
+      mechanism: 'Key-id allowlist lookup: the kid value is matched against a fixed server-side map of key identifiers, so no filesystem path and no SQL string is built from it, and an unmatched kid aborts verification with a generic invalid-token response instead of falling back to a default or empty key.'
+      observation: 'The token with kid=/dev/null signed HS256 with an empty-string key returns 401, and the token with kid=key1'' UNION SELECT ''my_secret_key''-- - signed with my_secret_key returns 401 with a generic invalid-token body, no SQL error text and no timing above the baseline distribution; the legitimate kid returns 200.'
+      control: 'A lookup that interpolates kid into a query returns 500 with a SQL error fragment, and a lookup that treats kid as a file path accepts the empty-key token with 200, proving the probe detects the injection rather than sending a kid the handler ignores.'
+      basis: 'RFC 8725 s3.10 Do Not Trust Received Claims (kid is used for key lookup; applications should ensure this does not create SQL or LDAP injection by validating and/or sanitizing the value)'
+  - situation: "jwk/jku/x5u headers present in the token"
+    mistake: "the server trusts embedded or foreign key material"
+    probe: "inject an attacker-generated key into jwk, or point jku at an attacker jwks host, sign and replay"
+    kill:
+      mechanism: 'Server-side keyring pinning with an origin allowlist for each fetched key set: verification keys are taken only from the configured JWKS or keyring, the jwk, jku and x5u headers are ignored as key sources, and where a remote key set is fetched the URL must match an allowlisted https origin.'
+      observation: 'The token carrying an attacker-generated jwk whose private half the tester holds returns 401, while the same claims signed with the server key return 200; a jku pointing at the OAST host returns 401 and produces zero hits in check_callback_hits for the correlation token, showing no fetch occurred.'
+      control: 'A server that trusts the embedded jwk returns 200 for the attacker-signed token, and a server that dereferences jku produces an OAST hit and then accepts the foreign key, proving the probe supplies a key the trusting path would use.'
+      basis: 'RFC 8725 s3.10 (blindly following jku or x5u can cause SSRF; match the URL to a whitelist of allowed locations)'
+  - situation: "protected routes where edge middleware verifies JWT only on application/json"
+    mistake: "the content-type transmutation skips the auth check entirely"
+    probe: "transmute the request to multipart/urlencoded and replay without valid authentication"
+    kill:
+      mechanism: 'Filter-chain placement of the authorization check: the JWT filter is mounted on the route path (servlet url-pattern or servlet-name mapping, or router middleware) rather than inside a body parser, and reads identity from the Authorization header or session cookie, so whether it runs is decided by the request path and not by the request Content-Type.'
+      observation: 'The multipart and urlencoded replays without a token return 401 or 403 with the same status and error body as the JSON anonymous control, and the same replays with an expired token return 401; no response contains the protected resource body.'
+      control: 'A route whose check lives inside the JSON body parser returns 200 with the protected body for the multipart replay without a valid token, proving the probe reaches the handler through the transmuted zone and that the 401 above is the filter running.'
+      basis: 'Jakarta Servlet 6.0 s6.2.4 (a filter is mapped by url-pattern or servlet-name, the container builds that chain for the request, and the last filter invokes the target web resource, so a mapped filter runs ahead of the servlet whatever the body media type); Express 4.x guides ''Using middleware'' and ''Writing middleware'' (router-level middleware is loaded with an optional mount path, and middleware functions that are loaded first are executed first, passing control with next()); RFC 6750 s2.1 (the bearer token travels in the Authorization request header field, independent of any request body); skill:authentication_jwt.md ''### Step 6: Zonal Transmutation & Middleware Auth Bypass'' (edge middleware verifies JSON requests while legacy handlers process multipart or urlencoded bodies)'
+
+stages:
+  - id: surface
+    gate: {require: "sinks.count >= 1 and situation.matched >= 1"}
+    on_fail: STOP_AND_RECORD_NO_SURFACE
+    reference: ["# Authentication & Broken Auth Specialist Playbook"]
+
+  - id: fingerprint
+    table_ref: fingerprints/jwt_headers
+    probes:
+      chars: ['.', '{', '}']
+      headers: ['alg', 'kid', 'jku', 'jwk', 'x5u']
+      none_variants: ['none', 'None', 'NONE', 'noNe']
+    classify_each: [alg_asymmetric, alg_symmetric, signature_validated, tampered_accepted, waf_block]
+    gate: {require: "probes.header_complete == true"}
+    on_fail: RECORD_INCONCLUSIVE
+    branches:
+      - {when: "differential.alg_none_accepted == true", goto: alg_none}
+      - {when: "differential.alg_asymmetric == true", goto: rs_hs_confusion}
+      - {when: "differential.kid_header == true", goto: kid_manipulation}
+      - {when: "differential.key_headers == true", goto: key_header_injection}
+      - {when: "differential.zone_gap == true", goto: zone_transmute}
+    reference: ["### Step 1: JWT Inspection & Anatomy"]
+
+  - id: alg_none
+    gate: {require: "differential.forged_accepted == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "differential.forged_accepted == true", goto: ladder}
+    reference: ['### Step 2: Algorithm "None" Attack']
+
+  - id: rs_hs_confusion
+    gate: {require: "differential.forged_accepted == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "differential.forged_accepted == true", goto: ladder}
+    reference: ["### Step 3: RS256 to HS256 Algorithm Confusion"]
+
+  - id: kid_manipulation
+    gate: {require: "differential.forged_accepted == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "differential.forged_accepted == true", goto: ladder}
+    reference: ["### Step 4: Key ID (`kid`) Manipulation"]
+
+  - id: key_header_injection
+    gate: {require: "differential.forged_accepted == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "differential.forged_accepted == true", goto: ladder}
+    reference: ["### Step 5: Header Injection (`jwk` / `jku` / `x5u`)"]
+
+  - id: zone_transmute
+    gate: {require: "probes.transmute_sent == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "differential.forged_accepted == true", goto: ladder}
+    reference: ["### Step 6: Zonal Transmutation & Middleware Auth Bypass"]
+
+  - id: ladder
+    table_ref: payloads/jwt_forgery_ladders
+    gate: {require: "execution_marker_observed == true"}
+    on_fail: next_ladder_rung
+    reference: ["## 2. JWT Vulnerability Testing Methodology"]
+
+  - id: verify
+    mode: [four_probe_differential, privilege_claim_observed, exchange_ids_captured]
+    gate: {require: "proof_artifact != null"}
+    on_fail: DEMOTE_TO_SUSPECTED_NOT_FILED
+    reference: ["## 5. Verification Checklist Before Reporting"]
+
+  - id: impact
+    ladder: [admin_claim_forgery, user_impersonation, privileged_console_access]
+    gate: {require: "impact_step != null"}
+    on_fail: FILE_AT_EXECUTION_ONLY
+    reference: ["## 4. Exploitation & Chaining"]
+
+  - id: capture
+    emits_primitive:
+      kind: jwt_authentication_bypass
+      capabilities_produced: [auth:forge:jwt, auth:admin]
+      next_hop_hints:
+        - "auth:forge:jwt with admin claims -> auth:admin on every surface verifying with the same keyring"
+        - "weak HMAC secret or recovered signing material -> cred:secret:signing -> forge arbitrary subjects"
+        - "forged admin token on internal consoles or upload endpoints -> exec:rce chain entry"
+      binding: required
+    second_order:
+      question: "which other services verify this token with the same keyring (microservices, admin hosts, mobile API)?"
+      answered_by: [route, actor]
+    gate: {require: "binding != null and second_order.answered == true"}
+    on_fail: RECORD_AS_NOTE

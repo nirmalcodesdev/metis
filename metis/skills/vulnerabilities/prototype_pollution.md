@@ -2,6 +2,7 @@
 name: prototype-pollution
 description: Client and server prototype pollution testing covering JavaScript object merge bugs, Node.js RCE chains, and filter bypasses
 class: prototype_pollution
+recipe: prototype_pollution
 tier: conditional
 display_name: Prototype Pollution (Client & Server, __proto__/constructor Paths)
 cwe:

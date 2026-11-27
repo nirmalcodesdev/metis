@@ -2,6 +2,7 @@
 name: xxe
 description: XXE testing for external entity injection, file disclosure, and SSRF via XML parsers
 class: xxe
+recipe: xxe
 tier: conditional
 display_name: XXE (XML External Entity, SSRF/File Read via XML)
 cwe:

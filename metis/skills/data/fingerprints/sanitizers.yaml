@@ -1,0 +1,28 @@
+# Sanitizer fingerprint table (§4.4-A): marker in -> sanitized out; the
+# surviving shape names the sanitizer and its bypass family.
+sanitizers:
+  - id: dompurify
+    marker: "<svg><style><math><foreignObject>"
+    survives: "mXSS namespace confusion, clobbering hooks, custom-hook footguns"
+    bypass_family: mxss
+    notes: "check ALLOWED_ATTR/ALLOWED_TAGS overrides; check hook regressions"
+  - id: bleach
+    marker: "<a href='javascript:...'>"
+    survives: "attribute allowlist gaps, nested entity decode"
+    bypass_family: "attribute escape + nesting"
+  - id: nh3 / ammonia
+    marker: "url schemes, srcset"
+    survives: "scheme allowlist gaps"
+    bypass_family: "scheme confusion"
+  - id: sanitize-html
+    marker: "nested tags + entity double-encode"
+    survives: "parser differential vs jsdom"
+    bypass_family: "server-vs-browser parser differential"
+  - id: jsoup
+    marker: "unsafe tags with SafeList"
+    survives: "protocol allowlist gaps; preserve-relative-flags"
+    bypass_family: "policy misconfig"
+  - id: bluemonday
+    marker: "policy-specific attrs"
+    survives: "policy gaps per element"
+    bypass_family: "policy review"

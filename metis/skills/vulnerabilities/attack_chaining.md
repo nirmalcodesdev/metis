@@ -2,8 +2,11 @@
 name: attack_chaining
 description: Multi-step exploit chain synthesis and execution combining low-severity primitives into high-impact vulnerabilities (XBOW methodology)
 class: attack_chaining
+class_registry: false
+recipe: none
 tier: methodology
 display_name: Attack Chaining (Multi-Primitive Exploit Synthesis)
+note: Not a vulnerability class — the engine owns chaining (capability lattice + hop library + plan_attack_objective). This file is reference material.
 ---
 # Multi-Step Attack Chaining (XBOW Methodology)
 

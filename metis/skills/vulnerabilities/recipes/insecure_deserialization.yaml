@@ -1,0 +1,140 @@
+# Insecure Deserialization — gated recipe (ladder archetype, §4.3-A / §4.4).
+# Opens with where, fingerprints the format by magic bytes before any payload,
+# proves the sink with a non-destructive canary (URLDNS / pickle canary / PHP
+# property canary) before any gadget chain, walks the language->gadget-chain
+# table, and emits deserialization_sink (exec:rce) at capture.
+class: insecure_deserialization
+skill: insecure_deserialization
+archetype: ladder
+display_name: Insecure Deserialization (Object Injection, Pickle/Java/YAML Gadgets)
+cwe: "502"
+principals: [anonymous, user_a, user_b, admin]
+cost_profile: write
+description: >
+  Detect the format by magic bytes, confirm the sink with a non-destructive
+  callback canary before firing any gadget chain, match the chain to the
+  fingerprinted library version, and prove bounded execution before filing.
+
+where:
+  - situation: "a cookie, session token, hidden field, or param carrying a base64 blob (rO0, O:, pickle magic)"
+    mistake: "untrusted bytes passed straight to a native unmarshal function"
+    probe: "send the format-detection magic bytes, then a non-destructive canary (URLDNS / pickle canary) to the OAST listener"
+    kill:
+      mechanism: 'the blob is authenticated before parsing: the handler recomputes an HMAC over the exact received bytes with a server-held key and rejects on mismatch before the parser is invoked; alternatively the accepted schema contains only primitives and object instantiation is disabled'
+      observation: 'flipping one byte of the blob (or of its base64) returns a 400/403 integrity error with a distinct error code, no parser stack trace, no class name in the response, and no hit at the OAST listener; the unmodified blob still returns 200 with the same decoded fields, and a blob re-encoded from the same plaintext but signed with a wrong key is rejected identically'
+      control: 'the OAST listener records a hit when the canary blob is sent to a deliberately unsigned sibling parameter or to a reference build with the MAC check removed, proving the probe reaches an unmarshal path and a no-callback result here is the integrity check firing rather than a dead endpoint'
+      basis: 'OWASP Deserialization Cheat Sheet: ''Only Deserialize Signed Data''; PHP manual unserialize(): ''If you need to unserialize externally-stored serialized data, consider using hash_hmac() for data validation'''
+  - situation: "a Java app (Spring, Struts, JSF) with gadget libraries on the classpath"
+    mistake: "readObject on attacker-controlled graphs with Commons Collections / Spring / Groovy reachable"
+    probe: "URLDNS no-exec DNS oracle first, then the chain matched to the fingerprinted classpath"
+    kill:
+      mechanism: 'a JEP 290 serialization filter is installed on the ObjectInputStream (process-wide jdk.serialFilter or a per-stream ObjectInputFilter) with a class allowlist, so a URLDNS or Commons Collections graph is rejected at class resolution before a readObject side effect'
+      observation: 'the URLDNS payload returns an error naming the rejected class (filter rejection / InvalidClassException) and the OAST listener records no DNS or HTTP hit from the target; the same payload against a baseline endpoint on the same host known to deserialize does produce the callback'
+      control: 'the listener is proven reachable by a request that does trigger it (a callback URL fetched by the target''s own fetcher, or the unfiltered baseline endpoint), so a silent listener after the URLDNS send is evidence of rejection rather than a broken OAST path'
+      basis: 'JEP 290 ''Filter Incoming Serialization Data''; OWASP Deserialization Cheat Sheet Java section: ''Configure serialization filters with an application-specific class allowlist and resource limits before reading objects'''
+  - situation: "a PHP app with framework sessions or phar-touching file operations"
+    mistake: "unserialize() on user input; POP chains through __wakeup/__destruct/__toString"
+    probe: "O: property canary against classes discovered in the repository that implement magic methods"
+    kill:
+      mechanism: 'an unserialize() call site passes allowed_classes as an explicit array of the classes the code needs, or false, so an attacker-named class is instantiated as __PHP_Incomplete_Class and its __wakeup/__destruct/__toString does not run; phar metadata is not unserialized on file operations'
+      observation: 'the O:<len>:"DiscoveredClass":... property canary returns a response that either errors at the type level or shows no side effect attributable to the class (no file write, no outbound request), and where the object is echoed the body or error text shows __PHP_Incomplete_Class; a phar:// path passed to a file function produces no metadata-deserialization side effect'
+      control: 'the same canary class name placed in a parameter whose handler is known to call unserialize() without the option, or the same request against a build with allowed_classes removed, does produce the observable side effect, proving the canary class is reachable and the negative above is the option working'
+      basis: 'PHP manual unserialize(): ''allowed_classes array | bool: Either an array of class names which should be accepted, false to accept no classes''; PHP 8.0 migration notes, Phar: metadata ''will no longer be automatically unserialized'''
+  - situation: "a signed blob wrapper (ViewState MAC, HMAC'd session object)"
+    mistake: "weak secret or algorithm confusion lets the wrapper be forged"
+    probe: "strip the signature and test unsigned paths, then attempt a weak-key forge"
+    kill:
+      mechanism: 'the wrapper verifies its MAC over the payload with a server-side key before deserializing, on the same code path that accepts the token, using a fixed algorithm with no key or algorithm selection taken from the token; a stripped or unsigned token does not reach a deserializer'
+      observation: 'a blob with the signature field emptied, truncated, or replaced by a random value of the same length is rejected with a MAC/validation error and no deserialization side effect (no callback, no view-state render, no session change); a blob whose payload is modified while the original MAC is kept is rejected identically, and the response names no deserialization class'
+      control: 'the untouched signed blob is accepted and produces the normal rendered page or session, and a build with MAC validation disabled (or a token signed with a key the tester holds) accepts the forged blob, proving the probe can detect a forgeable wrapper'
+      basis: 'OWASP Deserialization Cheat Sheet ''Only Deserialize Signed Data''; skill:insecure_deserialization.md ''## Advanced Techniques: Signed Blob Bypass'' and ''## False Positives'' (signed with a verified HMAC before deserialization)'
+  - situation: "a second-order store (profile/import fields) deserialized by an export or batch job"
+    mistake: "the stored blob is trusted when re-read later"
+    probe: "store the canary blob, trigger the export or cache-warm job, observe the reader"
+    kill:
+      mechanism: 'the batch/export reader type-validates the stored field before unmarshalling (schema whitelist, no polymorphic type field), or the stored value is not passed to a native unmarshal, and the field is writable only through the validated writer'
+      observation: 'the canary blob stored through the profile/import field is either rejected at write time (400/422 with a type error) or stored and read by the export/cache-warm job with no OAST hit and no marker file; the export output contains the field as an inert string rather than an instantiated object, and the job''s log or response shows the record processed without a deserialization error naming the canary class'
+      control: 'the same canary stored in a field the job is known to unserialize, or run against a build where the reader calls the native unmarshal, does produce the callback or marker when the job is triggered, proving the trigger and the reader are observable'
+      basis: 'OWASP Deserialization Cheat Sheet (prefer pure data formats, validate before deserializing); skill:insecure_deserialization.md ''## Advanced Techniques: Second-Order Deserialization'''
+
+stages:
+  - id: surface
+    gate: {require: "sinks.count >= 1 and situation.matched >= 1"}
+    on_fail: STOP_AND_RECORD_NO_SURFACE
+    reference: ["# Insecure Deserialization"]
+
+  - id: fingerprint
+    table_ref: fingerprints/serialization_formats
+    probes:
+      chars: ['r', 'O', '0', ':', 'a', 's', '{', '[']
+    classify_each: [magic_bytes, type_error, integrity_rejected, primitive_only, waf_block]
+    gate: {require: "probes.format_complete == true"}
+    on_fail: RECORD_INCONCLUSIVE
+    branches:
+      - {when: "waf_status == 403", goto: encoding_bypass}
+      - {when: "differential.integrity_protected == true", goto: signed_blob_probe}
+      - {when: "parser != null", goto: sink_oracle}
+    reference: ["## Reconnaissance"]
+
+  - id: signed_blob_probe
+    gate: {require: "probes.signature_bypassed == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "probes.signature_bypassed == true", goto: sink_oracle}
+    reference: ["## Advanced Techniques"]
+
+  - id: sink_oracle
+    gate: {require: "oob_callback != null"}
+    on_fail: next_branch
+    branches:
+      - {when: "oob_callback.received == true", goto: gadget_chain}
+      - {when: "execution_marker_observed == true", goto: gadget_chain}
+    reference: ["### 1. Built-in OAST Listener for Non-Destructive Proof of Concept"]
+
+  - id: gadget_chain
+    table_ref: payloads/deserialization_gadgets
+    gate: {require: "probes.chain_matched == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "execution_marker_observed == true", goto: ladder}
+    reference: ["## Testing Methodology"]
+
+  - id: encoding_bypass
+    table_ref: fingerprints/wafs
+    gate: {require: "waf_family != null or waf_status != 403"}
+    on_fail: next_branch
+    branches:
+      - {when: "waf_status != 403", goto: fingerprint}
+    reference: ["### 2. HTTP Zonal Transmutation"]
+
+  - id: ladder
+    table_ref: payloads/deserialization_chains
+    gate: {require: "execution_marker_observed == true"}
+    on_fail: next_ladder_rung
+    reference: ["## Advanced Techniques"]
+
+  - id: verify
+    mode: [oob_callback, timing_differential, bounded_command_output]
+    gate: {require: "proof_artifact != null"}
+    on_fail: DEMOTE_TO_SUSPECTED_NOT_FILED
+    reference: ["## Validation"]
+
+  - id: impact
+    ladder: [bounded_rce, forged_session_object, role_field_manipulation]
+    gate: {require: "impact_step != null"}
+    on_fail: FILE_AT_EXECUTION_ONLY
+    reference: ["## Impact"]
+
+  - id: capture
+    emits_primitive:
+      kind: deserialization_sink
+      capabilities_produced: [exec:rce]
+      next_hop_hints:
+        - "exec:rce on the app host -> env dump -> cred:secret:any and cloud:metadata"
+        - "forged deserialized session or principal objects -> auth:admin"
+      binding: required
+    second_order:
+      question: "which other transports carry this blob (cookies, queues, cache entries, second-order stored fields)?"
+      answered_by: [route, actor]
+    gate: {require: "binding != null and second_order.answered == true"}
+    on_fail: RECORD_AS_NOTE

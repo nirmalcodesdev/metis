@@ -68,7 +68,16 @@ LEGACY_CORE_KEYS = {
     "mass_assignment_api_exposure",
 }
 
-METHODOLOGY_SKILLS = {"attack_chaining", "browser_security", "semantic_confusion"}
+METHODOLOGY_SKILLS = {"semantic_confusion"}
+
+#: §4.7 rule 5 — never-class skills removed from the registry by
+#: ``class_registry: false``; they remain loadable as reference material.
+NON_CLASS_SKILLS = {
+    "attack_chaining",
+    "403_waf_bypass",
+    "crypto_timing_oracles",
+    "browser_security",
+}
 
 
 def _registry() -> dict[str, RiskClass]:
@@ -82,9 +91,12 @@ def _reset_obligation_stores(tmp_path: Path) -> None:
 
 def test_registry_covers_the_whole_vulnerability_catalog() -> None:
     registry = _registry()
-    assert len(registry) == 39
+    # 39 files, minus the four never-class skills that left the registry (§4.7).
+    assert len(registry) == 35
     assert core_class_keys(registry) == LEGACY_CORE_KEYS
     assert registry_validation_errors(registry) == []
+    for name in NON_CLASS_SKILLS:
+        assert name not in registry
 
 
 def test_every_conditional_class_declares_triggers() -> None:
@@ -140,7 +152,6 @@ def test_methodology_classes_never_become_applicable() -> None:
     )
     for name in METHODOLOGY_SKILLS:
         assert name not in applicable
-
 
 def test_unbound_stores_contribute_no_signals(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(notes_tools, "_notes_path", None)

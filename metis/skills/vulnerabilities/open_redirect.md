@@ -2,6 +2,7 @@
 name: open-redirect
 description: Open redirect testing for phishing pivots, OAuth token theft, and allowlist bypass
 class: open_redirect
+recipe: open_redirect
 tier: conditional
 display_name: Open Redirect (Unvalidated Redirect, Redirect Chain Abuse)
 cwe:

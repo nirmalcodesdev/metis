@@ -163,8 +163,8 @@ def _git_head(repo_path: str) -> tuple[str | None, str | None]:
 
     def _run(args: list[str]) -> str | None:
         try:
-            result = subprocess.run(  # noqa: S603
-                ["git", "-C", str(path), *args],  # noqa: S607
+            result = subprocess.run(
+                ["git", "-C", str(path), *args],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -188,7 +188,7 @@ def get_global_report_state() -> Optional["ReportState"]:
 
 
 def set_global_report_state(report_state: Optional["ReportState"]) -> None:
-    global _global_report_state  # noqa: PLW0603
+    global _global_report_state
     _global_report_state = report_state
     # New run: drop any streamed-cost entries a prior run left unconsumed.
     streamed_openrouter_costs.clear()
@@ -787,6 +787,26 @@ class ReportState:
             }
         )
 
+    def record_pipeline_metrics(self, *, full: bool = False) -> None:  # noqa: ARG002
+        """Snapshot chaining + recipe metrics into run.json (§7.2).
+
+
+        Cheap counts on every save; ``full`` adds the objectives breakdown at
+        scan completion so a run's honesty is readable from run.json alone.
+        """
+        try:
+            from metis.tools.primitives.tools import collect_chaining_metrics
+
+            self.run_record["chaining_metrics"] = collect_chaining_metrics()
+        except Exception as exc:
+            logger.debug("chaining metrics skipped: %s", exc)
+        try:
+            from metis.skills.recipes.runtime import collect_recipe_metrics
+
+            self.run_record["recipe_metrics"] = collect_recipe_metrics()
+        except Exception as exc:
+            logger.debug("recipe metrics skipped: %s", exc)
+
     def save_run_data(self, mark_complete: bool = False, status: str | None = None) -> None:
         if mark_complete:
             self.end_time = datetime.now(UTC).isoformat()
@@ -802,6 +822,7 @@ class ReportState:
             self.run_record["status"] = status
 
         self._sync_llm_usage_record()
+        self.record_pipeline_metrics(full=mark_complete)
         self._save_artifacts()
 
     def cleanup(self, status: str = "stopped") -> None:
@@ -809,7 +830,9 @@ class ReportState:
 
     def _format_final_scan_result(self, scan_results: dict[str, Any]) -> str:
         target = str(self.run_record.get("target") or "Target System")
-        raw_start = self.run_record.get("start_time") or datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+        raw_start = self.run_record.get("start_time") or datetime.now(UTC).strftime(
+            "%Y-%m-%d %H:%M:%S UTC"
+        )
         date_str = str(raw_start)[:10]
 
         sev_counts: dict[str, int] = {"critical": 0, "high": 0, "medium": 0, "low": 0}
@@ -832,10 +855,21 @@ class ReportState:
         else:
             posture = "🟢 **SECURE / NO VULNERABILITIES IDENTIFIED**"
 
-        exec_summary = str(scan_results.get("executive_summary", "")).strip() or "Assessment completed."
-        methodology = str(scan_results.get("methodology", "")).strip() or "Standard penetration testing methodology."
-        tech_analysis = str(scan_results.get("technical_analysis", "")).strip() or "See detailed vulnerability reports."
-        recommendations = str(scan_results.get("recommendations", "")).strip() or "Follow remediation advice in individual findings."
+        exec_summary = (
+            str(scan_results.get("executive_summary", "")).strip() or "Assessment completed."
+        )
+        methodology = (
+            str(scan_results.get("methodology", "")).strip()
+            or "Standard penetration testing methodology."
+        )
+        tech_analysis = (
+            str(scan_results.get("technical_analysis", "")).strip()
+            or "See detailed vulnerability reports."
+        )
+        recommendations = (
+            str(scan_results.get("recommendations", "")).strip()
+            or "Follow remediation advice in individual findings."
+        )
 
         if self.vulnerability_reports:
             vuln_rows = [
@@ -855,13 +889,17 @@ class ReportState:
                 vid = r.get("id", "VULN")
                 vtitle = r.get("title", "Untitled")
                 vsev = str(r.get("severity", "unknown")).lower()
-                vbadge = {"critical": "🔴", "high": "🟠", "medium": "🟡", "low": "🔵"}.get(vsev, "⚪")
+                vbadge = {"critical": "🔴", "high": "🟠", "medium": "🟡", "low": "🔵"}.get(
+                    vsev, "⚪"
+                )
                 vcvss = r.get("cvss") or "N/A"
                 vend = r.get("endpoint") or r.get("target") or "/"
                 vuln_rows.append(
                     f"| [{vid}](vulnerabilities/{vid}.md) | {vtitle} | {vbadge} **{vsev.title()}** | {vcvss} | `{vend}` |"
                 )
-                priority = {"critical": "P0", "high": "P1", "medium": "P2", "low": "P3"}.get(vsev, "P2")
+                priority = {"critical": "P0", "high": "P1", "medium": "P2", "low": "P3"}.get(
+                    vsev, "P2"
+                )
                 retest_rows.append(
                     f"| {vid} | {vtitle} | **{priority}** | Engineering / Security | ⭕ Open |"
                 )
@@ -892,10 +930,10 @@ class ReportState:
 
 | Severity Level | Count | Immediate Action Required |
 | :--- | :---: | :--- |
-| 🔴 **Critical** | {sev_counts['critical']} | Immediate mitigation within 24 hours |
-| 🟠 **High** | {sev_counts['high']} | Remediate within 7 days |
-| 🟡 **Medium** | {sev_counts['medium']} | Remediate within 30 days |
-| 🔵 **Low** | {sev_counts['low']} | Address during normal maintenance cycles |
+| 🔴 **Critical** | {sev_counts["critical"]} | Immediate mitigation within 24 hours |
+| 🟠 **High** | {sev_counts["high"]} | Remediate within 7 days |
+| 🟡 **Medium** | {sev_counts["medium"]} | Remediate within 30 days |
+| 🔵 **Low** | {sev_counts["low"]} | Address during normal maintenance cycles |
 | **Total Findings** | **{total_vulns}** | |
 
 ### 1.4 Strategic Roadmap & Top Recommendations
@@ -1315,7 +1353,7 @@ def _estimate_response_cost(kwargs: Any, completion_response: Any) -> float | No
                 completion_response={"model": resolved, "usage": usage_payload},
                 model=resolved,
             )
-        except Exception:  # nosec B112  # noqa: BLE001, S112
+        except Exception:  # nosec B112
             continue
         if isinstance(value, int | float) and value > 0:
             return float(value)

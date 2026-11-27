@@ -80,7 +80,10 @@ def test_scan_postmessage_handlers_detects_insecure_patterns() -> None:
         None,
     )
     assert loose_origin is not None
-    assert loose_origin["severity"] == "high"
+    # A loose origin check that reaches an execution sink is critical;
+    # without a sink it is high.
+    expected = "critical" if loose_origin["has_execution_sink"] else "high"
+    assert loose_origin["severity"] == expected
 
 
 @pytest.mark.asyncio

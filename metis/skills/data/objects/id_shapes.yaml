@@ -1,0 +1,29 @@
+# Object id shapes (§4.4-B idor): the fingerprint that decides the matrix.
+version: 1
+updated: "2026-11-26"
+source: "https://www.rfc-editor.org/info/rfc9562 (UUID versions incl. UUIDv7, RFC 9562); https://github.com/ulid/spec (ULID spec); https://github.com/segmentio/ksuid (KSUID)"
+id_shapes:
+  - shape: sequential_integer
+    example: "1042"
+    risk: "enumerable without leakage"
+    probe: "next/prev id as the stranger principal (one object, proof-minimal)"
+  - shape: uuid_v4
+    example: "8b1a...-...-...-...-...-...-...-..."
+    risk: "needs a leak: cors, logs, webhooks, exports, emails, pdf renderers"
+    probe: "hunt a leak source for one victim id, then request as stranger"
+  - shape: internal_id
+    example: "internal_id / by-internal / intId"
+    risk: "alias route skips modern authz — the classic miss"
+    probe: "alias-route request with the stranger session (the one agents write down and never send)"
+  - shape: slug_or_username
+    example: "/users/{username}"
+    risk: "username enumeration + object access"
+    probe: "existing second principal's username"
+  - shape: hashids_or_encoded
+    example: "A5Xf9-2"
+    risk: "decode -> re-encode arbitrary ids"
+    probe: "decode library check; re-encode own id, then stranger's"
+  - shape: composite_or_tenant_scoped
+    example: "/tenants/{tid}/objects/{oid}"
+    risk: "tenant id swap (tenant:cross)"
+    probe: "keep own oid, swap tid (or vice versa) as stranger"

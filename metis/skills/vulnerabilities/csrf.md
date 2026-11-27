@@ -2,6 +2,7 @@
 name: csrf
 description: CSRF testing covering token bypass, SameSite cookies, CORS misconfigurations, and state-changing request abuse
 class: csrf
+recipe: csrf
 tier: conditional
 display_name: CSRF (Cross-Site Request Forgery / State-Change Forgery)
 cwe:

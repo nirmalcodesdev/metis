@@ -2,6 +2,7 @@
 name: ldap_xpath_injection
 description: LDAP and XPath filter injection, authentication bypass, and blind boolean attribute extraction
 class: ldap_xpath_injection
+recipe: ldap_xpath_injection
 tier: conditional
 display_name: LDAP & XPath Injection (Directory/Query Language Injection)
 cwe:

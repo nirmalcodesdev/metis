@@ -1,0 +1,21 @@
+# Parser differential table (§4.4-C): the boundary, the two parses, and the
+# oracle that tells them apart.
+differentials:
+  - boundary: "reverse proxy <-> app path normalization"
+    pair: ["/%2e%2e/", "/..;/", "/./internal", "/internal/../admin"]
+    oracle: "backend serves an admin route the proxy ACL should block"
+  - boundary: "frontend <-> backend transfer-encoding"
+    pair: ["CL.TE", "TE.CL", "TE.TE obfuscation"]
+    oracle: "desync detected by timing delay or captured next request"
+  - boundary: "http/1.1 <-> http/2 semantics"
+    pair: ["h2 header case/whitespace", "h2 :path vs h1 request line"]
+    oracle: "h2.CL desync or header smuggling observed"
+  - boundary: "json <-> xml parsers (content-type confusion)"
+    pair: ["application/json body as XML", "duplicate keys", "type juggling"]
+    oracle: "second parser accepts structure the first rejected"
+  - boundary: "cache key <-> response selection"
+    pair: ["unkeyed header", "normalized path variant"]
+    oracle: "poisoned response served to another visitor"
+  - boundary: "unicode/percent normalization"
+    pair: ["%c0%af", "overlong UTF-8", "best-fit map"]
+    oracle: "ACL mismatch on normalized path"

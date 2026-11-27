@@ -2,6 +2,7 @@
 name: shadow-api
 description: Shadow and zombie API hunting — old API versions and undocumented routes that miss security fixes, found by behavioral diffing between versions
 class: shadow_api
+recipe: shadow_api
 tier: conditional
 display_name: Shadow & Zombie APIs (Undocumented Endpoints, Version Drift)
 cwe:

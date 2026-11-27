@@ -1,0 +1,33 @@
+# Auth flow weak points (§4.4-B): flow -> where it breaks -> one probe.
+flows:
+  - flow: password_reset
+    weak_points:
+      - "reset link host from Host/X-Forwarded-Host (host_header_control)"
+      - "predictable/sequential reset tokens"
+      - "reset token not bound to session; replay after use"
+      - "response-swap between two outstanding resets (mfa_bypass ladder)"
+    probe: "request a reset for our own account with poisoned host; read our mailbox"
+  - flow: oauth_oidc
+    weak_points:
+      - "redirect_uri allowlist bypass (open_redirect family)"
+      - "state not validated (CSRF on code)"
+      - "code in referer/history; code reuse"
+      - "id_token alg/aud/iss checks"
+    probe: "one authorization request per row, our own client"
+  - flow: jwt_validation
+    weak_points:
+      - "alg none / RS->HS confusion / kid traversal / jku-jwk-x5u injection"
+      - "claim trust: which claim the server actually reads for authz"
+    probe: "fingerprint the token header, then the matching forgery branch"
+  - flow: mfa_otp
+    weak_points:
+      - "OTP not rate-limited (mfa_rate_limit_absence)"
+      - "OTP in response of an earlier step; response-swap"
+      - "backup codes brute-forceable; remember-device bypass"
+    probe: "state-machine walk with two accounts; swap one step's response"
+  - flow: session_lifecycle
+    weak_points:
+      - "token valid after logout/password change"
+      - "session fixation on login"
+      - "parallel sessions after credential rotation"
+    probe: "rotate credentials; replay pre-rotation token"

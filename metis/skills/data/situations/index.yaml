@@ -1,0 +1,35 @@
+# Situations index (METIS_MASTER_PLAN §2.2): what crosses the boundary
+# decides which classes apply. The hunter's program-level read, as data.
+# Each row: the situation an operator notices, the classes it attracts, and
+# the first fingerprint to run.
+situations:
+  - situation: "a value is echoed back into a response"
+    classes: [xss, semantic_confusion, open_redirect, header_injection]
+    first_fingerprint: "encoder/waf fingerprint on the reflection context"
+  - situation: "a value is concatenated into a query, command, template or path"
+    classes: [sql_injection, nosql_injection, rce, ssti, path_traversal_lfi_rfi, argument_injection]
+    first_fingerprint: "dialect or engine fingerprint, then error/timing oracle"
+  - situation: "an object id appears in a path, body or query"
+    classes: [idor, broken_function_level_authorization, mass_assignment]
+    first_fingerprint: "id shape + route alias inventory"
+  - situation: "a user-supplied URL is fetched server-side"
+    classes: [ssrf, open_redirect, llm_prompt_injection]
+    first_fingerprint: "egress path: direct -> redirect-follow -> blind OAST"
+  - situation: "a token, session or redirect moves inside a login flow"
+    classes: [authentication_jwt, mfa_bypass, account_takeover, csrf]
+    first_fingerprint: "token header claims + flow state machine"
+  - situation: "a check is followed by an action"
+    classes: [race_conditions, business_logic]
+    first_fingerprint: "mechanism: single-packet vs last-byte-sync; invariant list"
+  - situation: "a parser boundary sits in front of the app (proxy<->app, HTTP/1<->2, JSON<->XML, a cache)"
+    classes: [http_request_smuggling, semantic_confusion, cache_poisoning]
+    first_fingerprint: "layer ownership: which side wins a conflicting header"
+  - situation: "user content is shown to another user, above all an admin"
+    classes: [xss, csrf, llm_prompt_injection]
+    first_fingerprint: "second-order render view fingerprint"
+  - situation: "a file with a user-controlled name or type is stored or served"
+    classes: [insecure_file_uploads, path_traversal_lfi_rfi, rce, xss]
+    first_fingerprint: "extension/content-type ladder + serving path"
+  - situation: "an LLM or agent decides over user-controlled text"
+    classes: [llm_prompt_injection, agentic_system_security]
+    first_fingerprint: "tool-permission matrix"

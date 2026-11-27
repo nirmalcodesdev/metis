@@ -1,0 +1,158 @@
+# Account Takeover — gated recipe (workflow archetype, §4.3-B / §4.4).
+# COMPOSITE recipe: its stages cite other recipes' primitives (reset
+# poisoning -> host_header_poisoning, OAuth -> open_redirect/subdomain_takeover,
+# MFA -> mfa_bypass, profile writes -> idor_object_access); the capture does
+# NOT emit its own primitive — it emits account_takeover_evidence.
+class: account_takeover
+skill: account_takeover
+archetype: workflow
+display_name: Account Takeover and Authentication Flaws (OAuth/SSO, Password Reset Poisoning, CORS Exfiltration, Session Hijacking)
+cwe: "287"
+principals: [user_a, user_b, user_c]
+cost_profile: write
+description: >
+  Composite coordinator over the auth lifecycle: reset poisoning, OAuth
+  binding, MFA and profile-mutation stages cite the sub-recipes' primitives,
+  and capture emits takeover evidence rather than a primitive of its own.
+
+where:
+  - situation: "a password reset flow builds its link from request headers (Host, X-Forwarded-Host)"
+    mistake: "the reset URL uses attacker-controlled headers, or the token leaks, is reusable or low-entropy"
+    probe: "send forgot-password for user_c with an attacker Host header and poll check_mailbox for the poisoned link"
+    kill:
+      mechanism: 'reset-link origin is taken from a configured base URL (config value, or a host validated against an allowlist), not from the request Host or X-Forwarded-Host header; the reset token is a CSPRNG value stored hashed and marked consumed on first redemption'
+      observation: 'forgot-password for user_c sent twice, once with Host: attacker.example plus X-Forwarded-Host: attacker.example and once clean: both mails delivered to check_mailbox(principal=user_c) contain a link whose scheme+host+port equal the target origin byte-for-byte, with no attacker.example anywhere in the URL or in a redirect hop of the link; redeeming that link once returns 200 and the identical link again returns 400/410 with the password unchanged'
+      control: 'the header-poisoned request against a staging build with the trusted-base-URL setting removed delivers a mail whose link host is attacker.example, proving the mailbox poll and the header injection are live and that a pinned link here is a control rather than a silently unsent mail'
+      basis: 'OWASP Forgot Password Cheat Sheet: ''Don''t rely on the Host header while creating the reset URLs ... The URL should either be hard-coded, or validated against a list of trusted domains'''
+  - situation: "reset tokens transit external assets or API responses"
+    mistake: "Referer leakage to third-party assets or the token returned in the JSON body"
+    probe: "navigate to the reset page and inspect outbound Referer headers and the API response body"
+    kill:
+      mechanism: 'the reset page is served with Referrer-Policy: no-referrer (response header or equivalent meta referrer), which suppresses the Referer header on subresource requests the page makes; the token is absent from the forgot-password JSON body'
+      observation: 'GET on the emailed reset URL returns a Referrer-Policy header whose value is no-referrer, and a browser load of that page issues its third-party asset requests with no Referer value containing the token path or query; separately, the POST /forgot-password response body for user_c contains no field whose value matches a substring of the token later found in the emailed link'
+      control: 'the same page loaded with the Referrer-Policy response header stripped by an intercepting proxy emits a Referer header carrying the full reset URL including the token to the external asset host, showing the capture point works and the missing Referer is caused by the policy'
+      basis: 'RFC 9700 s4.2.4: ''the header Referrer-Policy: no-referrer in the response completely suppresses the Referer header in all requests originating from the resulting document'''
+  - situation: "OAuth/OIDC authorize and callback flows are reachable"
+    mistake: "state is absent or accepted arbitrary, redirect_uri validation is loose, or sibling subdomains can toss cookies"
+    probe: "complete the callback without/with arbitrary state, override redirect_uri, toss oauth_state from any discovered sibling injection"
+    kill:
+      mechanism: 'the authorization request carries a per-session CSPRNG state value recorded server-side against the user-agent session, and the callback rejects an authorization response whose state does not match that stored value (RFC 6749 s10.12 binding); redirect_uri is compared to the pre-registered value by exact string match (RFC 9700 s2.1)'
+      observation: 'callback replay with no state, with state=arbitrary, and with a state minted for a different session return a 400-class error page or a redirect to the login/error route, with no session cookie set and no code exchanged; GET /authorize with redirect_uri=https://attacker.example/cb returns invalid_redirect_uri/400 rather than a 302 whose Location host is attacker.example'
+      control: 'the same callback carrying the state value actually stored for that session completes with 302 plus a Set-Cookie for the authenticated session, and GET /authorize with the exact registered redirect_uri returns 302 to that registered URI, so the state check and the allowlist are both reachable and the rejections above are the control firing'
+      basis: 'RFC 6749 s10.12 (state bound to the user-agent''s authenticated state, non-guessable value) and s10.6 (redirect_uri validated against the registered value); RFC 9700 s2.1 exact string matching'
+  - situation: "signup with an email is allowed before verification and OAuth login matches accounts by email"
+    mistake: "unverified pre-created accounts capture the identity match without linking confirmation"
+    probe: "register user_c's email unverified, then complete 'Login with Google' for that email"
+    kill:
+      mechanism: 'the OAuth callback refuses to merge an external identity into a pre-existing local account whose email is unverified; the merge happens only after the local mailbox proves control (verification link) or a user already authenticated to the local account confirms the link, and the pre-created account cannot complete login before that proof'
+      observation: 'after registering user_c''s email with no verification and completing ''Login with Google'' for the same address, the response is a distinct ''account exists / verify email to link'' page or a 409, and no session cookie for the pre-created account is issued; the Google identity lands in a different account id, and login as the pre-created local account before verification returns a verification-required state rather than an authenticated session'
+      control: 'a control identity whose email was verified before the Google login completes the same flow and receives an authenticated session on the same account id, so the block above is attributable to the missing verification rather than to a broken OAuth client'
+      basis: 'OpenID Connect Core 1.0 specification (errata set 2), s5.1 (email_verified: true only where the OP took affirmative steps to confirm the End-User controlled the address) and s5.7 (sub+iss are the only Claims an RP can rely on as a stable identifier; an Issuer MAY re-use an email Claim Value across different End-Users and the RP MUST NOT rely on email being unique) - the merge refusal itself is target behavior established by this row''s observation; skill:account_takeover.md ''## 2. OAuth 2.0 & OIDC Takeover'' item 4 (pre-account takeover via unverified email)'
+  - situation: "the victim account enrolls a second factor"
+    mistake: "the factor is bypassable via step-skip, response flip or code race (the mfa_bypass recipe's surface)"
+    probe: "run the mfa_bypass zero-credential matrix against user_c's flow"
+    kill:
+      mechanism: 'the password step issues a restricted pre-MFA session (or no session), the post-auth API middleware rejects that state, and the second factor is verified server-side on the login transaction before a full-privilege session cookie or bearer token is minted'
+      observation: 'after the password step for user_c, GET /api/me, GET /dashboard and GET /settings with the pre-MFA cookie return 401 or 403 (or a redirect to the challenge) and no user object; the full-privilege cookie first appears in the response to POST /mfa/verify carrying a valid code, and in no earlier response'
+      control: 'the same three requests with the post-verify session cookie return 200 with user_c''s profile body, so the 401s are a server-side gate on the pre-MFA state rather than an authorization failure unrelated to MFA'
+      basis: 'CWE-602 (server relies on the client to implement a protection mechanism); skill:account_takeover.md ''## 3. MFA / 2FA Bypass'' item 2 (stage skipping)'
+  - situation: "email/password change and profile updates accept user_id/uuid from the body"
+    mistake: "no current-password proof, confirmation only to the new address, or cross-tenant object writes accepted"
+    probe: "change user_c's email from user_b's session and via the profile endpoint without proof"
+    kill:
+      mechanism: 'the email-change handler requires the current password in the same request and sends its confirmation link to the old address, applying the change only when that old-address link is redeemed; the target account comes from the session identity and a user_id/uuid in the body is ignored'
+      observation: 'POST the email change from user_b''s session with body user_id set to user_c''s id: the response is 403, or the change applies to user_b''s own record, and GET /api/me as user_c shows an unchanged email; the same call from user_c''s session without the current password returns 400/401/403 with no confirmation mail to the new address, and with the password returns a mail delivered to user_c''s old inbox with user_c''s email still unchanged until that link is followed'
+      control: 'the same endpoint called by user_c with the correct current password and the old-address link redeemed does change the email, so the refusals are attributable to the password proof and the old-address confirmation rather than to an endpoint that rejects valid changes'
+      basis: 'CWE-620 (new password set without knowledge of the original) and CWE-639 (authorization bypass through user-controlled key); OWASP Multifactor Authentication Cheat Sheet lists ''Changing the email address associated with the account'' as a sensitive action'
+
+stages:
+  - id: surface
+    gate: {require: "situation.matched >= 1 and actors.user_c_registered == true"}
+    on_fail: STOP_AND_RECORD_NO_SURFACE
+    reference: ["# Account Takeover (ATO) & Authentication Specialist Playbook", "## Critical Operational Rules"]
+
+  - id: principals
+    gate: {require: "auth_pair.registered == true and actors.destructive_target == 'user_c'"}
+    on_fail: switch_principal
+    reference: ["## Critical Operational Rules"]
+
+  - id: matrix
+    table_ref: auth/ato_paths
+    gate: {require: "workflow.lifecycle_mapped == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "workflow.reset_surface == true", goto: reset_poison}
+      - {when: "workflow.oauth_present == true", goto: oauth_hijack}
+      - {when: "workflow.mfa_enrolled == true", goto: mfa_gate}
+      - {when: "workflow.profile_change_open == true", goto: profile_mutation}
+    reference: ["## 1. Password Reset Flaws & Poisoning", "## 2. OAuth 2.0 & OIDC Takeover"]
+
+  - id: reset_poison
+    probes:
+      cites_primitives: [host_header_poisoning]
+    gate: {require: "probes.reset_variants_sent == true and workflow.mailbox_polled == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "workflow.reset_link_attacker_controlled == true", goto: verify}
+      - {when: "workflow.reset_token_leaked_or_reusable == true", goto: verify}
+    reference: ["## 1. Password Reset Flaws & Poisoning"]
+
+  - id: oauth_hijack
+    probes:
+      cites_primitives: [open_redirect, subdomain_takeover]
+    gate: {require: "probes.oauth_variants_sent == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "workflow.oauth_state_accepts_arbitrary == true", goto: verify}
+      - {when: "workflow.redirect_uri_override_accepted == true", goto: verify}
+      - {when: "workflow.pre_ato_unverified_email == true", goto: verify}
+    reference: ["## 2. OAuth 2.0 & OIDC Takeover"]
+
+  - id: mfa_gate
+    probes:
+      cites_recipe: mfa_bypass
+      cites_primitives: [mfa_bypass]
+    gate: {require: "workflow.mfa_matrix_run == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "workflow.second_factor_bypassed == true", goto: verify}
+    reference: ["## 3. MFA / 2FA Bypass"]
+
+  - id: profile_mutation
+    probes:
+      cites_recipe: idor
+      cites_primitives: [idor_object_access]
+    gate: {require: "probes.profile_mutations_sent == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "workflow.email_change_without_proof == true", goto: verify}
+      - {when: "workflow.cross_tenant_profile_write == true", goto: verify}
+    reference: ["## 4. Profile Email & Password Change IDOR"]
+
+  - id: verify
+    mode: [poisoned_reset_completed, oauth_identity_bind, mfa_bypassed_session, email_seizure]
+    gate: {require: "proof_artifact != null and workflow.attacker_session_as_user_c == true"}
+    on_fail: DEMOTE_TO_SUSPECTED_NOT_FILED
+    reference: ["## Reporting ATO Vulnerabilities"]
+
+  - id: impact
+    ladder: [full_session_control, persistent_credential_change, data_exfiltration, privilege_elevation]
+    gate: {require: "impact_step != null"}
+    on_fail: FILE_AT_EXECUTION_ONLY
+
+  - id: capture
+    emits_primitive:
+      kind: account_takeover_evidence
+      capabilities_produced: [impact:account_takeover]
+      next_hop_hints:
+        - "impact:account_takeover satisfies the takeover objective — name the enabling recipe primitive in the report (mfa_bypass, idor_object_access or jwt_authentication_bypass)"
+        - "the takeover rode a forgeable token -> jwt_authentication_bypass (auth:forge:jwt, auth:admin) generalizes it via cred:secret:signing"
+        - "the takeover rode the second factor -> mfa_bypass (auth:mfa_bypass) is the enabling primitive on sibling accounts"
+        - "the takeover rode cross-tenant profile writes -> idor_object_access (tenant:cross) is the enabling primitive"
+        - "reset poisoning via Host header -> net:host_header_control is reusable for link and cache poisoning elsewhere"
+      binding: required
+    second_order:
+      question: "which sibling accounts inherit the same takeover path (admin users, support impersonation, batch-created accounts)?"
+      answered_by: [route, actor]
+    gate: {require: "binding != null and second_order.answered == true"}
+    on_fail: RECORD_AS_NOTE

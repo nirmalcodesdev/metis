@@ -2,7 +2,9 @@
 name: 403-waf-bypass
 description: Autonomous 403 Forbidden, Access Denied, WAF block, and 400 Bad Request error oracle bypass testing — path normalization desyncs, reverse proxy trust spoofing, HTTP verb tampering, and schema auto-repair
 class: 403_waf_bypass
-tier: conditional
+class_registry: false
+recipe: none
+tier: methodology
 display_name: WAF & Access-Control Bypass (403 Bypass, Origin Discovery, Parser Desync)
 cwe:
 - 942

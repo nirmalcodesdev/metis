@@ -1,0 +1,29 @@
+# WAF fingerprint table (§4.4 — all ladder classes reference this).
+# Probe harmless transmutations, classify the family, then use the family's
+# bypass rows. Refreshed by web research; carry source + date checked.
+wafs:
+  - family: cloudflare
+    markers: ["cf-ray header", "Cloudflare challenge pages", "cf-cache-status"]
+    bypass_rows:
+      - "origin-direct: request the origin IP with Host header (see origin_ip_discovered)"
+      - "header case/insertion quirks; X-Original-URL / X-Rewrite-URL"
+      - "json/multipart parser differentials"
+  - family: akamai
+    markers: ["server: AkamaiGHost", "akamai reference headers", "x-akamai-..."]
+    bypass_rows:
+      - "path normalization desync (semicolon, dot-segment)"
+      - "header spoofing toward origin"
+  - family: aws_waf
+    markers: ["x-amzn-waf-id / x-amzn-RequestId", "403 with WAF JSON body"]
+    bypass_rows:
+      - "encoding layer stacking; parameter pollution"
+      - "chunked transfer quirks"
+  - family: imperva/securi
+    markers: ["x-iinfo header", "SecureSafe / imperva cookies"]
+    bypass_rows:
+      - "case/spacing mutations; session-level bypass tokens"
+  - family: generic_403
+    markers: ["403 on payload, 200 on baseline"]
+    bypass_rows:
+      - "verb tampering; path tricks (%2e, //, /.;); unicode normalization"
+      - "schema auto-repair (adapt_400_request); origin discovery"

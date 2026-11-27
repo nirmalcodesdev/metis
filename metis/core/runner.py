@@ -339,6 +339,9 @@ async def run_metis_scan(
     hydrate_hypotheses_from_disk(state_dir)
     hydrate_principals_from_disk(state_dir)
     hydrate_primitives_from_disk(state_dir)
+    from metis.skills.recipes.runtime import hydrate_recipes_from_disk
+
+    hydrate_recipes_from_disk(state_dir)
     hydrate_surface_from_disk(state_dir)
     hydrate_candidates_from_disk(state_dir)
     set_callback_targets(scan_config.get("targets") or [])
@@ -488,7 +491,7 @@ async def run_metis_scan(
                     probe_summary.get("recorded"),
                     probe_summary.get("spec_endpoints"),
                 )
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.debug("surface bootstrap probes failed (non-fatal)", exc_info=True)
 
     if scan_config.get("interactive_auth"):
@@ -512,7 +515,7 @@ async def run_metis_scan(
             )
             report(f"Interactive Tri-Profile Browser Gateway: {vnc_url}")
             logger.info("Interactive Tri-Profile Browser Gateway active at %s", vnc_url)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Failed to launch interactive VNC gateway: %s", exc)
 
     async def _spill_to_workspace(output_id: str, text: str) -> str | None:
@@ -795,7 +798,7 @@ async def run_metis_scan(
                     scan_id,
                     str(final)[:300],
                 )
-        return result  # noqa: TRY300
+        return result
     except BudgetExceededError as exc:
         logger.info("Scan %s stopped: %s", scan_id, exc)
         _note_exit_reason("budget_exceeded")

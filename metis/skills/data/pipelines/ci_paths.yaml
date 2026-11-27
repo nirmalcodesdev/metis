@@ -1,0 +1,22 @@
+# CI/CD pipeline paths (§3.1): where a foothold becomes pipeline compromise.
+ci_paths:
+  - system: github_actions
+    foothold: "workflow .github/workflows/*.yml write"
+    produces: [ci:pipeline:write]
+    secret_path: "secrets context in a run we control (echo one masked secret to OOB — proof-minimal)"
+    registry: "ghcr.io push via GITHUB_TOKEN"
+  - system: gitlab_ci
+    foothold: ".gitlab-ci.yml write / CI variables read"
+    produces: [ci:pipeline:write, ci:secret:read]
+    secret_path: "masked variable echo to OOB"
+    registry: "registry.gitlab.com push via CI_JOB_TOKEN"
+  - system: jenkins
+    foothold: "script console / job config write"
+    produces: [ci:pipeline:write, exec:command]
+    secret_path: "credentials binding read of one secret id"
+    registry: "docker registry push plugin targets"
+  - system: container_registry
+    foothold: "push permission on an image deployed by CI"
+    produces: [registry:push]
+    secret_path: "image layer history read (one secret layer)"
+    note: "registry_push_build_step hop turns push into exec:rce"

@@ -61,10 +61,10 @@ def test_normalize_skill_name() -> None:
 
 def test_resolve_related_skills_loads_two_or_more_skills() -> None:
     """Verify that single skills are automatically expanded to 2 or more synergistic related skills."""
-    # XSS expands with CORS and browser security
+    # XSS expands with browser security and prototype pollution (CSPT2XSS era)
     xss_cluster = resolve_related_skills(["xss"], max_skills=3)
     assert len(xss_cluster) >= 2
-    assert xss_cluster == ["xss", "cors_misconfiguration", "browser_security"]
+    assert xss_cluster == ["xss", "browser_security", "prototype_pollution"]
 
     # IDOR expands with BFLA and mass assignment
     idor_cluster = resolve_related_skills(["idor"], max_skills=3)
@@ -147,7 +147,7 @@ async def test_create_agent_auto_infers_and_expands_related_skills() -> None:
     passed_skills = spawner.call_args.kwargs["skills"]
     assert "xss" in passed_skills
     assert len(passed_skills) >= 2
-    assert "cors_misconfiguration" in passed_skills
+    assert "browser_security" in passed_skills
 
 
 @pytest.mark.asyncio

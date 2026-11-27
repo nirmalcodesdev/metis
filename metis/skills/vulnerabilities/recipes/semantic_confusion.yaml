@@ -1,0 +1,127 @@
+# Semantic Confusion — gated recipe (differential archetype, §4.3-C / §4.4).
+# Decision layer (§4.4): the skill's differential-test axes are promoted to
+# probe pairs (two representations of one value, one axis at a time), and the
+# differential gate demands both representations evidenced with a security
+# decision sitting between them.
+class: semantic_confusion
+skill: semantic_confusion
+archetype: differential
+display_name: "Semantic Confusion & Parser Differential Techniques"
+cwe: "436"
+principals: [anonymous, user_a, user_b, admin]
+cost_profile: read
+description: >
+  Prove that two consumers of the same attacker-influenced value disagree on
+  its meaning at a security boundary — one axis at a time — and file the parser
+  differential only when the control's representation and the consumer's
+  representation are both evidenced.
+
+where:
+  - situation: "a security control and a privileged consumer parse the same bytes (edge vs origin, validator vs sink)"
+    mistake: "the control validates one representation while the sink consumes a transform of it — the checked and consumed values are not equivalent"
+    probe: "send the paired inputs that differ at exactly one boundary and diff the control verdict against the sink-visible outcome"
+    kill:
+      mechanism: 'Normalize-then-check with one canonicalization at the decision point whose output is the value the sink resolves: the guard inspects the normalized form (percent-decoded, dot segments removed, case folded where the scheme says so) and forwards that same normalized form, so the checked and consumed strings are the same.'
+      observation: 'For a pair that differs at one boundary only (canonical versus once-encoded, or /a/b versus /a/./b), both members return the same status and resolve to the same resource: the encoded member returns the same 403 or 404 as the canonical member, and the origin-visible resolved path in the response or error equals the path the edge evaluated. Body digests differ only in the echoed raw input, not in the resolved object.'
+      control: 'On a check-before-transform target the pair splits: the encoded member returns 200 with the protected object while the canonical member returns 403, or the two members return different ETags for different objects. Producing that split on one pair proves the harness distinguishes the two representations.'
+      basis: 'RFC 3986 s6.2.2.3 (path segment normalization removes dot segments during normalization); skill:semantic_confusion.md ''## Core Model'' (security_check(value_A) then sink(transform(value_A)))'
+  - situation: "a structured field is parsed twice (header, cookie, multipart, JSON, forwarded headers)"
+    mistake: "first-match vs last-match, invalid-token recovery, comments and quoting differ between the parser and the consumer"
+    probe: "send the duplicate/comma-joined/quoted/empty-member pair and record which member each consumer used"
+    kill:
+      mechanism: 'One parse of the structured field into a typed member list, with that parsed object handed to both the check and the consumer; duplicate members resolve by the documented combining rule (append in received order, comma separated) instead of a first-match or last-match shortcut in either component.'
+      observation: 'The pair (two field lines X-Foo: a and X-Foo: b, versus one line X-Foo: a,b) yields the same verdict and the same acted-on member at both layers: the object id or value the endpoint reports it used is identical for both forms, and neither form is rejected while the other succeeds.'
+      control: 'A target that splits first-match versus last-match shows the two forms producing different outcomes (one returns 200 acting on the privileged member, the other 403), which proves the probe detects member-selection order.'
+      basis: 'RFC 9110 s5.3 (a recipient may combine same-name field lines by appending in order separated by a comma; the order is significant and a proxy must not change it)'
+  - situation: "percent-decoding, Unicode conversion, slash handling or case folding happens after the check"
+    mistake: "a rejected code point becomes an allowed delimiter or wildcard after normalization"
+    probe: "replay the raw/once-encoded/double-encoded and malformed-Unicode pairs, diffing the edge decision against the origin's resolved value"
+    kill:
+      mechanism: 'Decode and normalize before the authorization decision, once, at the component that decides, with no second decode downstream: percent-decoding, Unicode conversion and dot-segment removal complete before the path is compared, and the normalized result is what gets forwarded.'
+      observation: 'The encoded family collapses onto the canonical decision: /files/%2e%2e/admin, /files/%252e%252e/admin and /files/../admin each return 403 (or 400) with the same error code, and the origin-visible path in the response or error equals the canonical /files/../admin rather than deferring a decode. A malformed Unicode variant (overlong %c0%ae) returns 400 at the same component, not 200.'
+      control: 'The single-encoded variant returning 200 with the parent directory while the canonical form returns 403 is the positive control for a check-before-decode target; reproducing that split once proves the probe detects the decode count.'
+      basis: 'RFC 3986 s6.2.2.3 (dot-segment removal and percent-encoding equivalence during normalization); skill:semantic_confusion.md ''### Normalization and Canonicalization Drift'''
+  - situation: "an error path, retry, internal redirect or subrequest re-processes request fields"
+    mistake: "stale metadata or error-path fields survive into a dispatch that skips the edge controls"
+    probe: "trigger the alternate lifecycle and compare the internally dispatched route with the direct external request"
+    kill:
+      mechanism: 'Re-authorization on the alternate path: the error handler, retry or internal redirect rebuilds the request from an explicit field allowlist (method, normalized path, principal) and re-enters the normal authorization chain, so an internally dispatched route passes the same filter as a direct external request.'
+      observation: 'Direct external request to the internal route and the request produced by the alternate lifecycle return the same status for the same principal: direct GET /internal/<resource> as member returns 403, and the error-path dispatch to that route also returns 403 with no protected body. The audit log records the same principal and route for both, and each dispatch carries its own request id.'
+      control: 'On a state-carrying target the error-path dispatch returns 200 with the protected body while the direct request returns 403; that inversion proves the probe can observe stale metadata crossing into the dispatch.'
+      basis: 'target: established by this row''s observation (direct GET of the internal route as member and the error-path dispatch to that route return the same 403 for the same principal, and the state-carrying control shows the inversion); no standard governs whether an error handler rebuilds the request from an allowlist and re-enters the authorization chain; skill:semantic_confusion.md ''### Lifecycle and State Drift'' (stale metadata copied into a new request or subrequest; compare direct external access with internal dispatch)'
+  - situation: "protocol translation or proxy rewriting sits between client and handler (h2 to h1.1, edge to application)"
+    mistake: "pseudo-headers, framing or header case are translated unvalidated"
+    probe: 'replay the same request over HTTP/1.1 and HTTP/2 with preserve_framing set, and in the h2 variant inject the h1.1-only fields (Transfer-Encoding: chunked together with Content-Length, Connection: keep-alive) plus a repeated :path pseudo-header, then diff the handler outcome against both the h1.1 baseline and the clean h2 baseline'
+    kill:
+      mechanism: 'RFC 9113-conformant translation at the h2 to h1.1 boundary: connection-specific fields (Connection, Proxy-Connection, Keep-Alive, Transfer-Encoding, Upgrade) are treated as malformed on h2 and removed when downgrading; pseudo-headers are validated for single occurrence and for position before regular fields; content-length must equal the sum of DATA payload lengths.'
+      observation: 'The h2 variant carrying Transfer-Encoding: chunked together with Content-Length, or a repeated :path, is rejected with a stream error of type PROTOCOL_ERROR or HTTP 400, and one request on the connection yields one response. The clean action over h1.1 and over h2 produces the same handler outcome and the same body, differing only in protocol-version headers.'
+      control: 'A translating proxy that forwards the h1.1-only fields unvalidated returns 200 for the smuggled second request, or serves it to the next request on the connection, while the h1.1 baseline behaves normally; that extra response proves the probe observes the framing mismatch.'
+      basis: 'RFC 9113 s8.2.2 (connection-specific header fields must be treated as malformed) and s8.3 (pseudo-header position and uniqueness); RFC 9112 s6.3 (Transfer-Encoding overrides Content-Length and such a message ought to be handled as an error)'
+  - situation: "a shared field is overloaded (path vs URL, filename vs handler, content type vs processor)"
+    mistake: "implicit fallback promotes a second field when the intended one is empty"
+    probe: "send the empty-intended-field pair with the fallback field populated and record which field the consumer trusted"
+    kill:
+      mechanism: 'A single authoritative field per decision with explicit absence handling: an empty intended field is a 400, not a cue to read a sibling field, and the consumer reads the same field the validator read (no implicit fallback from filename* to filename, from url to path, or from content type to handler).'
+      observation: 'With the intended field empty and the fallback populated (filename empty plus filename*=UTF-8''''..%2f..%2fetc%2fpasswd, or url empty plus path=/admin), the response is 400 or 403 and the returned object equals the default baseline object (same ETag or body digest as the no-parameter request). Populating the intended field with the same value reproduces the baseline behavior.'
+      control: 'On a fallback-enabled target the empty-intended-field request returns 200 with the fallback value''s object (the /admin page or the traversal file) while the baseline returns the default, and the ETag differs from baseline; that difference proves the probe sees which field the consumer trusted.'
+      basis: 'target: whether a consumer falls back to a sibling field is this implementation''s detail, established by the empty-intended-field response versus baseline digest; skill:semantic_confusion.md'
+
+stages:
+  - id: surface
+    gate: {require: "routes.count >= 1 and situation.matched >= 1"}
+    on_fail: STOP_AND_RECORD_NO_SURFACE
+    reference: ["# Semantic Confusion", "## Core Model"]
+
+  - id: probes
+    probes:
+      discipline: "one representation axis at a time; record which component saw which representation"
+      note: "select only the axes supported by the observed stack — the nine rows are the candidate set"
+      pairs:
+        - {id: encoding, left: "raw value", right: "once- or twice-encoded, mixed-case value", oracle: "control verdict vs consumer resolution"}
+        - {id: structure, left: "single member", right: "duplicate, comma-joined, quoted or empty member", oracle: "member precedence per consumer"}
+        - {id: path, left: "canonical path", right: "dot-segment, double-slash or backslash path", oracle: "prefix check vs segment-aware resolution"}
+        - {id: url, left: "userinfo, numeric-IP or trailing-dot URL", right: "canonical URL", oracle: "origin comparison difference"}
+        - {id: transport, left: "h1.1 framing", right: "h2 or chunked framing of the same request", oracle: "handler outcome per protocol"}
+        - {id: lifecycle, left: "normal request", right: "error, retry or internal-redirect replay", oracle: "fields carried into the next phase"}
+        - {id: consumer, left: "edge-visible representation", right: "application, filesystem or browser-visible representation", oracle: "decision made before or after the transform"}
+        - {id: normalization, left: "canonical Unicode form", right: "malformed Unicode or replacement form", oracle: "rejected code point vs allowed delimiter"}
+        - {id: field_overload, left: "intended field populated", right: "intended field empty, fallback field populated", oracle: "which field the consumer trusted"}
+    classify_each: [same_meaning, control_blocked, consumer_diverged, fallback_used, error_path]
+    gate: {require: "probes.baseline_captured == true and probes.one_axis_at_a_time == true and probes.pairs_sent >= 3"}
+    on_fail: RECORD_INCONCLUSIVE
+    branches:
+      - {when: "probes.consumer_diverged == true", goto: differential}
+    reference: ["## Differential Test Matrix", "### Parser Differentials"]
+
+  - id: differential
+    gate: {require: "differential.control_representation != null and differential.consumer_representation != null and differential.representations_differ == true and differential.decision_between == true"}
+    on_fail: RECORD_INCONCLUSIVE
+    reference: ["## Core Model", "## False Positives"]
+
+  - id: verify
+    mode: [paired_control_exploit, byte_exact_replay, version_pinned_repro]
+    gate: {require: "proof_artifact != null and differential.paired_runs_recorded == true"}
+    on_fail: DEMOTE_TO_SUSPECTED_NOT_FILED
+    reference: ["## Validation", "## Testing Methodology"]
+
+  - id: impact
+    ladder: [acl_bypass_protected_route, path_confusion_source_disclosure, detector_consumer_upload_abuse, namespace_fallback_code_resolution]
+    gate: {require: "impact_step != null"}
+    on_fail: FILE_AT_EXECUTION_ONLY
+    reference: ["## Chaining Strategy"]
+
+  - id: capture
+    emits_primitive:
+      kind: semantic_parser_differential
+      capabilities_produced: [acl:bypass]
+      next_hop_hints:
+        - "acl:bypass reaches edge-protected routes -> plan access to the privileged handler behind the check"
+        - "normalized-path variants resolve to the acl_path_bypass kind for path-traversal ACL bypass"
+        - "detector/consumer mismatch on uploads -> file:upload processing chain (active processing or inline rendering)"
+        - "path/URL confusion -> ssrf_sink or file_read_primitive via local resolution"
+      binding: required
+    second_order:
+      question: "which other consumers read this same field (cache, worker, background job, internal dispatch)?"
+      answered_by: [route, actor]
+    gate: {require: "binding != null and second_order.answered == true"}
+    on_fail: RECORD_AS_NOTE

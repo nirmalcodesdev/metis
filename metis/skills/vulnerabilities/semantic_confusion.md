@@ -2,6 +2,7 @@
 name: semantic-confusion
 description: Cross-component semantic confusion testing for parser differentials, normalization mismatches, overloaded fields, lifecycle state drift, internal redirects, protocol translation, and validator-to-sink inconsistencies
 class: semantic_confusion
+recipe: semantic_confusion
 tier: methodology
 display_name: Semantic Confusion & Parser Differential Techniques
 ---

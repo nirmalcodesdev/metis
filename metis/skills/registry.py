@@ -116,6 +116,28 @@ class RiskClass:
                 matching.add(str(entry.get("surface") or entry.get("risk_area") or ""))
         return matching
 
+    def explicit_closed_surfaces(self, entries: list[dict[str, Any]]) -> set[str]:
+        """Closed surfaces whose ``risk_area`` explicitly names this class.
+
+        An operator who writes "Server-Side Request Forgery" in the risk area
+        made a decisive class-level statement; that is stronger evidence than
+        an incidental keyword match inside a surface path, and it must be able
+        to close the class on its own (accounting, plan section 7.1).
+        """
+        matching: set[str] = set()
+        for entry in entries:
+            if entry.get("outcome") not in {
+                "no_issue_found",
+                "ruled_out",
+                "not_applicable",
+                "reported",
+            }:
+                continue
+            area = str(entry.get("risk_area") or "").lower()
+            if area and _corpus_contains(area, self.keywords):
+                matching.add(str(entry.get("surface") or area))
+        return matching
+
     def trigger_reason(self, signals_text: str) -> str | None:
         """The first applicability trigger present in ``signals_text``, if any."""
         for trigger in self.triggers:
@@ -160,7 +182,7 @@ _VALIDATION_WARNED = False
 
 
 def _registry_from_metadata() -> dict[str, RiskClass]:
-    global _VALIDATION_WARNED  # noqa: PLW0603
+    global _VALIDATION_WARNED
     from metis.skills import get_available_skills, get_skill_metadata
 
     entries = get_available_skills().get(_SKILL_CATEGORY, [])
@@ -170,6 +192,13 @@ def _registry_from_metadata() -> dict[str, RiskClass]:
         if not name:
             continue
         meta = get_skill_metadata(_SKILL_CATEGORY, name)
+        # §4.7 rule 5: four files were never vulnerability classes — the engine
+        # owns them (attack_chaining → lattice, 403_waf_bypass → shared branch
+        # table, crypto_timing_oracles → hop primitive, browser_security →
+        # verification service). Frontmatter ``class_registry: false`` keeps
+        # them loadable as reference while removing them from this registry.
+        if meta.get("class_registry") is False:
+            continue
         key = str(meta.get("class") or "").strip() or name
         tier = str(meta.get("tier") or "").strip().lower() or "conditional"
         if tier not in VALID_TIERS:

@@ -50,10 +50,16 @@ def _is_target_covered_or_ruled_out(target_class: str) -> bool:
         from metis.tools.coverage.tools import get_coverage_entries
 
         entries = get_coverage_entries()
+        # A risk_area that explicitly names the class is a decisive class-level
+        # statement and closes it on its own (plan section 7.1: every class is
+        # accounted for by evidence, not by volume).
+        if spec.explicit_closed_surfaces(entries):
+            return True
+
         matching_surfaces = spec.matched_closed_surfaces(entries)
 
-        # If total coverage entries across target > 3, require at least 2 distinct surfaces
-        # to consider the vulnerability class addressed.
+        # Incidental keyword matches are weaker: when the run has many coverage
+        # rows, require at least 2 distinct surfaces before accepting them.
         if len(entries) > 3:
             return len(matching_surfaces) >= 2
         return len(matching_surfaces) >= 1
@@ -197,14 +203,26 @@ def _check_mandatory_high_impact_targets(
         cls_key for cls_key in applicable if any(_matches_target_class(v, cls_key) for v in vulns)
     }
 
+    # §4.6: a class with a skill but no recipe is `recipe-incomplete` and
+    # cannot be claimed as covered at finish — its coverage rows don't close it.
+    try:
+        from metis.skills.recipes.schema import recipe_missing_for_classes
+
+        recipe_incomplete = set(recipe_missing_for_classes(applicable))
+    except Exception:  # noqa: BLE001
+        recipe_incomplete = set()
+
+    missing_keys = {
+        cls_key
+        for cls_key in applicable
+        if cls_key in registry
+        and (
+            cls_key in recipe_incomplete
+            or (cls_key not in found_targets and not _is_target_covered_or_ruled_out(cls_key))
+        )
+    }
     missing_specs = sorted(
-        (
-            registry[cls_key]
-            for cls_key in applicable
-            if cls_key in registry
-            and cls_key not in found_targets
-            and not _is_target_covered_or_ruled_out(cls_key)
-        ),
+        (registry[cls_key] for cls_key in missing_keys),
         key=lambda spec: (0 if spec.tier == "core" else 1, spec.display_name),
     )
 
@@ -253,34 +271,111 @@ def _check_unchained_primitives(
     *,
     force: bool = False,
     is_budget_stopped: bool = False,
+    hunt_time_status: dict[str, Any] | None = None,
 ) -> str | None:
+    """State-checked chaining gate (§3.4).
+
+    Synthesizes on every finish attempt and reads the run's state instead of
+    firing only while ``chains_count == 0`` (the old defect — one early
+    synthesize call disabled it permanently):
+
+    - primitives form chains and none was ever executed → block with the
+      chain ids and the execute instruction;
+    - an objective is unmet and its backward search is reachable → block with
+      the next hop in front of the agent; holding a database RCE ends the
+      exploration of header quirks;
+    - no reachable path → do not block: the objective is reported as open by
+      the coverage summary instead (honest accounting);
+    - when 70% of a set hunt budget is spent, closing beats opening.
+
+    All blocks respect ``force`` and the budget stop as before.
+    """
     if force or is_budget_stopped:
         return None
     try:
+        from metis.tools.primitives.lattice import plan_default_objectives
         from metis.tools.primitives.tools import (
+            _chain_executions_storage,
+            _held_capabilities,
+            _objectives_met_storage,
             _primitives_lock,
             _primitives_storage,
             _synthesize_chains_internal,
-            _synthesized_chains_storage,
         )
 
         with _primitives_lock:
             prim_count = len(_primitives_storage)
-            chains_count = len(_synthesized_chains_storage)
+            non_intel = [dict(p) for p in _primitives_storage.values() if not p.get("intel")]
 
-        if prim_count > 0 and chains_count == 0:
-            chains = _synthesize_chains_internal()
-            if chains:
-                chain_summaries = "; ".join(f"{c.get('name')}" for c in chains[:3])
-                return (
-                    f"UNSYNTHESIZED_ATTACK_CHAINS: The scan recorded {prim_count} exploit primitive(s) "
-                    f"that form {len(chains)} actionable multi-hop attack chain(s) (including: {chain_summaries}). "
-                    "You MUST invoke synthesize_attack_chains() and execute_attack_chain(chain_id=...) to verify "
-                    "end-to-end exploitability and file the consolidated High/Critical finding before finishing! "
-                    "If you have verified that no chains can be executed, you may call finish_scan with force=True."
-                )
+        if prim_count == 0:
+            return None
+
+        chains = _synthesize_chains_internal()
+        with _primitives_lock:
+            executed_ids = set(_chain_executions_storage.keys())
+            met_objectives = set(_objectives_met_storage)
+
+        if chains and not executed_ids:
+            chain_summaries = "; ".join(
+                f"{c.get('objective_id') or c.get('chain_type')} ({c.get('hop_count')} hops)"
+                for c in chains[:3]
+            )
+            return (
+                f"UNSYNTHESIZED_ATTACK_CHAINS: The scan recorded {prim_count} exploit primitive(s) "
+                f"that form {len(chains)} actionable attack chain(s) (including: {chain_summaries}). "
+                "You MUST invoke synthesize_attack_chains() and execute_attack_chain(chain_id=...) to verify "
+                "end-to-end exploitability and file the consolidated High/Critical finding before finishing! "
+                "If you have verified that no chains can be executed, you may call finish_scan with force=True."
+            )
+
+        # State-checked objectives: an unmet goal with a reachable hop is put
+        # in front of the agent as the next action and blocks finalization.
+        # Only plans that start from a concrete, executable primitive are
+        # dispatchable; a hop-only plan derived from residual capabilities is
+        # reported, not enforced (the run may hold nothing it can re-execute).
+        held = _held_capabilities(non_intel)
+        open_plans = [
+            r
+            for r in plan_default_objectives(held, non_intel)
+            if r.status == "reachable"
+            and r.plan
+            and r.objective_id not in met_objectives
+            and any(step.via == "primitive" for step in r.plan)
+            and any(c.get("objective_id") == r.objective_id for c in chains)
+        ]
+        if open_plans:
+            pct = float((hunt_time_status or {}).get("elapsed_pct") or 0.0)
+            closing = (
+                " 70% of the hunt budget is spent: closing beats opening — execute the "
+                "reachable hops and close proof gaps before opening any new surface."
+                if pct >= 0.70
+                else ""
+            )
+            objective_lines: list[str] = []
+            for r in open_plans[:4]:
+                first = r.plan[0]
+                if first.via == "hop":
+                    next_move = (
+                        f"hop '{first.detail.get('hop_id')}': {first.detail.get('do')} "
+                        f"— prove: {first.detail.get('oracle')}"
+                    )
+                else:
+                    next_move = (
+                        f"re-execute primitive {first.detail.get('primitive_id')} "
+                        f"({first.detail.get('primitive_kind')}) at '{first.detail.get('surface')}'"
+                    )
+                objective_lines.append(f"- [{r.objective_id}] next hop: {next_move}")
+            return (
+                "OBJECTIVE_OPEN: Cannot finalize scan yet. These impact objectives are unmet "
+                "but a reachable hop exists for each — Metis does not stop at the capability "
+                "when the impact is one hop further. "
+                + " ".join(objective_lines)
+                + " Execute the plan via execute_attack_chain (or perform the hop-library "
+                "step and record its result), or record coverage/hypotheses that close the "
+                "objective, or call finish_scan with force=True." + closing
+            )
     except Exception as exc:  # noqa: BLE001
-        logger.debug("Unchained primitives check skipped: %s", exc)
+        logger.debug("Chaining state check skipped: %s", exc)
     return None
 
 
@@ -386,6 +481,7 @@ def _do_finish(  # noqa: PLR0911
         chains_gate = _check_unchained_primitives(
             force=force,
             is_budget_stopped=is_budget_stopped,
+            hunt_time_status=hunt_time_status,
         )
         if chains_gate is not None:
             return {
@@ -523,6 +619,27 @@ def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:
             "will be published as unexamined. Record them (or a needs_follow_up row) "
             "before the report goes out."
         )
+
+    # Account for every class (plan section 7.1): capture reached, a decisive
+    # gate failure with evidence, or not attempted. Zero unaccounted.
+    try:
+        from metis.skills.recipes.runtime import recipe_runtime_status
+
+        recipe_status = recipe_runtime_status()
+        accounting: dict[str, str] = {}
+        for cls, info in recipe_status.get("classes", {}).items():
+            if info.get("capture_reached"):
+                accounting[cls] = "capture"
+            elif info.get("decisive_failures"):
+                accounting[cls] = "decisive_gate_failure"
+            elif info.get("stages_reached"):
+                accounting[cls] = "in_progress"
+            else:
+                accounting[cls] = "not_attempted"
+        summary["recipe_accounting"] = accounting
+        summary["recipe_probe_gate"] = recipe_status.get("probe_gate", {})
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("recipe accounting skipped: %s", exc)
     return summary
 
 

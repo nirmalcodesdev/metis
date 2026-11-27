@@ -2,6 +2,7 @@
 name: business-logic
 description: Business logic testing for workflow bypass, state machine manipulation, domain invariant violations, and financial logic abuse
 class: business_logic
+recipe: business_logic
 tier: core
 display_name: Business Logic Flaws (Workflow Bypass, State Invariant Violations, Race Conditions)
 cwe:

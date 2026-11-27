@@ -1,0 +1,136 @@
+# Race Conditions — gated recipe (workflow archetype, §4.3-B / §4.4).
+# The matrix holds the window table and the serial control; branches pick the
+# synchronization mechanism (HTTP/2 single-packet vs last-byte-sync vs
+# multi-connection) or the multi-step TOCTOU schedule; verify proves the
+# post-burst invariant on authoritative state.
+class: race_conditions
+skill: race_conditions
+archetype: workflow
+display_name: Race Conditions & TOCTOU (Single-Packet Attacks, Limit Bypass)
+cwe: "362"
+principals: [anonymous, user_a, user_b]
+cost_profile: write
+description: >
+  Prove a concurrency window with a serial control run against a synchronized
+  burst, then file only a durable invariant violation measured on
+  authoritative state after the burst.
+
+where:
+  - situation: "a single-use coupon, gift card or voucher redemption endpoint (POST /api/cart/apply-coupon, /api/wallet/redeem-voucher)"
+    mistake: "the one-time marker is checked and then written in separate non-atomic steps"
+    probe: "run the serial control (2 requests), then one synchronized burst of 15-30 against the redemption"
+    kill:
+      mechanism: 'redemption is one atomic conditional write (update voucher set redeemed_by=?, redeemed_at=now() where id=? and redeemed_at is null, with the affected-row count deciding success), so the one-time marker is set by the statement that grants the value'
+      observation: 'the serial control returns 200 then 400/409 with an ''already redeemed'' body; the synchronized burst of 15-30 returns at most one 200 (expected_max=1), the wallet or credit balance after the burst equals the single-redemption amount, and the voucher row''s redeemed_at is set once'
+      control: 'the same burst against a deliberately racy reference endpoint, or the pre-fix build, returns 2+ successes and a balance of twice the voucher value, proving the burst is synchronized enough to hit the window and a single success here is the atomic write rather than a serialized arrival'
+      basis: 'CWE-367 (resource state checked before use and able to change in between); skill:race_conditions.md ''## Core Rules for the Agent'' item 3 (prove the durable state invariant)'
+  - situation: "a balance transfer or quota draw against a finite balance (POST /api/transfers/send)"
+    mistake: "read-modify-write runs under READ COMMITTED with no row-level lock (SELECT ... FOR UPDATE missing)"
+    probe: "race two concurrent transfers of the same balance from two sessions or principals"
+    kill:
+      mechanism: 'the transfer''s read-modify-write runs in a transaction that takes a row-level lock on the balance (SELECT ... FOR UPDATE) or performs an atomic conditional debit (update balance set amount = amount - ? where id=? and amount >= ?, checking affected rows), so concurrent debits serialize'
+      observation: 'two concurrent transfers of the full balance from two sessions return one 200 and one 409/422 ''insufficient funds'', and the post-burst authoritative balance read is the starting balance minus one transfer, does not go below zero; the ledger shows one debit line and the sum of debits equals the balance delta'
+      control: 'the same two-session race against a route known to lack the lock, or the pre-fix build, returns two 200s with a negative or double-debited balance, proving the two sessions are genuinely concurrent and that conservation here is the lock doing its job'
+      basis: 'PostgreSQL docs ''Transaction Isolation'' (READ COMMITTED: the second updater waits for the first to commit or roll back, then re-evaluates the updated row against the search condition); CWE-362'
+  - situation: "an OTP verify or rate-limited endpoint that counts attempts (POST /api/auth/verify-mfa)"
+    mistake: "the attempt counter commits asynchronously after the edge check, so the burst lands before the counter syncs"
+    probe: "release a single-packet burst of 30 attempts against the counter"
+    kill:
+      mechanism: 'the attempt counter is incremented in the same transaction that evaluates the attempt, before the code comparison, and committed before the response is sent (or lives in a store with an atomic increment whose post-increment value the check reads), so a burst does not observe a common pre-burst count'
+      observation: 'the single-packet burst of 30 attempts against one account returns 429 or lockout on the responses crossing the threshold, the number of code-evaluation responses before the first 429 is at most the configured limit, and a follow-up attempt after the burst is refused with 429; the account''s remaining-attempts field, where exposed, is decremented by the burst size rather than by one'
+      control: 'a serial spray of the same count produces the 429 at the same ordinal position, and the same burst against a route without the counter, or the pre-fix build, yields 30 code-evaluation responses with no 429, showing the burst does reach the verifier and a 429 is the counter firing'
+      basis: 'CWE-799 (improper control of interaction frequency) and CWE-307; RFC 4226 s7.3 throttling parameter T'
+  - situation: "workspace seat allocation or member invitation capped by plan (POST /api/workspace/members/invite)"
+    mistake: "the seat cap is enforced by a non-atomic count check before insert"
+    probe: "burst 15 invitations against a 5-seat cap"
+    kill:
+      mechanism: 'seat allocation performs the cap check and the insert in one transaction holding a lock on the workspace row (or against a unique constraint / atomic seats_used counter), so the count read at insert includes inserts already in flight'
+      observation: 'the burst of 15 invitations against a 5-seat cap returns at most (5 - current_members) 200/201 responses with the rest 402/409/422 ''seat limit reached''; the members list fetched after the burst holds at most 5 members and the workspace seat counter equals that member count rather than the number of accepted invites'
+      control: 'the same burst against a workspace with the cap check removed, or the pre-fix build, admits more than 5 members, proving the 15 concurrent inserts do collide on the counter and the clamp here is the lock or constraint rather than slow serialization'
+      basis: 'CWE-362; skill:race_conditions.md ''## 1. High-Payout Bug Bounty Race Windows'' (multi-tenant seat allocation, burst of 15 against a 5-seat cap)'
+  - situation: "a multi-step flow carries state between steps (prepare -> apply_discount -> commit)"
+    mistake: "the quote or stock state validated at step N is never re-checked or locked at commit time"
+    probe: "record each workflow state, then fire the burst against step 2 while step 3 commits"
+    kill:
+      mechanism: 'the commit step re-reads the carried quote/stock state inside the committing transaction and validates it against the current row (a version/etag or price/stock compare) before applying, rejecting the transition when the state advanced since step N'
+      observation: 'the burst against step 2 while step 3 commits yields one committed order per prepared quote with the losers returning 409/422 ''quote expired or changed''; the winning order''s total and the stock decrement match its pre-burst quote, no order carries a discount the quote does not support, and the recorded quote version equals the version at commit'
+      control: 'the same schedule against a build where commit trusts the carried state yields 2+ orders, or an order whose total is below its quote, proving the schedule lands the anomaly when the re-validation is absent'
+      basis: 'CWE-367; skill:race_conditions.md ''### Step 4: Multi-Step TOCTOU Workflow Racing'''
+
+stages:
+  - id: surface
+    gate: {require: "situation.matched >= 1 and routes.mutations >= 1"}
+    on_fail: STOP_AND_RECORD_NO_SURFACE
+    reference: ["# Race Conditions & Concurrency Specialist Playbook", "## 1. High-Payout Bug Bounty Race Windows"]
+
+  - id: principals
+    gate: {require: "auth_pair.registered == true"}
+    on_fail: switch_principal
+    reference: ["### Step 3: Multi-Session & Principal Overlay Racing"]
+
+  - id: matrix
+    table_ref: race/windows
+    gate: {require: "probes.serial_control_complete == true and probes.serial_second_rejected == true"}
+    on_fail: RECORD_AS_NOTE
+    branches:
+      - {when: "protocol == 'h2'", goto: single_packet}
+      - {when: "protocol == 'http1'", goto: last_byte_sync}
+      - {when: "workflow.multi_step == true", goto: toctou_schedule}
+    reference: ["### Step 1: Baseline Request Capture & Serial Verification"]
+
+  - id: single_packet
+    gate: {require: "concurrency.burst_sent == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "concurrency.successes > concurrency.expected_max", goto: verify}
+      - {when: "concurrency.successes <= concurrency.expected_max", goto: last_byte_sync}
+    reference: ["### Step 2: Synchronized HTTP/2 Single-Packet Burst via `send_race_burst`"]
+
+  - id: last_byte_sync
+    gate: {require: "concurrency.burst_sent == true and concurrency.prewarmed == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "concurrency.successes > concurrency.expected_max", goto: verify}
+      - {when: "concurrency.successes <= concurrency.expected_max", goto: multi_connection}
+    reference: ["## Core Rules for the Agent"]
+
+  - id: multi_connection
+    gate: {require: "concurrency.burst_sent == true and concurrency.connections > 1"}
+    on_fail: DEMOTE_TO_SUSPECTED_NOT_FILED
+    branches:
+      - {when: "concurrency.successes > concurrency.expected_max", goto: verify}
+    reference: ["## 3. Defense Evasion & Environment Optimization"]
+
+  - id: toctou_schedule
+    gate: {require: "workflow.states_recorded == true and concurrency.burst_sent == true"}
+    on_fail: RECORD_INCONCLUSIVE
+    branches:
+      - {when: "workflow.transition_anomaly == true", goto: verify}
+    reference: ["### Step 4: Multi-Step TOCTOU Workflow Racing"]
+
+  - id: verify
+    mode: [authoritative_state_query, serial_vs_burst_diff, ledger_snapshot]
+    gate: {require: "invariant.violated == true and probes.serial_second_rejected == true and proof_artifact != null"}
+    on_fail: DEMOTE_TO_SUSPECTED_NOT_FILED
+    reference: ["### Step 5: Post-Burst State Verification", "## 4. Verification Checklist Before Reporting"]
+
+  - id: impact
+    ladder: [financial_double_spend, negative_balance_overdraft, single_use_token_replay, rate_limit_bypass]
+    gate: {require: "impact_step != null"}
+    on_fail: FILE_AT_EXECUTION_ONLY
+
+  - id: capture
+    emits_primitive:
+      kind: race_condition
+      capabilities_produced: [concurrency:desync]
+      next_hop_hints:
+        - "concurrency:desync on an OTP verify route -> the mfa_bypass recipe races code consumption for auth:mfa_bypass"
+        - "concurrency:desync on a rate-limit or lockout counter -> the weak_password_detection spray budget runs inside the unthrottled window"
+        - "double-credited balance or duplicated grant -> business:workflow_bypass objective satisfied via the business_logic recipe"
+        - "seat or role caps raced past -> auth:role_grant-class impact via mass_assignment_field"
+      binding: required
+    second_order:
+      question: "which sibling finite resources share this check-then-act window (gift cards, invites, OTP counters, quotas)?"
+      answered_by: [route, actor]
+    gate: {require: "binding != null and second_order.answered == true"}
+    on_fail: RECORD_AS_NOTE

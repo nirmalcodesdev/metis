@@ -1,0 +1,19 @@
+# Crypto oracles (§4.4-E crypto_timing_oracles -> hop primitive): the probe
+# and the detection signal for each oracle family.
+oracles:
+  - family: padding_oracle
+    probe: "flip one block's bytes; observe padding error vs mac error distinction"
+    detection: "distinguishable error messages or timing for padding vs mac failure"
+    hop_note: "decrypt/forge one token of our own — proof-minimal"
+  - family: timing_comparison
+    probe: "verify_timing_differential across HMAC prefix lengths (canary or math check)"
+    detection: "statistically significant per-byte timing differential"
+  - family: bit_flipping
+    probe: "flip role/permission bits in a token encrypted without integrity"
+    detection: "privilege change accepted"
+  - family: length_extension
+    probe: "extend SHA256(key||msg) with suffix data"
+    detection: "extended request accepted with forged signature"
+  - family: weak_prng
+    probe: "sample N tokens; check entropy/predictability (math verification)"
+    detection: "tokens predictable from observed sequence"

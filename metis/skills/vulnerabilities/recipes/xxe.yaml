@@ -1,0 +1,148 @@
+# XXE — gated recipe (ladder archetype, §4.3-A / §4.4).
+# Opens with where, fingerprints parser capability (DOCTYPE, external entities,
+# network, XInclude/XSLT) before any payload, and descends the four detection
+# channels in cost order (direct -> error -> OOB -> local file/transclusion),
+# emitting file_read_primitive at capture.
+class: xxe
+skill: xxe
+archetype: ladder
+display_name: XXE (XML External Entity, SSRF/File Read via XML)
+cwe: "611"
+principals: [anonymous, user_a, user_b, admin]
+cost_profile: read
+description: >
+  Prove the parser resolved an attacker-defined entity — file content in the
+  response, an outbound callback, or an error naming the resolved path — then
+  bound the impact to exact files or internal targets before filing.
+
+where:
+  - situation: "a REST, SOAP, SAML, or config-import endpoint accepting XML"
+    mistake: "the parser allows DOCTYPE and external entity resolution"
+    probe: "inline file:///etc/passwd entity disclosed in the response, against a benign control document"
+    kill:
+      mechanism: 'Parser hardening at construction: DOCTYPE declarations disallowed (disallow-doctype-decl, or DtdProcessing.Prohibit) and external general and parameter entities disabled with a resolver that returns no external resource, applied to the parser instance that handles this endpoint.'
+      observation: 'The entity payload returns 400 with a parser error naming DOCTYPE, or the response echoes the entity declaration and the reference literally, and the body contains no root:x:0:0: signature; the benign control document with the same root element and no DTD still returns 200 with parsed content.'
+      control: 'The benign document returning 200 proves the endpoint parses XML and the payload shape is accepted; on a default-flag parser the entity variant returns 200 with root:x:0:0: in the transformed output, which proves the file-read probe is live.'
+      basis: 'OWASP XML External Entity Prevention Cheat Sheet, General Guidance (reject DOCTYPE; disable external entity resolution and external DTD loading); CWE-611'
+  - situation: "file uploads parsed as XML (SVG, OOXML docx/xlsx/odt)"
+    mistake: "the upload pipeline parses embedded document XML with default parser flags"
+    probe: "repackage the archive with an entity payload in document.xml, rels, or drawing XML and submit"
+    kill:
+      mechanism: 'The upload pipeline parses embedded XML with the same hardened configuration as the REST parsers (DOCTYPE disallowed, external entities off, empty resolver) and validates the archive member list against the OOXML or SVG structure before extraction, rejecting a part that carries a DTD or an external reference.'
+      observation: 'The repackaged docx, xlsx or svg upload returns 400 or 422 with a validation error naming the offending part or the DOCTYPE, and the stored preview or extracted text contains the entity as literal text with no root:x:0:0: signature. Re-downloading the processed file shows the payload text unchanged and unresolved.'
+      control: 'A structurally valid repackaged document with the same benign edit uploads 200 and previews normally, proving the rejection concerns the payload and not the repackaging; on a default-flag pipeline the same archive returns 200 and the preview carries root:x:0:0:.'
+      basis: 'OWASP XML External Entity Prevention Cheat Sheet (General Guidance: fix parser settings; treat an unsupported security setting as a configuration failure); skill:xxe.md ''### Office Docs'''
+  - situation: "a blind endpoint with no reflected output"
+    mistake: "assuming no inline disclosure means no XXE"
+    probe: "parameter entity plus external DTD pointing at the OAST callback host, correlated by token"
+    kill:
+      mechanism: 'An OAST correlation token placed in the external DTD path, so a callback is attributable to this entity definition: the parser must fetch the DTD for a hit to appear, and the hit carries the token in its path or query.'
+      observation: 'check_callback_hits(token) returns a DNS or HTTP request whose path contains the token, timestamped after the payload submission and originating from the target''s egress address within the observation window. Hits lacking the token, or arriving before submission, are excluded from the count.'
+      control: 'A payload whose entity points at the same OAST host through a channel already proven to resolve (the direct-entity SSRF variant, or the same DTD URL against a parser with DOCTYPE accepted) produces the token hit, proving the listener and the correlation work; the benign document produces zero hits.'
+      basis: 'XML 1.0 s4.2.2 (an external entity''s system identifier, the SYSTEM SystemLiteral, is dereferenced to obtain the entity''s replacement text) and s4.4.3 (a non-validating processor MAY, but need not, include an external entity''s replacement text, so an arriving hit proves resolution while its absence does not prove the parser is safe); OWASP XML External Entity Prevention Cheat Sheet (XXE occurs when an XML processor resolves an external entity from untrusted input; reject DOCTYPE or disable external entity resolution and external DTD loading); skill:xxe.md ''## Minimum Proof'' (for blind XXE, the out-of-band interaction tied to the entity definition rather than unrelated parser activity)'
+  - situation: "transform or import parameters (xslt, xinclude) with entity resolution disabled"
+    mistake: "XInclude and XSLT document() remain enabled after entities are blocked"
+    probe: "xi:include parse='text' href='file:///etc/passwd' or XSLT document() copy-of"
+    kill:
+      mechanism: 'XInclude processing and XSLT external-resource access are disabled independently of entity resolution: XInclude is off on the parser, and the transformer''s ACCESS_EXTERNAL_DTD and ACCESS_EXTERNAL_STYLESHEET are empty strings, so xi:include and document() have no file or network path.'
+      observation: 'The xi:include request returns 400 or a transform error, or the include element passes through unresolved as literal XML text, and the response carries no root:x:0:0: signature; the XSLT document() variant returns a transform error naming the external access restriction, or an empty result with no file content.'
+      control: 'The same document without the include or stylesheet returns 200 with normal parsed content, proving the transform path is reached; on a transformer without the external-access restriction the document() variant returns /etc/passwd content, which proves the probe reaches document() resolution.'
+      basis: 'OWASP XML External Entity Prevention Cheat Sheet (keep XInclude disabled; TransformerFactory ACCESS_EXTERNAL_DTD and ACCESS_EXTERNAL_STYLESHEET set to empty)'
+  - situation: "an edge WAF scanning for literal DOCTYPE or SYSTEM in UTF-8"
+    mistake: "charset transmutation missed — the parser decodes UTF-16 the WAF does not"
+    probe: "re-send the same payload with Content-Type application/xml; charset=utf-16"
+    kill:
+      mechanism: 'The edge decodes the request body per the declared charset, or rejects non-UTF-8 XML bodies outright, so its inspection reads the same characters the parser reads; the parser''s BOM-based UTF-16 detection is mirrored at the inspection point instead of being bypassed by it.'
+      observation: 'The UTF-16 payload either gets the edge block status with the same rule id as the UTF-8 baseline, or reaches the origin and is rejected there with a DOCTYPE or entity parser error (400), and the body contains no root:x:0:0: in either case. The UTF-8 baseline and the UTF-16 variant land in the same verdict class.'
+      control: 'Against an edge that inspects only UTF-8, the UTF-16 request passes with no rule id while the backend parser resolves the entity and returns root:x:0:0:; that verdict mismatch proves the probe carries the payload past a UTF-8-only inspection layer.'
+      basis: 'skill:xxe.md ''### 2. Autonomous WAF Evasion & XML Encoding Manipulation'' (parsers decode UTF-16 from the BOM while UTF-8-only inspection passes the stream); XML 1.0 Appendix F (autodetection of character encodings)'
+
+stages:
+  - id: surface
+    gate: {require: "sinks.count >= 1 and situation.matched >= 1"}
+    on_fail: STOP_AND_RECORD_NO_SURFACE
+    reference: ["# XXE"]
+
+  - id: fingerprint
+    table_ref: fingerprints/xml_parsers
+    probes:
+      chars: ['<', '>', '!', '&', '%']
+    classify_each: [doctype_accepted, entity_resolved, literal_echo, rejected, waf_block]
+    gate: {require: "probes.capability_complete == true"}
+    on_fail: RECORD_INCONCLUSIVE
+    branches:
+      - {when: "waf_status == 403", goto: encoding_bypass}
+      - {when: "differential.direct_disclosure == true", goto: direct_channel}
+      - {when: "differential.error_leak == true", goto: error_channel}
+      - {when: "differential.doctype_accepted == true", goto: oob_channel}
+      - {when: "differential.doctype_accepted == false", goto: local_file_channel}
+    reference: ["## Detection Channels"]
+
+  - id: encoding_bypass
+    table_ref: fingerprints/wafs
+    gate: {require: "waf_family != null or waf_status != 403"}
+    on_fail: next_branch
+    branches:
+      - {when: "waf_status != 403", goto: fingerprint}
+    reference: ["### 2. Autonomous WAF Evasion & XML Encoding Manipulation"]
+
+  - id: direct_channel
+    gate: {require: "differential.direct_disclosure == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "differential.direct_disclosure == true", goto: ladder}
+    reference: ["### Direct"]
+
+  - id: error_channel
+    gate: {require: "differential.error_leak == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "differential.error_leak == true", goto: ladder}
+    reference: ["### Error-Based"]
+
+  - id: oob_channel
+    gate: {require: "oob_callback != null"}
+    on_fail: next_branch
+    branches:
+      - {when: "oob_callback.received == true", goto: ladder}
+    reference: ["### OAST"]
+
+  - id: local_file_channel
+    gate: {require: "probes.transclusion_tested == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "differential.local_file_read == true", goto: ladder}
+    reference: ["### XInclude"]
+
+  - id: ladder
+    table_ref: payloads/xxe_ladders
+    gate: {require: "execution_marker_observed == true"}
+    on_fail: next_ladder_rung
+    reference: ["## Core Payloads"]
+
+  - id: verify
+    mode: [file_content_signature, oob_callback, error_path_leak]
+    gate: {require: "proof_artifact != null"}
+    on_fail: DEMOTE_TO_SUSPECTED_NOT_FILED
+    reference: ["## Minimum Proof"]
+
+  - id: impact
+    ladder: [config_secret_read, cloud_metadata_ssrf, internal_service_probe]
+    gate: {require: "impact_step != null"}
+    on_fail: FILE_AT_EXECUTION_ONLY
+    reference: ["## Impact"]
+
+  - id: capture
+    emits_primitive:
+      kind: file_read_primitive
+      capabilities_produced: [file:read]
+      next_hop_hints:
+        - "file:read on .env, ssh keys, or cloud credentials -> cred:secret:any -> session forging"
+        - "SSRF entity to 169.254.169.254 or the container metadata endpoint -> cloud:metadata"
+        - "entity to internal admin panels and service ports -> net:ssrf:internal"
+      binding: required
+    second_order:
+      question: "which other parsers process the same content (SOAP, SAML, SVG/OOXML uploads, background converters)?"
+      answered_by: [route, actor]
+    gate: {require: "binding != null and second_order.answered == true"}
+    on_fail: RECORD_AS_NOTE

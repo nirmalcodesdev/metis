@@ -69,20 +69,23 @@ async def test_nhop_graph_discovers_3_hop_chain() -> None:
     chains = _synthesize_chains_internal()
     assert len(chains) >= 1
 
-    three_hop = [
+    # The open-world planner (§3.1) inserts the hop-library step the old DFS
+    # could not: file read → (lfi_read_signing_keys) → forge admin token → BFLA.
+    full_plan = [
         c
         for c in chains
-        if c.get("hop_count") == 3
+        if c.get("hop_count") == 4
         and set(c.get("primitives_involved", []))
         == {p1["primitive_id"], p2["primitive_id"], p3["primitive_id"]}
     ]
-    assert len(three_hop) >= 1
-    chain = three_hop[0]
+    assert len(full_plan) >= 1
+    chain = full_plan[0]
+    assert chain["chain_type"] == "objective_plan"
+    assert chain["objective_id"] == "account_takeover"
     assert chain["target_severity"] == "critical"
-    assert "File Read" in chain["title"]
-    assert "Bfla" in chain["title"]
+    assert [h["hop_id"] for h in chain["agent_hops"]] == ["lfi_read_signing_keys"]
 
-    # Verify templates
+    # Verify templates (one per primitive step; the library hop is an agent hop)
     templates = chain.get("bound_request_templates", [])
     assert len(templates) == 3
     assert templates[0]["method"] == "GET"
@@ -118,18 +121,21 @@ async def test_nhop_graph_discovers_cors_shadow_bfla_chain() -> None:
     )
 
     chains = _synthesize_chains_internal()
-    three_hop = [
+    # Shortest backward plan: the CORS reflection already leaks the victim UUID
+    # that unlocks the BFLA route — the shadow route is not needed for this goal.
+    plan = [
         c
         for c in chains
-        if c.get("hop_count") == 3
+        if c.get("hop_count") == 2
         and set(c.get("primitives_involved", []))
-        == {p1["primitive_id"], p2["primitive_id"], p3["primitive_id"]}
+        == {p1["primitive_id"], p3["primitive_id"]}
     ]
-    assert len(three_hop) >= 1
-    chain = three_hop[0]
+    assert len(plan) >= 1
+    chain = plan[0]
     templates = chain.get("bound_request_templates", [])
-    assert len(templates) == 3
-    assert "{{extracted_uuid}}" in templates[1]["endpoint"]
+    assert len(templates) == 2
+    assert "users/search" in templates[0]["endpoint"]
+    assert "admin/export_all" in templates[1]["endpoint"]
 
 
 @pytest.mark.asyncio
@@ -160,7 +166,10 @@ async def test_execute_attack_chain_dry_run() -> None:
     assert dry_run_res["success"] is True
     assert dry_run_res["dry_run"] is True
     assert dry_run_res["chain_id"] == cid
-    assert len(dry_run_res["resolved_steps"]) >= 2
+    # Total planned steps: replayable templates + hop-library agent hops.
+    assert (
+        len(dry_run_res["resolved_steps"]) + len(dry_run_res.get("agent_hops", []))
+    ) >= 2
 
 
 @pytest.mark.asyncio
@@ -200,6 +209,7 @@ async def test_execute_attack_chain_live_simulation() -> None:
             chain_id=cid,
             dry_run=False,
             override_variables={"auth_token": "test-token-123"},
+            approve_write=True,
         )
         assert exec_res["success"] is True
         assert exec_res["status"] == "VERIFIED"

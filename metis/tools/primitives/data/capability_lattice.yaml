@@ -1,0 +1,65 @@
+# Open-world capability lattice (METIS_MASTER_PLAN §3.1).
+#
+# Capabilities are namespaced strings, not a closed enum. A primitive declares
+# what it consumes and produces; this file says what a capability IMPLIES —
+# what it gives you once you hold it. Nothing here says what GETS you one:
+# that is the hop library's job (hop_library.yaml).
+#
+# Legacy ``cap:*`` constants from the closed-dictionary era are kept as
+# aliases so stored primitives and older code keep resolving.
+
+aliases:
+  cap:unauthenticated: auth:anonymous
+  cap:user_uuid: identity:user_uuid
+  cap:low_priv_token: cred:token:user
+  cap:admin_secret: cred:secret:signing
+  cap:admin_token: auth:admin
+  cap:cspt_traversal: browser:cspt_traversal
+  cap:ssrf_internal: net:ssrf:internal
+  cap:arbitrary_file_read: file:read
+  cap:prototype_pollution: browser:prototype_pollution
+  cap:cache_poisoned: cache:poisoned
+  cap:file_upload: file:upload
+  cap:xss_stored: browser:js_exec:stored
+  cap:xss_dom: browser:js_exec:dom
+  cap:csrf_bypass: csrf:bypass
+  cap:open_redirect: net:open_redirect
+  cap:rce: exec:rce
+  cap:account_takeover: impact:account_takeover
+  cap:data_exfiltration: data:read:cross_origin
+  cap:acl_bypass: acl:bypass
+  cap:shadow_api_access: api:shadow:access
+  cap:concurrency_desync: concurrency:desync
+
+# Implications: high-confidence only. ``exec:rce`` really does give you file
+# read/write and a shell; ``file:upload`` does not really give you exec:rce
+# (that is a hop decision, not an implication).
+implications:
+  exec:rce:
+    implies: [file:read, file:write, shell:any, exec:command]
+  shell:any:
+    implies: [exec:command]
+  data:db:superuser:
+    implies: [file:read, file:write, shell:any, data:db:read]
+  net:ssrf:internal:
+    implies: [net:reach:internal]
+  cloud:metadata:
+    implies: [cloud:iam:temp]
+  ci:pipeline:write:
+    implies: [ci:secret:read, registry:push]
+  k8s:api:write:
+    implies: [k8s:secret:read, pod:exec]
+  auth:forge:jwt:
+    implies: [cred:secret:any, auth:admin]
+  auth:forge:session:
+    implies: [cred:secret:any, auth:admin]
+  tenant:cross:
+    implies: [data:foreign_tenant]
+  vault:read:
+    implies: [cred:secret:any]
+  browser:js_exec:admin:
+    implies: [auth:admin]
+  browser:js_exec:stored:
+    implies: [browser:js_exec]
+  browser:js_exec:dom:
+    implies: [browser:js_exec]

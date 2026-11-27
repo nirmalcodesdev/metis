@@ -1,0 +1,355 @@
+# Primitive kind catalog (METIS_MASTER_PLAN §3.1, §3.3).
+#
+# The recipe declares capabilities; the agent does not type them. Each entry
+# maps a primitive kind to the capabilities executing it consumes and produces.
+# The catalog is a LOOKUP, not a gate: unknown kinds are still recorded
+# open-world — they simply produce nothing until a recipe, a hop, or an
+# explicit ``produces`` declaration gives them vocabulary.
+#
+# Fields:
+#   consumes:       capabilities needed to execute the primitive (empty =
+#                   startable unauthenticated)
+#   produces:       capabilities a bound primitive yields
+#   action:         one-line description used in chain steps
+#   cost_profile:   read | write — write hops on production need approval
+#   terminal_severity: severity when this kind terminates a chain
+#   step:           true when a bound primitive can be executed as a chain hop
+
+kinds:
+  leaked_uuid:
+    action: Harvest victim user or tenant UUID
+    consumes: []
+    produces: [identity:user_uuid]
+    cost_profile: read
+    step: false
+  leaked_token:
+    action: Replay captured token or session
+    consumes: []
+    produces: [cred:token:user]
+    cost_profile: read
+    step: false
+  leaked_secret:
+    action: Recover cryptographic secret or API signing key
+    consumes: []
+    produces: [cred:secret:signing]
+    cost_profile: read
+    step: false
+  compromised_credential:
+    action: Authenticate with compromised user or admin credentials
+    consumes: []
+    produces: [auth:admin, cred:token:user]
+    cost_profile: read
+    step: true
+  open_redirect:
+    action: Induce client or server redirect to arbitrary target
+    consumes: []
+    produces: [net:open_redirect]
+    cost_profile: read
+    step: true
+  cspt_sink:
+    action: Traverse client-side fetch/XHR path
+    consumes: []
+    produces: [browser:cspt_traversal]
+    cost_profile: read
+    step: true
+  file_read_primitive:
+    action: Read server configuration or secret files
+    consumes: []
+    produces: [file:read]
+    cost_profile: read
+    step: true
+  lfi_readable_file:
+    action: Read a specific server file through a traversal
+    consumes: []
+    produces: [file:read]
+    cost_profile: read
+    step: false
+  cors_reflection:
+    action: Read private cross-origin response data
+    consumes: []
+    produces: [data:read:cross_origin, identity:user_uuid]
+    cost_profile: read
+    step: true
+  mass_assignment_field:
+    action: Write undeclared model properties (role, tenant_id)
+    consumes: [auth:user]
+    produces: [auth:role_grant]
+    cost_profile: write
+    terminal_severity: critical
+    step: true
+  ssrf_sink:
+    action: Trigger server-side fetch to internal network or cloud metadata
+    consumes: [net:open_redirect, browser:cspt_traversal, auth:anonymous]
+    produces: [net:ssrf:internal]
+    cost_profile: read
+    terminal_severity: critical
+    step: true
+  origin_ip_discovered:
+    action: Reach the origin server directly, bypassing edge controls
+    consumes: []
+    produces: [net:origin_direct]
+    cost_profile: read
+    step: false
+  idor_object_access:
+    action: Read or write another principal's object with our own session
+    consumes: [identity:user_uuid]
+    produces: [tenant:cross, data:foreign_tenant]
+    cost_profile: read
+    terminal_severity: high
+    step: true
+  bfla_endpoint:
+    action: Execute privileged administrative mutation or cross-tenant query
+    consumes: [cred:token:user, auth:admin, identity:user_uuid, acl:bypass, api:shadow:access, csrf:bypass]
+    produces: [impact:account_takeover, tenant:cross, data:read:cross_origin]
+    cost_profile: write
+    terminal_severity: critical
+    step: true
+  workflow_anomaly:
+    action: Exploit a multi-step state machine bypass
+    consumes: [auth:user]
+    produces: [business:workflow_bypass]
+    cost_profile: write
+    step: true
+  cache_poisoning:
+    action: Store attacker content in a shared cache
+    consumes: []
+    produces: [cache:poisoned]
+    cost_profile: write
+    step: true
+  crypto_padding_oracle:
+    action: Decrypt or forge tokens via a padding/bit-flipping oracle
+    consumes: []
+    produces: [crypto:oracle]
+    cost_profile: read
+    step: true
+  csrf_bypass:
+    action: Execute cross-site state-changing requests
+    consumes: []
+    produces: [csrf:bypass]
+    cost_profile: write
+    step: true
+  header_injection:
+    action: Inject arbitrary response headers or split responses
+    consumes: []
+    produces: [net:header_injection]
+    cost_profile: read
+    step: true
+  host_header_poisoning:
+    action: Control routing or link generation via Host header
+    consumes: []
+    produces: [net:host_header_control]
+    cost_profile: read
+    step: true
+  request_smuggling_socket:
+    action: Desynchronize front-end/back-end request parsing
+    consumes: []
+    produces: [net:smuggling]
+    cost_profile: write
+    step: true
+  deserialization_sink:
+    action: Deliver serialized gadget payload for code execution
+    consumes: [cred:secret:signing, cred:token:user, auth:anonymous]
+    produces: [exec:rce]
+    cost_profile: write
+    terminal_severity: critical
+    step: true
+  file_upload_sink:
+    action: Upload arbitrary or polyglot file payload
+    consumes: [auth:anonymous]
+    produces: [file:upload]
+    cost_profile: write
+    step: true
+  unrestricted_file_upload:
+    action: Upload executable or renderable files without restriction
+    consumes: [auth:user]
+    produces: [file:upload]
+    cost_profile: write
+    step: true
+  ldap_injection:
+    action: Manipulate LDAP filter grammar
+    consumes: []
+    produces: [auth:ldap_bypass, data:ldap:read]
+    cost_profile: read
+    step: true
+  nosql_operator_injection:
+    action: Inject NoSQL query operators to bypass auth or read data
+    consumes: []
+    produces: [auth:nosql_bypass, data:db:read]
+    cost_profile: read
+    step: true
+  prototype_pollution:
+    action: Pollute JavaScript Object prototype client- or server-side
+    consumes: []
+    produces: [browser:prototype_pollution]
+    cost_profile: read
+    step: true
+  race_condition:
+    action: Execute concurrency burst against a state mutation
+    consumes: [auth:user, auth:anonymous]
+    produces: [concurrency:desync]
+    cost_profile: write
+    step: true
+  argument_injection_primitive:
+    action: Inject command-line flags into a system tool
+    consumes: []
+    produces: [exec:argument_injection]
+    cost_profile: write
+    step: true
+  semantic_parser_differential:
+    action: Bypass gateway ACL via parser disparity
+    consumes: []
+    produces: [acl:bypass]
+    cost_profile: read
+    step: true
+  acl_path_bypass:
+    action: Bypass gateway ACL via normalized path traversal
+    consumes: []
+    produces: [acl:bypass]
+    cost_profile: read
+    step: true
+  shadow_api_endpoint:
+    action: Probe deprecated API route with weaker protections
+    consumes: []
+    produces: [api:shadow:access, cred:token:user]
+    cost_profile: read
+    step: true
+  subdomain_takeover:
+    action: Claim dangling cloud asset under target domain
+    consumes: []
+    produces: [browser:js_exec:stored, net:domain_control]
+    cost_profile: write
+    terminal_severity: high
+    step: true
+  xss_sink:
+    action: Inject payload into an unescaped client DOM sink
+    consumes: [browser:cspt_traversal, browser:prototype_pollution, file:upload, cache:poisoned, auth:anonymous]
+    produces: [browser:js_exec:dom, browser:js_exec:stored, impact:account_takeover]
+    cost_profile: read
+    terminal_severity: high
+    step: true
+  prompt_injection_sink:
+    action: Inject adversarial instructions into an LLM application
+    consumes: []
+    produces: [ai:prompt_injection]
+    cost_profile: read
+    step: true
+  waf_bypass_vector:
+    action: Deliver payloads through a confirmed WAF transmutation
+    consumes: []
+    produces: [waf:bypass]
+    cost_profile: read
+    step: false
+  schema_oracle_disclosure:
+    action: Use disclosed schema to construct valid mutations
+    consumes: []
+    produces: [api:schema]
+    cost_profile: read
+    step: false
+  jwt_authentication_bypass:
+    action: Forge administrative tokens from a recovered or weak key
+    consumes: [cred:secret:signing]
+    produces: [auth:forge:jwt, auth:admin]
+    cost_profile: read
+    terminal_severity: critical
+    step: true
+  mfa_bypass:
+    action: Bypass multi-factor authentication on a flow
+    consumes: [cred:token:user]
+    produces: [auth:mfa_bypass]
+    cost_profile: read
+    step: true
+  mfa_rate_limit_absence:
+    action: Enumerate or brute-force MFA codes without rate limits
+    consumes: [cred:token:user]
+    produces: [auth:mfa_rate_limit_absence]
+    cost_profile: read
+    step: false
+  sqli_endpoint:
+    action: Inject SQL through a concatenated value
+    consumes: []
+    produces: [data:db:read]
+    cost_profile: read
+    step: true
+  rce_sink:
+    action: Execute arbitrary operating system commands
+    consumes: [auth:admin, cred:secret:signing, file:upload, file:read, net:ssrf:internal]
+    produces: [exec:rce]
+    cost_profile: write
+    terminal_severity: critical
+    step: true
+  # Discovery kinds — where every failed chain stopped (§3.1). A secret
+  # store's address, a socket to a cache, an internal service: recording
+  # them must yield vocabulary, not ``other``.
+  vault_endpoint:
+    action: Reach a Vault secret store on the internal network
+    consumes: []
+    produces: [net:reach:vault, topology:secret_store]
+    cost_profile: read
+    step: false
+  redis_endpoint:
+    action: Reach a Redis cache endpoint
+    consumes: []
+    produces: [net:reach:redis, topology:cache]
+    cost_profile: read
+    step: false
+  jenkins_endpoint:
+    action: Reach a Jenkins CI controller
+    consumes: []
+    produces: [net:reach:jenkins, topology:ci]
+    cost_profile: read
+    step: false
+  k8s_api_endpoint:
+    action: Reach a Kubernetes API server
+    consumes: []
+    produces: [net:reach:k8s, topology:k8s]
+    cost_profile: read
+    step: false
+  etcd_endpoint:
+    action: Reach an etcd cluster endpoint
+    consumes: []
+    produces: [net:reach:etcd, topology:k8s]
+    cost_profile: read
+    step: false
+  object_storage_endpoint:
+    action: Reach an object storage service (S3/GCS/Azure Blob)
+    consumes: []
+    produces: [net:reach:object_storage]
+    cost_profile: read
+    step: false
+  container_registry_endpoint:
+    action: Reach a container registry
+    consumes: []
+    produces: [net:reach:registry]
+    cost_profile: read
+    step: false
+  cloud_metadata_reflection:
+    action: Server-side fetch reflects cloud metadata content
+    consumes: []
+    produces: [cloud:metadata]
+    cost_profile: read
+    terminal_severity: critical
+    step: true
+  internal_service_discovered:
+    action: Map an internal service address and port
+    consumes: []
+    produces: [topology:internal_service]
+    cost_profile: read
+    step: false
+  ssti_sink:
+    action: Template code evaluated server-side
+    consumes: []
+    produces: [ssti:eval]
+    cost_profile: read
+    step: true
+  topology_intel:
+    action: Topology or negative result — intel, never a capability
+    consumes: []
+    produces: []
+    cost_profile: read
+    step: false
+  other:
+    action: Unclassified primitive — declare capabilities explicitly
+    consumes: []
+    produces: []
+    cost_profile: read
+    step: false

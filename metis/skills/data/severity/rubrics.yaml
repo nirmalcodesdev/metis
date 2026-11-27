@@ -1,0 +1,13 @@
+# Impact ladders per class (§4.1 impact stage / §7.1 severity honesty).
+# Execution is not the finding; the ladder names what one more hop proves.
+rubrics:
+  xss: [cookie_theft, ato_via_admin_bot, csrf_token_theft, stored_admin_pivot]
+  sqli: [one_record_read, auth_table_read, db_superuser_hop, exec_rce]
+  ssrf: [internal_reach, cloud_metadata, iam_temp_credentials, secret_store_read]
+  idor: [cross_tenant_read_one_record, admin_impersonation, bulk_export_probe]
+  jwt: [forged_token_accepted, admin_read, admin_write]
+  open_redirect: [token_theft_via_oauth, csp_or_referrer_leak, ssrf_allowlist_bypass]
+  upload: [stored_xss, traversal_write, webshell_rce]
+  smuggling: [internal_route_reach, request_capture, cache_desync]
+  cache_poisoning: [stored_xss_via_cache, redirect_hijack, dos_bounded]
+  prototype_pollution: [dom_xss_gadget, server_side_rce_path, auth_bypass_gadget]

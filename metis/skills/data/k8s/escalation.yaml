@@ -1,0 +1,17 @@
+# Kubernetes escalation rows (§3.1): capability -> what it gives -> probe.
+escalation:
+  - from: pod:exec
+    gives: [k8s:secret:read, net:reach:k8s]
+    probe: "cat one service-account token / mounted secret — proof-minimal"
+  - from: k8s:api:write
+    gives: [k8s:secret:read, pod:exec]
+    probe: "create one ephemeral pod in OUR test namespace reading a secret, then delete"
+  - from: k8s:secret:read
+    gives: [cred:secret:any]
+    probe: "decode one secret of our own namespace"
+  - from: etcd unauth read
+    gives: [k8s:secret:read]
+    probe: "GET /v2/keys/?recursive=true limited to one prefix"
+  - from: api server anonymous
+    gives: [net:reach:k8s]
+    probe: "GET /version + /api/v1/namespaces list as anonymous"

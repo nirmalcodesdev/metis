@@ -2,6 +2,7 @@
 name: ssti
 description: Server-side template injection across Jinja / Mako / Velocity / Freemarker / Thymeleaf / Twig / Handlebars / EJS / ERB with engine fingerprinting, sandbox escape, and RCE gadget chains
 class: ssti
+recipe: ssti
 tier: conditional
 display_name: SSTI (Server-Side Template Injection, Sandbox Escape)
 cwe:

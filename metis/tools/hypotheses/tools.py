@@ -231,6 +231,35 @@ def create_hypothesis(
     return json.dumps({"success": True, "hypothesis_id": hyp_id, "hypothesis": record})
 
 
+def _validate_closure_basis(
+    hypothesis_id: str,
+    evidence: str | None,
+    kill_basis: str | None,
+) -> str | None:
+    """A ruled-out closure must name the control that was observed.
+
+    Only applies to hypotheses seeded from a recipe ``where`` row (they carry a
+    ``seed_row``), because only those have a declared kill to check against.
+    """
+    from metis.skills.recipes.closure import closure_evidence_errors  # noqa: PLC0415
+
+    with _hypotheses_lock:
+        record = _hypotheses_storage.get(hypothesis_id.strip())
+        seed_row = dict(record.get("seed_row") or {}) if record is not None else None
+    if not seed_row or not seed_row.get("kill"):
+        # Not a recipe-seeded hypothesis: nothing to check the closure against.
+        return None
+    problems = closure_evidence_errors(
+        status="ruled_out",
+        evidence=evidence,
+        kill_basis=kill_basis,
+        seed_row=seed_row,
+    )
+    if not problems:
+        return None
+    return "CLOSURE_EVIDENCE_WEAK: " + "; ".join(problems)
+
+
 def _validate_ruled_out_evidence(
     evidence: str | None,
     http_exchange_ids: list[str] | None,
@@ -318,6 +347,7 @@ def update_hypothesis(
     evidence: str | None = None,
     http_exchange_ids: list[str] | None = None,
     priority_score: int | None = None,
+    kill_basis: str | None = None,
 ) -> str:
     """Update the status, evidence, or priority of an existing hypothesis.
 
@@ -329,6 +359,10 @@ def update_hypothesis(
             hypothesis was confirmed, ruled out, or blocked.
         http_exchange_ids: Optional list of Caido proxy request IDs supporting the disposition.
         priority_score: Optional updated priority score between 1 and 100.
+        kill_basis: When closing as ``ruled_out`` for a recipe-seeded hypothesis,
+            quote the kill mechanism that was observed (the recipe row's
+            ``kill.mechanism``). A closure that cannot name the control is a
+            guess, not a result.
     """
     hid = (hypothesis_id or "").strip()
     norm_status = (status or "").strip().lower()
@@ -350,6 +384,9 @@ def update_hypothesis(
         rule_out_err = _validate_ruled_out_evidence(evidence, http_exchange_ids)
         if rule_out_err is not None:
             return json.dumps({"success": False, "error": rule_out_err})
+        closure_err = _validate_closure_basis(hid, evidence, kill_basis)
+        if closure_err is not None:
+            return json.dumps({"success": False, "error": closure_err})
 
     with _hypotheses_lock:
         if hid not in _hypotheses_storage:
@@ -365,6 +402,8 @@ def update_hypothesis(
             ]
         if priority_score is not None:
             record["priority_score"] = max(1, min(100, int(priority_score)))
+        if kill_basis is not None and kill_basis.strip():
+            record["kill_basis"] = kill_basis.strip()
         record["updated_at"] = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
         _persist_locked()
         snapshot = dict(record)

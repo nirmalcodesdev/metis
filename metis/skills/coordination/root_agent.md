@@ -92,6 +92,40 @@ Akamai, Fastly) is not a platform match.
 | WebSockets, gRPC, server-sent events | `browser_security` + manual protocol testing |
 | DOM sinks, `postMessage` handlers, CSPT fetch interpolation, or rich-text/Markdown editors | `xss`, `browser_security`, `prototype_pollution` |
 
+## Recipe Dispatch (gated procedures, not prose)
+
+Every obligation class carries a recipe the runtime enforces. When you spawn a
+specialist, it should work the recipe rather than improvise:
+
+- `get_recipe_playbook(class)` returns the class's `where` rows (where it
+  hides, the mistake each situation attracts, the one discriminating probe,
+  the signal that kills it), the current stage and its gate, and only the
+  reference sections that stage uses.
+- `record_recipe_observation(class, stage, observations)` evaluates the gate
+  against what the specialist observed, advances or branches, and returns the
+  `on_fail` action when the gate fails. Stage progress is per class and
+  visible to you: `recipe_stage_reached` per class is what `finish_scan`
+  accounts for.
+- Hypothesis-first: a test probe with no ledger hypothesis is refused once
+  enforcement is on (shadow counts today). Seed the class's `where` rows as
+  hypotheses before probing, and key them by surface + class + mistake so
+  parallel workers share one line.
+- A kill ends the line in one step. A positive freezes new surface for that
+  class until proven or explained. Do not let a worker grind a dead branch
+  after a valid negative.
+
+Route intent through the recipe map: a class that never passes `fingerprint`
+is visible at a glance, and a class with no capture cannot contribute to a
+chain claim.
+
+## Closing vs Opening
+
+When 70% of a set hunt budget is spent, closing beats opening: open
+proof-gaps and reachable hops preempt new surface. `plan_attack_objective()`
+lists every impact objective's state - reachable plans to execute,
+`surface_gap` objectives naming the producer to hunt, `hop_library_gap`
+objectives that are engine vocabulary gaps to report rather than chase.
+
 ## Coordination Principles
 
 ### Dynamic Hunt Clock Configuration

@@ -1,0 +1,131 @@
+# Business Logic Flaws — gated recipe (workflow archetype, §4.3-B / §4.4).
+# Surface gate demands the domain model first (archetype + invariants before
+# any payload); the matrix probes the ten domain invariants, the sequence
+# stage attacks the multi-step state machine (skip, reorder, replay), and
+# evasion handles gateway interference on tampered payloads.
+class: business_logic
+skill: business_logic
+archetype: workflow
+display_name: Business Logic Flaws (Workflow Bypass, State Invariant Violations, Race Conditions)
+cwe: "840"
+principals: [anonymous, user_a, user_b]
+cost_profile: write
+description: >
+  Map the domain archetype and its invariants before any payload, then prove
+  each flaw as durable state in the authoritative ledger with control and
+  attack traces plus exact loss.
+
+where:
+  - situation: "a multi-stage flow (cart -> shipping -> payment -> confirmation) whose steps are gated by client navigation order"
+    mistake: "the backend state controller does not verify predecessor states, so the finalizing call succeeds alone"
+    probe: "replay /api/v1/checkout/finalize directly after /cart/add, omitting /payment/process"
+    kill:
+      mechanism: 'Server-side order state machine: the finalize handler loads the order''s persisted status and requires it to equal ''payment_captured'' before transitioning to paid (CWE-841 pattern), so client navigation order does not decide the transition.'
+      observation: 'POST /api/v1/checkout/finalize on an order that only reached /cart/add returns 409 or 422 with a state error code (for example invalid_state_transition) and GET /orders/{id} still reports status ''cart''; the identical call repeated after /payment/process returns 200/201 and GET /orders/{id} then reports ''paid''.'
+      control: 'The same skip against a target without the gate returns 200 and GET /orders/{id} shows ''paid'' with no payment record, so the 409 above is evidence of a state gate rather than a body the endpoint could not parse.'
+      basis: 'skill:business_logic.md Step 2 (Step-Skipping & Out-of-Order Execution); CWE-841'
+  - situation: "a quote or discount is locked mid-flow (steps 2-3) before payment capture (step 4)"
+    mistake: "the locked quote is trusted at capture time and the cart is never re-validated"
+    probe: "advance to quote lock, replay /cart/modify adding high-value items, then send step 4"
+    kill:
+      mechanism: 'Capture-time recomputation: the capture step recomputes the payable amount from the persisted cart lines using server-side unit prices and compares it to the locked quote, rejecting when the cart version or line hash differs from the quoted version.'
+      observation: 'After /cart/modify adds a high-value line, POST step 4 returns 409 with a quote/version mismatch code and the order total remains at the pre-modification quote; when the capture is accepted at the new cart total, the receipt amount equals the recomputed total of the expanded cart.'
+      control: 'A target that trusts the locked quote captures the original amount while the confirmation lists the added items, so the receipt total equals the pre-modification quote and differs from the current cart total.'
+      basis: 'target: recomputation of the payable amount at capture is this application''s invariant, established by the quote-versus-cart modification observation; skill:business_logic.md'
+  - situation: "endpoints accept prices, quantities, balances, discounts or limits from the client"
+    mistake: "totals and bounds are trusted from the request or truncated by float math"
+    probe: "negative quantity beside a positive one, zero price, 0.001 micro-amounts, amounts above 9007199254740991"
+    kill:
+      mechanism: 'Server-side pricing with minor-unit arithmetic: unit price is read from the catalog record keyed by product_id, quantity is validated as a positive integer inside a configured bound, and the total is computed in decimal or integer minor units, so a client-sent price field is not an input to the total.'
+      observation: 'Requests carrying quantity -1, price 0, amount 0.001 and amount 9007199254740992 each return 400 naming the offending field, and for the accepted variants the returned total is a non-negative multiple of the minor unit and byte-identical to the total returned when the same line is sent with the catalog price; adding price=0 to the body leaves the returned total unchanged.'
+      control: 'A target that trusts the request returns total 0.00 for price=0, a negative grand total for quantity -1, or a total that differs between the price=0 and price=catalog variants of the same cart.'
+      basis: 'skill:business_logic.md Step 3 (Numerical, Currency & Financial Invariant Probing); CWE-840'
+  - situation: "an order can be quoted in one currency and paid while switching currency"
+    mistake: "the currency parameter is accepted at capture time against a quote priced at another rate"
+    probe: "quote in JPY or IDR, switch the currency parameter to USD/EUR at payment submission"
+    kill:
+      mechanism: 'Quote-bound currency: the quote record stores currency and FX rate, and capture validates that the submitted currency equals the stored currency and recomputes the amount from the stored rate, so the currency parameter is not a free input at capture time.'
+      observation: 'Submitting currency=USD against a quote created in JPY returns 409 or 422 with a currency mismatch code and the order stays unpaid; when payment is accepted, the receipt amount and currency equal quote_amount multiplied by the stored rate, rounded to the target currency''s minor unit.'
+      control: 'A target that trusts the submitted currency debits the JPY numeric amount as USD, so the receipt total differs from the re-quoted total by roughly the JPY/USD rate and the currency label changes without a re-quote.'
+      basis: 'target: quote-bound currency is this application''s invariant, established by the currency-mismatch rejection and the receipt-versus-rate comparison; skill:business_logic.md'
+  - situation: "coupons or discounts can be applied repeatedly, stacked, or kept after cart changes"
+    mistake: "per-user and per-order limits are enforced per request, not in a durable ledger"
+    probe: "apply distinct coupons sequentially and concurrently, then remove items after discount calculation"
+    kill:
+      mechanism: 'Durable redemption ledger: a uniqueness constraint on (user_id, coupon_id, order_id) is written in the same transaction as the order update, and the discount is revalidated against the current subtotal before it is applied.'
+      observation: 'A second sequential apply of the same coupon returns 409 or 422 (already_redeemed) and the order''s discount_total equals a single application; after items are removed the stored discount is less than or equal to the new subtotal; a 20-request concurrent burst yields one 200 and nineteen rejections.'
+      control: 'A target without the constraint returns 200 for two sequential applies and its order discount_total is twice the single-coupon value, or the retained flat discount exceeds the reduced subtotal.'
+      basis: 'skill:business_logic.md Step 4 (Concurrency & TOCTOU Race Condition Bursts); CWE-362'
+  - situation: "business actions (invite, billing, export, feature tiers) accept a tenant or org selector"
+    mistake: "authorization keys on the client-supplied selector instead of the session's tenant"
+    probe: 'Replay user_a''s business-action request as user_b twice: once with substitute_entities=False so the org selector still names org_a, and once with substitute_entities=True so the ERG rewrites it to org_b. The cross-tenant claim rests on the first replay, because substitute_entities swaps the owner''s entity IDs to the attacker''s (metis/tools/principals/erg.py:517 substitute_omni_zone_ids, called from metis/tools/principals/tools.py:1429).'
+    kill:
+      mechanism: 'Session-derived tenant: the handler resolves the tenant from the authenticated principal''s membership record, scopes the query and action to that tenant, and compares a client-supplied org selector against the membership before executing.'
+      observation: 'user_b replaying user_a''s invite/export request with the org selector left at org_a returns 403 or 404, and the org_a member list read back as user_a is unchanged; the identical replay with the selector set to org_b returns 200 and changes only org_b data.'
+      control: 'If the selector were authoritative, user_b''s replay at org_a returns 200 and org_a''s member list or export contains the new record, making the org_a and org_b replays indistinguishable.'
+      basis: 'target: tenant derivation from the session is this application''s design, established by the org_a-versus-org_b replay comparison; skill:business_logic.md'
+
+stages:
+  - id: surface
+    gate: {require: "workflow.archetype != null and situation.matched >= 1"}
+    on_fail: STOP_AND_RECORD_NO_SURFACE
+    reference: ["# Business Logic Flaws Specialist Playbook", "## 1. The Domain Archetype & Invariant Extraction Matrix"]
+
+  - id: principals
+    gate: {require: "auth_pair.registered == true"}
+    on_fail: switch_principal
+    reference: ["### Step 6: Multi-Tenant Workspace & Role Bleed"]
+
+  - id: matrix
+    table_ref: workflow/invariants
+    probes:
+      invariants: [balance_non_negative, total_recompute, quantity_positive, coupon_max_uses, refund_lte_capture, ledger_conservation, seats_within_plan, tenant_immutable, single_use_token_once, entitlements_locked]
+    gate: {require: "workflow.invariants_probed == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "invariant.violated == true", goto: verify}
+      - {when: "workflow.multi_step == true", goto: sequence}
+      - {when: "workflow.gateway_blocked == true", goto: evasion}
+    reference: ["## 1. The Domain Archetype & Invariant Extraction Matrix", "### Step 3: Numerical, Currency & Financial Invariant Probing"]
+
+  - id: sequence
+    gate: {require: "workflow.states_mapped == true and workflow.tampered_sequence_sent == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "workflow.step_skip_accepted == true", goto: verify}
+      - {when: "workflow.replay_anomaly_accepted == true", goto: verify}
+    reference: ["### Step 2: Step-Skipping & Out-of-Order Execution"]
+
+  - id: evasion
+    gate: {require: "workflow.gateway_blocked == true"}
+    on_fail: RECORD_AS_NOTE
+    branches:
+      - {when: "invariant.violated == true", goto: verify}
+    reference: ["## 3. Defense Evasion & Gateway Bypasses"]
+
+  - id: verify
+    mode: [authoritative_state_query, control_vs_attack_diff, deterministic_replay]
+    gate: {require: "state_change.persisted == true and proof_artifact != null"}
+    on_fail: DEMOTE_TO_SUSPECTED_NOT_FILED
+    reference: ["## 4. Verification Checklist Before Reporting"]
+
+  - id: impact
+    ladder: [zero_dollar_purchase, workflow_step_skip, quota_overrun, tenant_privilege_retention]
+    gate: {require: "impact_step != null"}
+    on_fail: FILE_AT_EXECUTION_ONLY
+
+  - id: capture
+    emits_primitive:
+      kind: workflow_anomaly
+      capabilities_produced: [business:workflow_bypass]
+      next_hop_hints:
+        - "business:workflow_bypass satisfies the workflow_bypass objective — file with exact financial loss and a human-reproducible sequence"
+        - "the violated invariant is a check-then-act window -> race_condition (concurrency:desync) is its concurrency form"
+        - "cross-org selector accepted -> tenant:cross via idor_object_access completes the isolation breach"
+        - "the same endpoint accepts injected business flags -> mass_assignment_field (auth:role_grant) is the binding form"
+      binding: required
+    second_order:
+      question: "which sibling flows share the unprotected state controller (returns, refunds, exports, invites)?"
+      answered_by: [route, actor]
+    gate: {require: "binding != null and second_order.answered == true"}
+    on_fail: RECORD_AS_NOTE

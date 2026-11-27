@@ -1,0 +1,24 @@
+# Server fingerprint table: the Server/X-Powered-By name and its parser
+# quirks that feed the differential and smuggling recipes.
+servers:
+  - name: nginx
+    markers: ["server: nginx", "nginx/*"]
+    quirks: "merge_slashes default on; dot-segment merge; $request_line smuggling CL.TE pairs"
+  - name: apache / httpd
+    markers: ["server: Apache"]
+    quirks: "mod_proxy TE.CL historically; AllowEncodedSlashes variations"
+  - name: express / node
+    markers: ["x-powered-by: Express"]
+    quirks: "malformed header tolerance; query parser extended mode (qs) pollution"
+  - name: tomcat / spring
+    markers: ["server: Apache-Coyote", "X-Application-Context"]
+    quirks: "semicolon path params (;jsessionid=) - ACL bypass classic"
+  - name: iis
+    markers: ["server: Microsoft-IIS"]
+    quirks: "unicode normalization; short-name enumeration (~1)"
+  - name: golang
+    markers: ["server: Go / X-Request-Id patterns"]
+    quirks: "strict header parsing; path.Clean behaviors"
+  - name: cloudflare workers / varnish / envoy
+    markers: ["cf-ray / x-varnish / x-envoy-*"]
+    quirks: "cache key normalization; h2 huffman/desync surfaces"

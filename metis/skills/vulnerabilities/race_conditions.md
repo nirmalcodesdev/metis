@@ -2,6 +2,7 @@
 name: race-conditions
 description: Race condition testing for TOCTOU flaws, concurrent state manipulation, HTTP/2 single-packet attacks, and double-spending
 class: race_conditions
+recipe: race_conditions
 tier: conditional
 display_name: Race Conditions & TOCTOU (Single-Packet Attacks, Limit Bypass)
 cwe:

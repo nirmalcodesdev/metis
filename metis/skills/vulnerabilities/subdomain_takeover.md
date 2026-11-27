@@ -2,6 +2,7 @@
 name: subdomain-takeover
 description: Subdomain takeover testing for dangling DNS records and unclaimed cloud resources
 class: subdomain_takeover
+recipe: subdomain_takeover
 tier: conditional
 display_name: Subdomain Takeover (Dangling DNS, CNAME Claiming)
 cwe:

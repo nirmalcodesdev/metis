@@ -22,6 +22,10 @@ from metis.config import load_settings
 from metis.config.tool_call_arguments import describe_malformed_arguments
 from metis.core.stall_detector import get_global_stall_tracker
 from metis.skills import infer_skills_from_context, normalize_skill_name, resolve_related_skills
+from metis.skills.recipes.runtime import (
+    get_recipe_playbook,
+    record_recipe_observation,
+)
 from metis.tools.agents_graph.tools import (
     agent_finish,
     configure_hunt_clock,
@@ -70,6 +74,7 @@ from metis.tools.primitives.tools import (
     link_primitive_to_vulnerability,
     list_primitives,
     list_workflow_states,
+    plan_attack_objective,
     record_primitive,
     record_workflow_state,
     synthesize_attack_chains,
@@ -362,7 +367,7 @@ def _function_tool_with_error_result(tool: FunctionTool) -> FunctionTool:
     async def invoke(ctx: Any, raw_input: str) -> Any:
         try:
             return await _bound_result(await invoke_tool(ctx, raw_input))
-        except Exception as exc:  # noqa: BLE001 - tool errors should be model-visible results.
+        except Exception as exc:
             logger.debug("Tool %s failed; returning error as result", tool.name, exc_info=True)
             return _format_tool_error(exc)
 
@@ -391,9 +396,7 @@ def _with_stall_guard(tool: FunctionTool) -> FunctionTool:
     async def invoke(ctx: Any, raw_input: str) -> Any:
         ctx_dict = getattr(ctx, "context", None) if ctx is not None else None
         agent_id = (
-            str(ctx_dict.get("agent_id") or "default")
-            if isinstance(ctx_dict, dict)
-            else "default"
+            str(ctx_dict.get("agent_id") or "default") if isinstance(ctx_dict, dict) else "default"
         )
         call_id = getattr(ctx, "tool_call_id", None)
         tracker = get_global_stall_tracker()
@@ -423,7 +426,7 @@ def _custom_tool_as_function_tool(tool: CustomTool) -> FunctionTool:
             return f"`{_custom_tool_input_field(tool)}` must be a non-empty string."
         try:
             return await _bound_result(await tool.on_invoke_tool(ctx, custom_input))
-        except Exception as exc:  # noqa: BLE001 - matches SDK CustomTool error-as-result behavior.
+        except Exception as exc:
             logger.debug("Tool %s failed; returning error as result", tool.name, exc_info=True)
             return _format_tool_error(exc)
 
@@ -612,9 +615,7 @@ def _wrap_exec_command(tool: FunctionTool) -> FunctionTool:
 
         ctx_dict = getattr(ctx, "context", None) if ctx is not None else None
         agent_id = (
-            str(ctx_dict.get("agent_id") or "default")
-            if isinstance(ctx_dict, dict)
-            else "default"
+            str(ctx_dict.get("agent_id") or "default") if isinstance(ctx_dict, dict) else "default"
         )
         call_id = getattr(ctx, "tool_call_id", None)
         cmd_str = parsed.get("cmd") if isinstance(parsed, dict) else ""
@@ -784,11 +785,14 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     map_entity_relationship,
     record_primitive,
     list_primitives,
+    plan_attack_objective,
     synthesize_attack_chains,
     execute_attack_chain,
     link_primitive_to_vulnerability,
     record_workflow_state,
     list_workflow_states,
+    get_recipe_playbook,
+    record_recipe_observation,
     verify_boolean_differential,
     verify_timing_differential,
     verify_canary_or_math,

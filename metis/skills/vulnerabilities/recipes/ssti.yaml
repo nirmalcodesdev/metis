@@ -1,0 +1,181 @@
+# SSTI — gated recipe (ladder archetype, §4.3-A / §4.4).
+# Opens with where, fingerprints the template engine with the math-probe table
+# ({{7*7}} Jinja/Twig, ${7*7} FreeMarker/SpEL, <%= ERB, [[...]] Thymeleaf)
+# before any gadget, branches per engine family (python/java/php/ruby/js),
+# confirms evaluation rather than reflection, and emits ssti_sink with the
+# ssti_to_rce hop hint at capture.
+class: ssti
+skill: ssti
+archetype: ladder
+display_name: SSTI (Server-Side Template Injection, Sandbox Escape)
+cwe: "1336"
+principals: [anonymous, user_a, user_b, admin]
+cost_profile: read
+description: >
+  Fingerprint the engine with the math-probe table, prove evaluation with two
+  distinct expressions (never literal reflection), then climb the engine's
+  gadget chain to a shell-equivalent primitive before filing.
+
+where:
+  - situation: "a preview pane, email pipeline, report/PDF generator, or dashboard renders user input through a template"
+    mistake: "input concatenated into the template string instead of passed as a context variable"
+    probe: "send {{7*7}} and ${7*7} and check whether 49 renders (math evaluation, not reflection)"
+    kill:
+      mechanism: 'Pre-escape expression evaluation by the template engine: the engine parses the delimited expression, evaluates it in the server runtime, and writes the result into the output, which is distinguishable from escaping or reflecting the input string because a second, different expression produces a different computed value in the same field.'
+      observation: 'The response body for {{7*7}} contains 49 and does not contain the literal {{7*7}}, and {{7*8}} in the same field returns 56 in a second request, so the value tracks the operands; verify_canary_or_math with operand_a=7 and operand_b=7 returns is_verified true.'
+      control: 'A reflecting or escaping renderer returns the literal {{7*7}} unchanged (and a page that merely hard-codes 49 fails the second expression), proving the probe separates evaluation from reflection and that a literal result here is a negative rather than a lost payload.'
+      basis: 'CWE-1336 (injecting {{7*7}} and checking whether the output returns 49); skill:ssti.md ''## Validation'' (two distinct expressions, {{7*7}} then {{7*8}}, to rule out coincidence)'
+  - situation: "an admin or tenant template editor exposes the template itself as user-controllable"
+    mistake: "template-source control handed to the user without sandboxing"
+    probe: "render a math probe and an object-access probe ({{self}}, ${T(java.lang.Class)}) through the editor"
+    kill:
+      mechanism: 'Sandboxed rendering with a restricted context: the stored template is evaluated by a sandboxed environment that denies private and internal attribute access and raises a security error on the probe, and the render context carries only caller-supplied data, so no engine self-reference, config object or type operator is reachable.'
+      observation: 'Saving {{self}} returns 200 with the literal {{self}} or an error string such as ''access to attribute ... is unsafe'' rather than an object representation, and ${T(java.lang.Class)} renders as literal text rather than a class name, while {{7*7}} in the same editor still yields 49, showing the engine evaluates but the globals are absent.'
+      control: 'The same editor without the sandbox renders {{self}} as the template object or ${T(java.lang.Class)} as class java.lang.Class, proving the probe places a reachable-global payload in front of the renderer and that a literal result above is the sandbox''s denial.'
+      basis: 'Jinja sandbox docs: the sandbox intercepts attribute access and raises SecurityError (''access to attribute __code__ of function object is unsafe''); skill:ssti.md ''### Jinja2 / Mako (Python)'' sandbox-bypass section'
+  - situation: "a Thymeleaf or Spring value rendered into a bound model variable"
+    mistake: "confusing model binding with template-source control — the classic false positive"
+    probe: 'Submit a bound field value containing ${7*7} and separately ${T(java.lang.Class)}, then compare the rendered HTML against a plain numeric value submitted to the same field: literal ${7*7} in the output means the value is bound as data, while a computed 49 from a nested expression, or a rendered class name from the type operator, means the template source is composed from user input.'
+    kill:
+      mechanism: 'Constant template source with value-only binding: the template is loaded from a fixed file and the user value is inserted by the template''s own expression (th:text or the engine''s escaped value form) as data, so a ${...} sequence inside the value is emitted as characters and is not re-parsed by the engine.'
+      observation: 'Submitting ${7*7} as the field value returns HTML containing the literal ${7*7} (HTML-escaped or not) and not a computed 49 produced from that nested expression; submitting ${T(java.lang.Runtime)} returns the literal text with no ''class java.lang.Runtime'' string, and the template name or hash reported for the page is unchanged.'
+      control: 'A controller that calls the engine''s process() on the user string turns ${7*7} into 49 or evaluates the type operator, proving the difference between a value inside the template and the template source, and that the literal output above is data binding.'
+      basis: 'skill:ssti.md ''### Velocity / Freemarker / Thymeleaf (Java)'' (Thymeleaf SSTI requires control over the template source, not the model variable; normal binding renders ${userInput} as a value and does not re-evaluate it); CWE-1336'
+  - situation: "an email subject, webhook payload, or PDF path with no reflected output"
+    mistake: "assuming no reflection means no evaluation"
+    probe: "engine-specific sleep or OAST probe (${T(java.lang.Thread).sleep(5000)}, {{cycler...sleep(5)}})"
+    kill:
+      mechanism: 'Blind evaluation oracle expecting a measurable side effect: a live evaluation consumes server time for the requested sleep interval or resolves the OAST hostname, so the close requires the timing distribution and the callback listener to stay at baseline for the sleep and OAST payloads while a control payload confirms the channel is otherwise live.'
+      observation: 'The sleep payload''s response times over at least five samples are indistinguishable from the baseline distribution (for example 210-240 ms in both, verify_timing_differential z below 3.0), and check_callback_hits for the correlation token returns zero hits after the wait window, while a non-sleep sibling payload shows the same timing.'
+      control: 'A target that evaluates the payload shows a roughly five second mode shift or z of 3.0 or higher for the sleep probe, and an OAST hit within the wait window for the fetch payload, proving the probe can detect blind evaluation instead of relying on the absence of output.'
+      basis: 'skill:ssti.md ''### Blind Probes'' and ''### 4. Blind SSTI via OAST & Timing Oracles''; metis/agents/prompts/system_prompt.jinja:300 (verify_timing_differential z >= 3.0)'
+  - situation: "a printf or format chain sits downstream of the template"
+    mistake: "format-string and template layers evaluate in sequence, so the payload is inert in one layer"
+    probe: "polyglot probe that is inert as a format string but live as a template"
+    kill:
+      mechanism: 'Layer-by-layer inertness proof for two sequential evaluators: the format layer (printf or sprintf consuming the user string as the format) is tested with a percent-only payload whose effect is visible only when that layer is live, and the template layer is tested with a delimiter-only payload whose effect is visible only when the engine evaluates, so the close requires both to be negative in the same field.'
+      observation: 'The percent-only payload (for example %s%s and %d%d) leaves the body byte-identical to the no-payload baseline with no substituted blank or null field and no 500 format error, and the delimiter-only payload {{7*7}} arrives as the literal {{7*7}} in the same response; the combined ${7*7}%s shows neither a computed 49 nor an expanded format field.'
+      control: 'A live format layer turns %s%s into empty or (null) fields or raises a 500 naming the format call, and a live template layer renders 49, proving each probe is capable of detecting its layer and that a byte-identical body is inertness rather than a payload that did not reach the sink.'
+      basis: 'CWE-134 (externally-controlled format string); skill:ssti.md ''## Bypass Techniques'' polyglot section (printf-style format applied before template render; payload inert as a format string but live as a template)'
+
+stages:
+  - id: surface
+    gate: {require: "sinks.count >= 1 and situation.matched >= 1"}
+    on_fail: STOP_AND_RECORD_NO_SURFACE
+    reference: ["# Server-Side Template Injection"]
+
+  - id: fingerprint
+    table_ref: fingerprints/template_engines
+    probes:
+      chars: ['{', '}', '$', '#', '<', '%', '[', ']']
+      math: ["{{7*7}}", "${7*7}", "<%= 7*7 %>", "#{7*7}", "{{7*'7'}}"]
+    classify_each: [math_evaluated, literal_reflection, html_escaped, stripped, blocked]
+    gate: {require: "probes.math_complete == true"}
+    on_fail: RECORD_INCONCLUSIVE
+    branches:
+      - {when: "waf_status == 403", goto: waf_evasion}
+      - {when: "differential.math_evaluated == true and engine == null", goto: eval_confirm}
+      - {when: "engine == 'jinja2' or engine == 'mako'", goto: python_gadgets}
+      - {when: "engine == 'velocity' or engine == 'freemarker' or engine == 'spel' or engine == 'thymeleaf'", goto: java_gadgets}
+      - {when: "engine == 'twig' or engine == 'smarty' or engine == 'blade'", goto: php_gadgets}
+      - {when: "engine == 'erb' or engine == 'haml'", goto: ruby_gadgets}
+      - {when: "engine == 'ejs' or engine == 'nunjucks' or engine == 'handlebars'", goto: js_gadgets}
+      - {when: "differential.math_evaluated == false", goto: blind_oracle}
+    reference: ["### Engine Fingerprinting"]
+
+  - id: eval_confirm
+    gate: {require: "differential.second_math_confirmed == true"}
+    on_fail: back_to_fingerprint
+    branches:
+      - {when: "differential.second_math_confirmed == true", goto: ladder}
+      - {when: "differential.math_evaluated == false", goto: blind_oracle}
+    reference: ["## Testing Methodology"]
+
+  - id: waf_evasion
+    table_ref: fingerprints/wafs
+    gate: {require: "waf_family != null or waf_status != 403"}
+    on_fail: next_branch
+    branches:
+      - {when: "waf_status != 403", goto: fingerprint}
+    reference: ["### 2. Autonomous WAF Evasion Engine"]
+
+  - id: blind_oracle
+    gate: {require: "oob_callback != null or differential.timing_confirmed == true"}
+    on_fail: RECORD_INCONCLUSIVE
+    branches:
+      - {when: "oob_callback != null", goto: ladder}
+      - {when: "differential.timing_confirmed == true", goto: ladder}
+    reference: ["### 4. Blind SSTI via OAST & Timing Oracles"]
+
+  - id: python_gadgets
+    gate: {require: "probes.gadget_pool_tested == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "execution_marker_observed == true", goto: ladder}
+      - {when: "execution_marker_observed == false", goto: eval_confirm}
+    reference: ["### Jinja2 / Mako (Python)"]
+
+  - id: java_gadgets
+    gate: {require: "probes.gadget_pool_tested == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "execution_marker_observed == true", goto: ladder}
+      - {when: "execution_marker_observed == false", goto: eval_confirm}
+    reference: ["### Velocity / Freemarker / Thymeleaf (Java)"]
+
+  - id: php_gadgets
+    gate: {require: "probes.gadget_pool_tested == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "execution_marker_observed == true", goto: ladder}
+      - {when: "execution_marker_observed == false", goto: eval_confirm}
+    reference: ["### Smarty / Twig / Blade (PHP)"]
+
+  - id: ruby_gadgets
+    gate: {require: "probes.gadget_pool_tested == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "execution_marker_observed == true", goto: ladder}
+      - {when: "execution_marker_observed == false", goto: eval_confirm}
+    reference: ["### ERB / Haml (Ruby)"]
+
+  - id: js_gadgets
+    gate: {require: "probes.gadget_pool_tested == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "execution_marker_observed == true", goto: ladder}
+      - {when: "execution_marker_observed == false", goto: eval_confirm}
+    reference: ["### Handlebars / Nunjucks / EJS (JavaScript)"]
+
+  - id: ladder
+    table_ref: payloads/ssti_gadget_ladders
+    gate: {require: "execution_marker_observed == true"}
+    on_fail: next_ladder_rung
+    reference: ["## RCE Primitives"]
+
+  - id: verify
+    mode: [second_math_expression, object_access, oob_callback, timing_differential]
+    gate: {require: "proof_artifact != null"}
+    on_fail: DEMOTE_TO_SUSPECTED_NOT_FILED
+    reference: ["## Validation"]
+
+  - id: impact
+    ladder: [rce, env_secret_dump, cloud_metadata_theft]
+    gate: {require: "impact_step != null"}
+    on_fail: FILE_AT_EXECUTION_ONLY
+    reference: ["## Impact"]
+
+  - id: capture
+    emits_primitive:
+      kind: ssti_sink
+      capabilities_produced: [ssti:eval]
+      next_hop_hints:
+        - "ssti:eval satisfies the ssti_to_rce hop -> exec:rce through the engine's runtime (os.popen, Runtime.exec, require('child_process'))"
+        - "env dump or filesystem read from the evaluated template -> cred:secret:any"
+        - "metadata fetch from the rendering host -> cloud:metadata"
+      binding: required
+    second_order:
+      question: "which other renderers accept this input (email previews, PDF/report pipelines, webhook templates)?"
+      answered_by: [route, actor]
+    gate: {require: "binding != null and second_order.answered == true"}
+    on_fail: RECORD_AS_NOTE

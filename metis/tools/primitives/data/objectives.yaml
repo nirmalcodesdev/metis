@@ -1,0 +1,61 @@
+# Default objective library (METIS_MASTER_PLAN §3.2).
+#
+# Objectives are goals, searched backwards: objective → gap → what produces
+# that capability → which of those is reachable from what we hold. They name
+# ACCESS, never exfiltration (§3.5): each is proven minimally, with the
+# agent's own test data, and stops at the first oracle that proves it.
+#
+# Users can add run-specific objectives with ``plan_attack_objective``;
+# this library is the default set every scan starts from.
+
+objectives:
+  admin_access:
+    text: >-
+      Obtain administrative access — prove it by reading one admin-only
+      object as our test principal.
+    requires: [auth:admin]
+  cross_tenant_read:
+    text: >-
+      Read one record of our own test identity through another tenant's eyes
+      — proven with a record of our own, never a bulk dump.
+    requires: [data:foreign_tenant]
+  code_execution:
+    text: >-
+      Prove server-side command execution with a unique marker we own.
+    requires: [exec:command]
+  secret_store_read:
+    text: >-
+      Prove read access to the secret store — one key of our own, read once.
+    requires: [cred:secret:any]
+  internal_network_pivot:
+    text: >-
+      Prove the server can reach an internal service we should not see.
+    requires: [net:reach:internal]
+  cloud_credential_theft:
+    text: >-
+      Prove the workload exposes cloud IAM credentials through metadata.
+    requires: [cloud:iam:temp]
+  auth_forgery:
+    text: >-
+      Prove a token we forged (not stolen) is accepted by the server.
+    requires: [auth:forge:jwt]
+  stored_xss_admin_execution:
+    text: >-
+      Prove our script executes in an elevated actor's browser context.
+    requires: [browser:js_exec:admin]
+  cross_origin_data_read:
+    text: >-
+      Prove a cross-origin context reads authenticated response data.
+    requires: [data:read:cross_origin]
+  workflow_invariant_bypass:
+    text: >-
+      Prove a business workflow completes while violating one of its invariants.
+    requires: [business:workflow_bypass]
+  cache_persistence:
+    text: >-
+      Prove attacker content persists in a shared cache for other visitors.
+    requires: [cache:poisoned]
+  account_takeover:
+    text: >-
+      Prove full control of an account that is not ours (test identity).
+    requires: [impact:account_takeover]

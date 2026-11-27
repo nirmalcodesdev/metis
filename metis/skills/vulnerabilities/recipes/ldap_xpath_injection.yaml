@@ -1,0 +1,130 @@
+# LDAP & XPath Injection — gated recipe (ladder archetype, §4.3-A / §4.4).
+# Opens with where, fingerprints the filter grammar with metacharacter probes
+# before any payload, branches LDAP vs XPath, walks the filter-breakout ladder
+# (true/false/balanced-syntax conditions) into blind attribute inference, and
+# emits ldap_injection at capture.
+class: ldap_xpath_injection
+skill: ldap_xpath_injection
+archetype: ladder
+display_name: LDAP & XPath Injection (Directory/Query Language Injection)
+cwe: "90"
+principals: [anonymous, user_a, user_b, admin]
+cost_profile: read
+description: >
+  Prove the directory or XML query evaluated injected filter logic with a
+  3-way boolean differential (true, false, and unbalanced syntax control),
+  then infer attributes character-by-character before filing.
+
+where:
+  - situation: "enterprise login, SSO, or password-reset forms backed by a directory lookup"
+    mistake: "user input concatenated into the search filter without RFC 4515 metacharacter escaping"
+    probe: "metacharacter probe *)(&(1=1 against *)(&(1=0 plus an unbalanced *)((&(& control"
+    kill:
+      mechanism: 'RFC 4515 escaping: the five filter metacharacters * ( ) backslash and NUL in user input are escaped as \2a \28 \29 \5c \00 by a library call (ldap3 escape_filter_chars or python-ldap escape_filter_chars) before the filter string is assembled.'
+      observation: 'The probe *)(&(1=1 returns the same 401 body and status as a benign wrong-password attempt, the *)(&(1=0 twin returns the identical response, the unbalanced *)((& control returns 401 with no filter-error text, and a value carrying the escaped literal form matches no entry.'
+      control: 'A concatenating filter returns 200 with a session for *)(&(1=1 while *)(&(1=0 returns 401, so the pair separates; the identical trio above is evidence of escaping.'
+      basis: 'RFC 4515 s3 (valueencoding: *, (, ), backslash and NUL are written as backslash plus two hex digits)'
+  - situation: "corporate directory search endpoints (cn, mail, samAccountName, ou parameters)"
+    mistake: "wildcard and parenthesis metacharacters trusted in the filter value"
+    probe: "wildcard and )(& balance probes diffed against the benign input"
+    kill:
+      mechanism: 'Escaped filter value with an attribute allowlist: cn, mail, samAccountName and ou values pass through escape_filter_chars and the attribute name itself comes from a fixed set, so parentheses and wildcards do not restructure the filter.'
+      observation: 'The value a* and the value a\2a return the identical result set (the asterisk is escaped in both), that set is a subset of the benign query''s results, and the )(& balance probe returns 400 or an empty set with no LDAP resultCode text in the body.'
+      control: 'An unescaped filter returns a widened set for )(&(objectClass=*) or an LDAP error text (resultCode 32/34) in the body, and a* matches entries containing ''a'' anywhere, differing from the a\2a result.'
+      basis: 'RFC 4515 s4 examples ((cn=*\2A*) escapes the asterisk so it is not read as a substring indicator)'
+  - situation: "legacy SOAP/XML gateways and configuration query endpoints over XML stores"
+    mistake: "the XPath predicate string is built by concatenation instead of bound variables"
+    probe: "' or '1'='1 vs ' and '1'='2, then count(/*) and string-length() predicates to confirm XPath evaluation"
+    kill:
+      mechanism: 'XPath variable binding: the predicate is compiled with $name placeholders and the input supplied through XPathVariableResolver (javax.xml.xpath) or an equivalent binding API, so the value is not parsed as XPath expression text.'
+      observation: 'The tautology '' or ''1''=''1 and the contradiction '' and ''1''=''2 return the same response (identical status, body, node count), the structure probes count(/*)>=1 and count(/*)<0 change nothing, and a lone quote returns an empty result rather than a 500 carrying XPathException text.'
+      control: 'A concatenating XPath returns the full node set for the tautology and an empty set for the contradiction, and count(/*)>=1 changes the result, proving the expression reached the document.'
+      basis: 'skill:ldap_xpath_injection.md Remediation & Counterevidence Checks (XPathVariableResolver; RFC 4515 escaping)'
+  - situation: "a directory search that only reveals match vs non-match"
+    mistake: "assuming no reflection means no injection"
+    probe: "character-by-character prefix inference ((description=a*) vs (description=z*)) certified by verify_boolean_differential"
+    kill:
+      mechanism: 'No data-dependent branch in the response: the endpoint renders a fixed template whose status, body length and timing do not vary with the match result of the directory filter, so a prefix guess has no observable channel.'
+      observation: 'The known-match control (a filter the directory must match, for example user_c''s uid) and the known-non-match control return byte-identical status, body and length after normalizing session tokens, the a* and z* pair returns that same identical response, and the timing gap between the pairs sits inside the measured noise band.'
+      control: 'A target that leaks the match result returns a longer body or 200 versus 404 for the known-match control against the known-non-match; if that pair also returns identical responses, the probe is incapable here and the line is recorded as untested rather than ruled out.'
+      basis: 'target: response invariance under a match/non-match pair is measured on this endpoint, established by the byte-identical paired responses; skill:ldap_xpath_injection.md'
+
+stages:
+  - id: surface
+    gate: {require: "sinks.count >= 1 and situation.matched >= 1"}
+    on_fail: STOP_AND_RECORD_NO_SURFACE
+    reference: ["# LDAP & XPath Injection"]
+
+  - id: fingerprint
+    table_ref: fingerprints/ldap_xpath_filters
+    probes:
+      chars: ['*', '(', ')', '\\', "'"]
+    classify_each: [filter_error, match_all, no_change, escaped, blocked]
+    gate: {require: "probes.metachar_complete == true"}
+    on_fail: RECORD_INCONCLUSIVE
+    branches:
+      - {when: "waf_status == 403", goto: waf_evasion}
+      - {when: "differential.ldap_observed == true", goto: ldap_boolean}
+      - {when: "differential.xpath_observed == true", goto: xpath_boolean}
+    reference: ["## Systematic Verification Methodology"]
+
+  - id: waf_evasion
+    table_ref: fingerprints/wafs
+    gate: {require: "waf_family != null or waf_status != 403"}
+    on_fail: next_branch
+    branches:
+      - {when: "waf_status != 403", goto: fingerprint}
+    reference: ["### 3. Autonomous Metis Tool Orchestration & Differential Normalization"]
+
+  - id: ldap_boolean
+    gate: {require: "differential.boolean_confirmed == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "differential.boolean_confirmed == true", goto: blind_inference}
+    reference: ["### 1. LDAP Filter Probing"]
+
+  - id: xpath_boolean
+    gate: {require: "differential.xpath_confirmed == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "differential.xpath_confirmed == true", goto: blind_inference}
+    reference: ["### 2. XPath 1.0 / 2.0 Filter Probing"]
+
+  - id: blind_inference
+    gate: {require: "differential.prefix_inference_worked == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "differential.prefix_inference_worked == true", goto: ladder}
+    reference: ["### 1. LDAP Filter Probing"]
+
+  - id: ladder
+    table_ref: payloads/ldap_ladders
+    gate: {require: "execution_marker_observed == true"}
+    on_fail: next_ladder_rung
+    reference: ["## Systematic Verification Methodology"]
+
+  - id: verify
+    mode: [boolean_differential, attribute_inference, filter_error_shape]
+    gate: {require: "proof_artifact != null"}
+    on_fail: DEMOTE_TO_SUSPECTED_NOT_FILED
+    reference: ["### 3. Autonomous Metis Tool Orchestration & Differential Normalization"]
+
+  - id: impact
+    ladder: [auth_bypass, directory_attribute_enumeration, password_attribute_read]
+    gate: {require: "impact_step != null"}
+    on_fail: FILE_AT_EXECUTION_ONLY
+    reference: ["## High-Probability Surfaces"]
+
+  - id: capture
+    emits_primitive:
+      kind: ldap_injection
+      capabilities_produced: [auth:ldap_bypass, data:ldap:read]
+      next_hop_hints:
+        - "auth:ldap_bypass on the SSO/login filter -> bind as any directory principal -> impact:account_takeover"
+        - "blind attribute inference on mail/description attributes -> data:ldap:read across the directory search"
+      binding: required
+    second_order:
+      question: "which other consumers share this filter builder (password reset, SSO, directory export)?"
+      answered_by: [route, actor]
+    gate: {require: "binding != null and second_order.answered == true"}
+    on_fail: RECORD_AS_NOTE

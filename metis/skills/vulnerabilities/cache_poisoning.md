@@ -2,6 +2,7 @@
 name: cache-poisoning
 description: Web cache poisoning and cache deception — unkeyed input stored for other users, and path confusion that caches private responses
 class: cache_poisoning
+recipe: cache_poisoning
 tier: conditional
 display_name: Web Cache Poisoning & Deception (Unkeyed Input, Path Confusion)
 cwe:

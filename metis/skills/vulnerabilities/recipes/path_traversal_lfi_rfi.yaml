@@ -1,0 +1,134 @@
+# Path Traversal / LFI / RFI — gated recipe (ladder archetype, §4.3-A / §4.4).
+# Opens with where, fingerprints the OS/stack table (Tomcat ..;/, nginx alias,
+# Windows separators, upstream double-decode) before the encoding ladder,
+# verifies content-not-200 with file signatures, and emits file_read_primitive
+# with the lfi_read_signing_keys hop hint at capture.
+class: path_traversal_lfi_rfi
+skill: path_traversal_lfi_rfi
+archetype: ladder
+display_name: Path Traversal & File Inclusion (LFI/RFI, Arbitrary File Read)
+cwe: "22"
+principals: [anonymous, user_a, user_b, admin]
+cost_profile: read
+description: >
+  Prove an out-of-root read by file content signature — never a status code —
+  then climb from disclosure to inclusion and write-to-execution surfaces
+  before filing.
+
+where:
+  - situation: "download, preview, export, and template endpoints carrying file/path/template params"
+    mistake: "the handler joins base + user input without canonicalizing to an allowlisted root"
+    probe: "../../etc/passwd sent with --path-as-is, against a same-endpoint in-root control"
+    kill:
+      mechanism: 'Canonical-path containment: the handler resolves base plus user input to a canonical absolute path (realpath or Path.resolve) and rejects the request when the result is not prefixed by the allowlisted root, or it maps the parameter through an id-to-path table so the filesystem path is not composed from the request.'
+      observation: 'GET of the download or preview endpoint with ../../../../etc/passwd sent raw under --path-as-is returns 400, 403 or 404 with a body that lacks the root:x:0:0 line, while the same endpoint with an in-root name returns 200 with that file''s bytes; the out-of-root response is not a 200 carrying partial file content.'
+      control: 'A handler that joins without canonicalization returns 200 with the root:x:0:0 line for the same raw request, proving the probe transmits the dot segments unmodified and that the denial above is containment.'
+      basis: 'RFC 3986 s5.2.4 Remove Dot Segments; CWE-22'
+  - situation: "a proxy or CDN tier in front of the app (nginx, Tomcat, multi-tier decode)"
+    mistake: "the edge and the backend decode paths differently"
+    probe: "%252e%252e%252f, ..;/ and overlong UTF-8 ..%c0%af variants across both tiers"
+    kill:
+      mechanism: 'Single canonicalization shared by both tiers: the edge decodes percent-encoding once and applies dot-segment removal before routing, and the origin applies the same normalization to the path it receives, so a variant that survives one tier is re-normalized and rejected by the other rather than reaching a resolver in a different form.'
+      observation: 'Each variant (%252e%252e%252f, ..;/, %2e%2e%2f, ..%c0%af) returns 400, 403 or 404 at the edge or at the origin with no root:x:0:0 in the body, and the same requests sent directly to the origin cluster return the same status as through the CDN, so the two tiers agree on the canonical form.'
+      control: 'A tier pair that double-decodes returns 200 with the passwd signature through the CDN while the direct origin returns 404 for the identical request, proving the differential is detectable and that matched statuses above are agreement rather than a WAF blocking the probe at a single point.'
+      basis: 'RFC 3986 s5.2.4 Remove Dot Segments; skill:path_traversal_lfi_rfi.md ''Upstream vs Backend Decoding'' and ''Alias/Root Mismatch'''
+  - situation: "include/require/template resolution driven by user input (theme, lang, template)"
+    mistake: "dynamic inclusion trusts the supplied name"
+    probe: "php://filter/convert.base64-encode/resource=index.php or a benign local include"
+    kill:
+      mechanism: 'Name-to-path indirection for template resolution: the theme, lang or template parameter is matched against a fixed map of known template ids and the include argument becomes the constant path from that map, with a check that the resolved path stays under the templates root and carries the expected extension, so the user string is not used as the include argument.'
+      observation: 'The request with theme=php://filter/convert.base64-encode/resource=index.php returns 200 with an unknown-template error body and no base64 blob decoding to a PHP open tag, and lang=../../../../etc/passwd returns the same error body, while theme=default returns 200 with the rendered page.'
+      control: 'An include that takes the user string returns a base64 body whose decoded first bytes are the PHP open tag (or renders the requested in-root file), proving the probe reaches the include and that the error body above is the map rejecting the name.'
+      basis: 'PHP manual php:// wrapper options table: php://filter is not restricted by allow_url_fopen or allow_url_include (only php://input, php://stdin, php://memory and php://temp are), so containment rests on name-to-path mapping rather than on wrapper availability; skill:path_traversal_lfi_rfi.md ''PHP Wrappers'''
+  - situation: "archive import endpoints (zip/tar/tgz/7z)"
+    mistake: "extraction does not canonicalize member paths before write (zip slip)"
+    probe: "archive with ../ member entries, then read the marker back outside the target directory"
+    kill:
+      mechanism: 'Destination-root canonicalization in the extractor: each archive member is resolved relative to a canonical destination root and refused when the resolved path leaves it, with absolute member paths, .. segments and link members rejected (the Python tarfile data extraction filter implements exactly this).'
+      observation: 'The archive upload returns 2xx but the marker at the escaped path (a read of the parent directory or /tmp/zip-slip-marker.txt) returns 404 or is absent, while the marker inside the extraction directory is present and readable; the response or job log names the rejected members.'
+      control: 'An extractor without the check writes the marker outside the directory and the escaped-path read returns its content, proving the archive member parsed and that the absent marker above is the filter refusing the write.'
+      basis: 'Python docs tarfile extraction filters: since 3.14 the default filter is data, which disallows links to absolute paths or paths outside of the destination; skill:path_traversal_lfi_rfi.md ''Archive Extraction (Zip Slip)'''
+  - situation: "a response that returns 200 for the traversal attempt"
+    mistake: "reporting traversal from the status code alone"
+    probe: "verify_canary_or_math signature check on the body (root:x:0:0 / [extensions])"
+    kill:
+      mechanism: 'Ground-truth content signature match on the response body: the close requires the fetched bytes to match a fixed file signature (the metis validator regex root:[x*!]:0:0: for /etc/passwd, or the [extensions] and [fonts] section headers for win.ini), so a 200 is evidence only when the body is the file and not a page that echoed the path.'
+      observation: 'The probe body matches root:[x*!]:0:0: (or [extensions] for win.ini) and verify_canary_or_math with signature_type=etc_passwd returns is_verified true with the matching artifact; a 200 whose body only repeats the requested path, shows a generic dashboard, or returns an empty body matches no pattern and yields is_verified false.'
+      control: 'The same endpoint reading a known in-root file returns that file''s expected content, and the signature matcher returns true for a fetched /etc/passwd obtained out of band, proving the matcher fires on real file content and that a false verdict here is the body''s fault rather than the regex''s.'
+      basis: 'metis/tools/validators/tools.py:45-52 (_GROUND_TRUTH_SIGNATURES: etc_passwd root:[x*!]:0:0:..., win_ini [extensions]|[fonts]|[mci extensions]); skill:path_traversal_lfi_rfi.md ''### 3. Deterministic File Signature Verification'' (do not report from status codes alone)'
+
+stages:
+  - id: surface
+    gate: {require: "sinks.count >= 1 and situation.matched >= 1"}
+    on_fail: STOP_AND_RECORD_NO_SURFACE
+    reference: ["# Path Traversal / LFI / RFI"]
+
+  - id: fingerprint
+    table_ref: fingerprints/traversal_stacks
+    probes:
+      chars: ['.', '/', '\\', '%', ';', ':']
+    classify_each: [file_content, normalized_root, not_found, error_path_leak, waf_block]
+    gate: {require: "probes.encoding_complete == true"}
+    on_fail: RECORD_INCONCLUSIVE
+    branches:
+      - {when: "waf_status == 403", goto: encoding_ladder}
+      - {when: "differential.file_content == true", goto: ladder}
+      - {when: "differential.normalized == true", goto: os_stack_probe}
+      - {when: "differential.wrapper_accepted == true", goto: wrapper_probe}
+    reference: ["### Capability Probes"]
+
+  - id: os_stack_probe
+    table_ref: fingerprints/traversal_stacks
+    gate: {require: "probes.stack_matrix_complete == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "differential.file_content == true", goto: ladder}
+    reference: ["### Path Traversal Bypasses"]
+
+  - id: encoding_ladder
+    table_ref: payloads/traversal_encodings
+    gate: {require: "probes.encoding_ladder_complete == true"}
+    on_fail: next_ladder_rung
+    branches:
+      - {when: "differential.file_content == true", goto: ladder}
+    reference: ["### 1. Autonomous WAF Evasion Engine"]
+
+  - id: wrapper_probe
+    gate: {require: "differential.wrapper_accepted == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "differential.wrapper_accepted == true", goto: ladder}
+    reference: ["### LFI Wrappers and Techniques"]
+
+  - id: ladder
+    table_ref: payloads/traversal_ladders
+    gate: {require: "execution_marker_observed == true"}
+    on_fail: next_ladder_rung
+    reference: ["## Detection Channels"]
+
+  - id: verify
+    mode: [file_content_signature, etag_differential, oob_callback]
+    gate: {require: "proof_artifact != null"}
+    on_fail: DEMOTE_TO_SUSPECTED_NOT_FILED
+    reference: ["### 3. Deterministic File Signature Verification"]
+
+  - id: impact
+    ladder: [config_secret_read, signing_key_read, log_poisoning_inclusion, zip_slip_write]
+    gate: {require: "impact_step != null"}
+    on_fail: FILE_AT_EXECUTION_ONLY
+    reference: ["## Impact"]
+
+  - id: capture
+    emits_primitive:
+      kind: file_read_primitive
+      capabilities_produced: [file:read]
+      next_hop_hints:
+        - "file:read on signing keys or env dumps satisfies the lfi_read_signing_keys hop -> cred:secret:signing"
+        - "readable logs or sessions combined with an include surface -> exec:rce via log poisoning"
+        - "write-capable path (zip slip) -> file:write -> template/config overwrite"
+      binding: required
+    second_order:
+      question: "which other resolvers consume user paths (template engines, autoloaders, archive extractors)?"
+      answered_by: [route, actor]
+    gate: {require: "binding != null and second_order.answered == true"}
+    on_fail: RECORD_AS_NOTE

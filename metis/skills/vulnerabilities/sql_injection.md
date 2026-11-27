@@ -2,6 +2,7 @@
 name: sql_injection
 description: SQL injection testing covering boolean differential, statistical timing, union extraction, modern ORMs, and WAF evasion
 class: sqli
+recipe: none
 tier: core
 display_name: SQL Injection (SQLi - Blind, Error-based, Time-based, In-band)
 cwe:

@@ -70,7 +70,12 @@ def test_hydrate_from_run_dir_strips_control_chars_from_title(
 
     assert report_state.vulnerability_reports[0]["title"] == "XSS in search form"
     # The markdown on disk holds the raw heading, so resume must rewrite it.
-    assert md_path.read_text(encoding="utf-8").startswith("# XSS in search form\n")
+    # The writer prefixes the report id; what matters is that the control
+    # characters are gone and the normalized title is the heading text.
+    heading = md_path.read_text(encoding="utf-8").splitlines()[0]
+    assert heading.startswith("# ")
+    assert heading.endswith("XSS in search form")
+    assert "\r" not in heading and "\t" not in heading
 
 
 def test_hydrate_names_the_class_a_legacy_record_always_had(

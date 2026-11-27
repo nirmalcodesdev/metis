@@ -1,0 +1,116 @@
+# IDOR/BOLA — gated recipe (workflow archetype, §4.3-B / §4.4).
+# The four-dimensional matrix (id shapes × routes × methods × principals) is
+# the decision layer; the alias route is the classic miss and its own stage.
+class: idor
+skill: idor
+archetype: workflow
+display_name: IDOR / BOLA (Insecure Direct Object Reference)
+cwe: "639"
+principals: [user_a, user_b, admin]
+cost_profile: read
+description: >
+  Prove a cross-principal object access with two identities before any
+  authorization claim (law 3), prove it minimally (one record of our own),
+  and hand tenant:cross to the chain engine at capture.
+
+where:
+  - situation: "an object id appears in a path, body or query"
+    mistake: "the authorization check keys on the id the client supplies, not the session's ownership"
+    probe: "request the object as the stranger principal (user_b) and diff the response"
+    kill:
+      mechanism: 'Session-derived ownership predicate in the data access layer: the query that loads the object includes the authenticated subject or tenant id as a predicate alongside the requested id (owner_id = session subject AND id = requested id), or an explicit ownership check runs before the object is loaded, so the client-supplied id is not the sole key.'
+      observation: 'GET of /api/v1/documents/DOC_1001 with user_b''s session returns 403 or 404 and a body that contains no DOC_1001 title or field values, while the same request with user_a''s session returns 200 with the document body; the 403 body is not the document rendered with empty fields.'
+      control: 'An endpoint that loads by id alone returns 200 with DOC_1001''s title to user_b, proving the request shape reaches the object and that the 403 for user_b reflects the predicate rather than a route that is unavailable to both principals.'
+      basis: 'OWASP API Security Top 10 2023 API1:2023 Broken Object Level Authorization (check that the logged-in user may act on the requested object; comparing the session user id with the id parameter is not sufficient); CWE-639'
+  - situation: "an alias route exists (by-internal, v1/v2, internal/, export, embed)"
+    mistake: "the alias route skips the modern authorization middleware"
+    probe: 'Send the alias-route request with user_b''s session (for example /api/v1/documents/by-internal/DOC_1001, /internal/documents/1001, /export?id=DOC_1001, /embed/DOC_1001), then send the canonical route /api/v1/documents/DOC_1001 with the same user_b session as the paired control, and compare status and body of the two responses before concluding the alias is enforced.'
+    kill:
+      mechanism: 'Route-group authorization inheritance: the alias path is mapped to the same controller and the same authorization middleware or filter chain as the canonical path, so the ownership predicate executes on the alias route instead of being skipped by a separately registered legacy handler.'
+      observation: 'The alias request (for example /api/v1/documents/by-internal/DOC_1001, /internal/documents/1001, /export?id=DOC_1001 or /embed/DOC_1001) with user_b''s session returns the same status and error body as the canonical route with user_b''s session, and user_a''s alias request returns 200 with the same document body the canonical route returns.'
+      control: 'An alias route registered outside the filter returns 200 with DOC_1001''s body for user_b, proving the alias actually resolves to an object handler and that the equal statuses above are enforcement rather than two 404s from a wrong path.'
+      basis: 'skill:idor.md ''## 3. Defense Evasion & Authorization Bypasses'' (legacy body parsers and alternate handlers bypass authorization filters while mutating the database); CWE-639'
+  - situation: "a second id type exists next to the primary (sequential id vs uuid vs internal_id)"
+    mistake: "only the primary type is checked; the alternate type path is not"
+    probe: "convert the id to the alternate type and replay the request as the stranger"
+    kill:
+      mechanism: 'Identifier normalization to a single record before authorization: each accepted id form (numeric id, uuid, internal_id, base64 global id) is decoded and resolved to the same record key, and the ownership predicate is applied to the resolved record rather than to the form that was supplied.'
+      observation: 'Requesting the object through its uuid, internal_id and base64 gid forms with user_b''s session returns the same 403 or 404 status and body as the numeric form, while user_a gets 200 with the same record for each form; the alternate-form response does not contain a different object''s fields.'
+      control: 'An endpoint that applies the predicate only on the numeric path returns 200 with the object for the uuid form under user_b''s session, proving the probe reaches (and the target lacks) the control that would deny a foreign read.'
+      basis: 'skill:idor.md ''### 6. Global Object ID (Relay / Base64 Encodings) Dissection'' (decode and tamper the internal id, then replay across principals); OWASP API1:2023'
+  - situation: "the object is reachable by an unchecked method (GET is blocked, PATCH/POST/DELETE is not)"
+    mistake: "authorization is enforced per-method on some verbs only"
+    probe: "replay the same object with each method as the stranger"
+    kill:
+      mechanism: 'Verb-independent object-level authorization: the ownership check sits in a route guard that runs before the handler for each HTTP method, or inside a shared repository layer that each handler calls, so PATCH, PUT, POST and DELETE are gated by the same predicate as GET.'
+      observation: 'With user_b''s session the object''s GET returns 403, and PATCH, PUT, POST and DELETE on the same object return 403, 404 or 405 rather than 200 or 204; re-reading as user_a shows the title unchanged and the object still present after the DELETE attempt.'
+      control: 'An endpoint that checks ownership only on GET returns 204 for user_b''s PATCH and user_a then reads the mutated title, proving the probe''s non-GET requests reach a mutating handler and that the uniform denial above is authorization.'
+      basis: 'OWASP API1:2023 (each endpoint that receives an object id and performs an action on the object should implement object-level authorization checks); CWE-639'
+  - situation: "a bulk/export/search feature accepts filters that name other principals' objects"
+    mistake: "the filter is trusted and the authorization is applied per-item later (or never)"
+    probe: "filter by the stranger's object id and observe the response shape"
+    kill:
+      mechanism: 'Server-side scope intersection on the filter: the query builder intersects the client-supplied filter with the caller''s tenant and owner scope, so an out-of-scope id is excluded by the predicate instead of being resolved and dropped later by per-item code.'
+      observation: 'The export or search request carrying the victim''s workspace or object id under user_b''s session returns 200 with a result set of zero rows (or an explicit per-id not-permitted error) and no victim field values in the body, while the same request body with user_b''s own id returns the expected rows, so the two responses differ only in the scoped id.'
+      control: 'An export that passes the filter through unscoped returns the victim''s rows with their field values to user_b''s session, proving the filter parameter is honored by the query and that the empty result above is scoping.'
+      basis: 'OWASP API1:2023 (authorization check on the record in each function that uses client input to access a record); skill:idor.md ''### 7. Second-Order IDOR in Async Tasks, Webhooks & Exports'' (bulk export supplied with victim ids)'
+
+stages:
+  - id: surface
+    gate: {require: "sinks.count >= 1 and situation.matched >= 1"}
+    on_fail: STOP_AND_RECORD_NO_SURFACE
+    reference: ["# IDOR (Insecure Direct Object Reference) Playbook"]
+
+  - id: principals
+    gate: {require: "auth_pair.registered == true"}
+    on_fail: switch_principal
+    reference: ["## Two-Principal Discipline"]
+
+  - id: matrix
+    table_ref: objects/id_shapes
+    gate: {require: "differential.complete == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "route_alias.found == true", goto: alias_probe}
+      - {when: "differential.cross_principal_observed == true", goto: verify}
+      - {when: "id_shapes.second_type == true", goto: second_id}
+
+  - id: alias_probe
+    gate: {require: "probes.alias_route_sent == true"}
+    on_fail: narrow_to_route
+    branches:
+      - {when: "differential.cross_principal_observed == true", goto: verify}
+      - {when: "differential.cross_principal_observed == false", goto: matrix}
+
+  - id: second_id
+    gate: {require: "probes.second_id_sent == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "differential.cross_principal_observed == true", goto: verify}
+      - {when: "differential.cross_principal_observed == false", goto: matrix}
+
+  - id: verify
+    mode: [differential_response, state_change, exported_record]
+    gate: {require: "proof_artifact != null"}
+    on_fail: DEMOTE_TO_SUSPECTED_NOT_FILED
+    reference: ["## Verification and Impact"]
+
+  - id: impact
+    ladder: [cross_tenant_read, admin_impersonation, bulk_export]
+    gate: {require: "impact_step != null"}
+    on_fail: FILE_AT_EXECUTION_ONLY
+
+  - id: capture
+    emits_primitive:
+      kind: idor_object_access
+      capabilities_produced: [tenant:cross, data:foreign_tenant]
+      next_hop_hints:
+        - "tenant:cross satisfies the cross_tenant_read objective — plan it"
+        - "objects enumerate sequentially -> data:db:read style enumeration is a separate class, do not dump"
+        - "admin object ids readable -> impact:account_takeover via privileged mutation"
+      binding: required
+    second_order:
+      question: "where else does this object surface (exports, embeds, webhooks, notifications)?"
+      answered_by: [route, actor]
+    gate: {require: "binding != null and second_order.answered == true"}
+    on_fail: RECORD_AS_NOTE

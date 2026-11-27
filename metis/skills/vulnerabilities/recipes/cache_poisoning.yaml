@@ -1,0 +1,112 @@
+# Web Cache Poisoning & Deception — gated recipe (differential archetype, §4.3-C / §4.4).
+# Decision layer (§4.4): unkeyed-input discovery as with/without pairs, per-CDN
+# delimiter and normalization quirks as their own pair rows, a fingerprint gate
+# that an unkeyed input is proven, and two-step verification (poison probe vs
+# clean fetch) before anything is filed.
+class: cache_poisoning
+skill: cache_poisoning
+archetype: differential
+display_name: "Web Cache Poisoning & Deception (Unkeyed Input, Path Confusion)"
+cwe: "444"
+principals: [anonymous, user_a, user_b, admin]
+cost_profile: write
+description: >
+  Prove an unkeyed input with a with/without pair and a clean-fetch
+  verification before claiming poisoning, and prove deception with a
+  dual-principal fetch — self-only impact is never filed.
+
+where:
+  - situation: "a host-like or forwarded header is reflected into a cacheable response"
+    mistake: "the cache key omits the header while the origin reflects it"
+    probe: "inject the canary via X-Forwarded-Host, then fetch the same URL without the header and diff against the pre-poison baseline"
+    kill:
+      mechanism: 'the cache key for the route includes the reflected header (Vary naming it, or a CDN cache rule that lists it in the cache key), so a header-bearing request is stored under a key that a header-free request does not map to'
+      observation: 'the poison request with `X-Forwarded-Host: canary.example` returns `CF-Cache-Status: MISS` and a repeat of the same URL with the same header returns HIT; the header-free fetch of that URL returns HIT or `Age: > 0` with a body byte-identical to the pre-poison baseline and `canary.example` absent; if the poison response itself carries no canary, the origin does not reflect the header and the row closes on non-reflection'
+      control: 'on an unkeyed-header target the header-free fetch returns `CF-Cache-Status: HIT` with `canary.example` present in an absolute URL or link, showing the header-free fetch is able to surface a stored payload'
+      basis: 'Cloudflare docs: CF-Cache-Status values (HIT, MISS, BYPASS, DYNAMIC); RFC 9111 s4.1 (calculating cache keys with Vary)'
+  - situation: "a query parameter is stripped by the cache key but evaluated by the app or client code (utm_source, callback, _, fbclid)"
+    mistake: "the parameter is assumed inert because the CDN does not key on it"
+    probe: "send the with/without-parameter pair and diff the clean fetch for the stored payload"
+    kill:
+      mechanism: 'the CDN cache key for the route includes the query string (the provider default absent a cache rule that strips it), or the origin does not read the parameter server-side'
+      observation: 'the response for `?utm_source=canary123` contains the canary only where the page echoes that parameter; the same path without the parameter returns the baseline body with the canary absent; a second fetch of each URL returns that URL''s own body with no substitution between them'
+      control: 'on an unkeyed-parameter target the without-parameter fetch returns the canary from cache with a HIT status, so the diff is shown able to detect a stored unkeyed payload'
+      basis: 'RFC 9111 s4 (primary cache key is the request method plus target URI); skill:cache_poisoning.md techniques 2 and 6 (unkeyed query parameters)'
+  - situation: "the CDN decides cacheability by static extension while the origin parses delimiters (Spring/Tomcat ;, %00, ..%2f, %23)"
+    mistake: "an authenticated endpoint with a delimiter-plus-extension suffix is cached as a static asset for everyone"
+    probe: "fetch the authenticated endpoint with each delimiter-plus-extension suffix as user_a, then refetch the exact URL as user_b"
+    kill:
+      mechanism: 'the origin''s path parser rejects or 404s the decorated path (delimiter plus static extension) before an authenticated handler runs, and the private response carries `Cache-Control: private`/`no-store` or `Vary: Cookie` so the shared cache refuses to store it'
+      observation: 'user_a''s authenticated fetch of `/api/profile;style.css` returns 200 with user_a''s JSON and `Cache-Control: private` or `CF-Cache-Status: BYPASS`/`DYNAMIC`; user_b''s unauthenticated fetch of the same URL returns 401/403 or the login page, and user_b''s body contains neither user_a''s email nor user_a''s user id'
+      control: 'on a vulnerable origin/CDN pair user_b''s unauthenticated fetch returns user_a''s email with `X-Cache: HIT` or `CF-Cache-Status: HIT`, showing the dual-principal fetch is able to surface a shared private response'
+      basis: 'skill:cache_poisoning.md section 5 dual-principal WCD verification; Cloudflare docs: BYPASS and DYNAMIC are not cache hits'
+  - situation: "duplicate or oddly normalized parameters reach cache and origin (?a=1&a=2, casing, whitespace)"
+    mistake: "cache and origin disagree on which member wins"
+    probe: 'send the duplicate-parameter pair with the payload on the first member, then on the last, and obtain the origin view by adding a random cache-buster parameter (or by requesting the origin address directly) so the cache view and the origin view are distinguishable by the cache-status header before the bodies are diffed'
+    kill:
+      mechanism: 'one canonical duplicate-parameter rule on both sides: the cache keys the literal raw query, or cache and origin resolve the same member, so the two member orders either map to distinct keys or return the same body from one key'
+      observation: 'fetch A (`?a=1&a=<canary>`), then fetch B (`?a=<canary>&a=1`), then re-fetch A: A''s second response is identical to A''s first, B''s response contains no value that A''s response lacks, and each URL reports its own cache status; with a cache that collapses duplicates, repeated fetches of A and B return the same member value'
+      control: 'on a target where the cache collapses duplicates and the origin takes the other member, the B fetch returns A''s cached body with the canary, showing the A/B/A sequence is able to expose cross-member storage'
+      basis: 'target: cache and origin duplicate-parameter resolution differ per deployment, so the A/B/A fetch sequence on this target establishes which rule is in force; skill:cache_poisoning.md'
+  - situation: "a GET request carries a body or override headers (fat GET)"
+    mistake: "the origin serves the body-influenced version while the cache keys only on the URL"
+    probe: "send the body/override pair against the clean GET of the same URL and compare the stored response"
+    kill:
+      mechanism: 'the GET handler reads its parameters from the query string only, so a request body cannot influence the response, and the cache key covers the URL, which is sufficient because body-bearing and bodyless responses are equal'
+      observation: 'GET with body {"lang":"canary123"} and GET without a body return identical bodies (empty diff after normalizing nonces and timestamps) and the same cache status, and the canary appears in neither body'
+      control: 'on a fat-GET-vulnerable target the body-bearing response contains the canary and the following bodyless GET returns it from cache with a HIT, so an empty diff here is shown to mean the body was ignored rather than unread'
+      basis: 'RFC 9110 s9.3.1 (content in GET has no generally defined semantics); skill:cache_poisoning.md technique 3 (fat GET)'
+
+stages:
+  - id: surface
+    gate: {require: "routes.count >= 1 and situation.matched >= 1"}
+    on_fail: STOP_AND_RECORD_NO_SURFACE
+    reference: ["# Web Cache Poisoning & Deception", "## Attack Surface"]
+
+  - id: probes
+    probes:
+      baseline: "read Vary, Cache-Control, Age, X-Cache and CF-Cache-Status before any injection; inputs listed in Vary are keyed"
+      pairs:
+        - {id: unkeyed_header, left: "request with X-Forwarded-Host canary", right: "same URL without the header", oracle: "clean fetch still returns the canary from cache"}
+        - {id: unkeyed_param, left: "request with the unkeyed query-param canary", right: "same URL without the parameter", oracle: "clean fetch still returns the canary from cache"}
+        - {id: delimiter_extension, left: "authenticated URL with a delimiter-plus-extension suffix, fetched as user_a", right: "the exact same URL fetched as user_b", oracle: "user_b receives user_a data on a cache HIT"}
+        - {id: duplicate_param, left: "payload on the first duplicate member", right: "payload on the last duplicate member", oracle: "cache and origin resolve different members"}
+        - {id: fat_get, left: "GET with an override body or headers", right: "clean GET of the same URL", oracle: "stored response differs from the origin-clean response"}
+    classify_each: [keyed, unkeyed_reflected, unkeyed_stored, miss_no_cache, vary_keyed]
+    gate: {require: "profile.cache_present == true and probes.baseline_captured == true and probes.pairs_sent >= 3"}
+    on_fail: RECORD_INCONCLUSIVE
+    branches:
+      - {when: "probes.unkeyed_input_found == true", goto: differential}
+    reference: ["## Techniques"]
+
+  - id: differential
+    gate: {require: "differential.unkeyed_proven == true and differential.verified_two_step == true"}
+    on_fail: DEMOTE_TO_SUSPECTED_NOT_FILED
+    reference: ["## Autonomous Metis Tool Orchestration for Cache Poisoning & Deception"]
+
+  - id: verify
+    mode: [second_ip_fetch, dual_principal_hit, cache_header_evidence]
+    gate: {require: "proof_artifact != null and differential.second_context_fetch == true"}
+    on_fail: DEMOTE_TO_SUSPECTED_NOT_FILED
+    reference: ["## Minimum Proof", "## False Positives"]
+
+  - id: impact
+    ladder: [mass_script_delivery, private_data_exposure_wcd, stored_defacement, cross_account_cache_deception]
+    gate: {require: "impact_step != null"}
+    on_fail: FILE_AT_EXECUTION_ONLY
+    reference: ["## Impact"]
+
+  - id: capture
+    emits_primitive:
+      kind: cache_poisoning
+      capabilities_produced: [cache:poisoned]
+      next_hop_hints:
+        - "cache->xss chain: the poisoned response carrying script is delivered to other users' browsers -> browser:js_exec:stored"
+        - "deception cached a private profile -> pair with identity:user_uuid for cross-account exposure"
+        - "poisoned key on an auth-callback route -> cached auth response -> impact:account_takeover"
+      binding: required
+    second_order:
+      question: "which other cache keys and paths share this poisoning (other extensions, parameters, hosts)?"
+      answered_by: [route, actor]
+    gate: {require: "binding != null and second_order.answered == true"}
+    on_fail: RECORD_AS_NOTE

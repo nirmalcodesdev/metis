@@ -1,0 +1,154 @@
+# SQL Injection — gated recipe (ladder archetype, §4.3-A / §4.4).
+# Opens with where (the hunter's priors as data), fingerprints dialect and WAF
+# (MySQL information_schema/SLEEP, Postgres pg_sleep/COPY TO PROGRAM, MSSQL
+# WAITFOR/xp_cmdshell) before any payload ladder, branches on the oracle that
+# actually responds (boolean vs timing vs error vs union), and emits
+# sqli_endpoint with a data:db:write -> sqli_postgres_rce hop hint at capture.
+class: sql_injection
+skill: sql_injection
+archetype: ladder
+display_name: SQL Injection (Blind, Error-based, Time-based, In-band)
+cwe: "89"
+principals: [anonymous, user_a, user_b, admin]
+cost_profile: read
+description: >
+  Prove the database executed injected logic with a deterministic oracle
+  (3-way boolean differential, statistical timing, or an extracted banner) —
+  never a 500 status — and climb for extraction or RCE escalation before filing.
+
+where:
+  - situation: "dynamic sorting and pagination clauses (order_by, sort, direction, page, limit)"
+    mistake: "the developer believes ORDER BY is unexploitable because UNION and AND/OR fail there"
+    probe: "?sort=(CASE WHEN (1=1) THEN name ELSE id END) against a (1=0) variant and time it"
+    kill:
+      mechanism: 'Sort allowlist: order_by, sort and direction are mapped through a fixed enum to application-owned column names and the literal ASC/DESC, so the parameter is not concatenated as SQL text.'
+      observation: '?sort=(CASE WHEN (1=1) THEN name ELSE id END) returns 400 naming the accepted sort values, or a response byte-identical to ?sort=name; the (1=0) twin behaves identically to the (1=1) twin, and both latencies fall inside the baseline band measured over three repeats.'
+      control: 'A concatenating ORDER BY returns name-ordered rows for the (1=1) variant and id-ordered rows for (1=0), a row-order diff between the two, or ?sort=id;(SELECT pg_sleep(5)) returns in 4.5 seconds or more.'
+      basis: 'OWASP SQL Injection Prevention Cheat Sheet (parameter markers cannot represent identifiers or ASC/DESC; map the request to an application-owned allowlist)'
+  - situation: "JSON and document column queries (Postgres ->>, MySQL JSON_EXTRACT, SQLite json_extract)"
+    mistake: "JSON keys and path operators are concatenated into the query unescaped"
+    probe: "inject a quote and a path operator into the JSON key value and diff against the benign input"
+    kill:
+      mechanism: 'Bound JSON operand: the JSON key or path operand is passed as a bound parameter to ->> or json_extract, or validated against a fixed key allowlist, so a quote in the key cannot close an SQL string literal.'
+      observation: 'A quote and path operator injected into the key (status'' OR ''1''=''1, status#>>''{a}'') returns the same empty result set as a nonexistent key, with no SQLSTATE or syntax-error text in the body, while the benign key returns its rows.'
+      control: 'A concatenated key returns a database syntax error (PostgreSQL ''syntax error at or near'', SQLSTATE 42601) or widens the result set for the injected variant.'
+      basis: 'PostgreSQL docs 9.16 (->> and #>> take text and text[] operands, which bind as parameter values); OWASP SQL Injection Prevention Cheat Sheet'
+  - situation: "an ORM escape hatch or query-builder path (.raw(), $queryRawUnsafe, sequelize.literal, text(f'...'))"
+    mistake: "the complex query drops out of the ORM into raw string interpolation"
+    probe: "send the syntax and delimiter probe set plus a 3-way boolean differential on the raw path"
+    kill:
+      mechanism: 'Bound placeholders on the raw path: the escape hatch uses driver-level binding (Prisma $queryRaw tagged template, $queryRawUnsafe with $1 arguments, SQLAlchemy text() with :params) and places no user string inside the SQL text.'
+      observation: 'The delimiter probe set (single quote, double quote, backtick, backslash, '')) , -- -, /*) returns no database error text; tautology, contradiction and baseline responses are identical after normalizing trace ids and row counts are equal; a payload adding '')'' leaves the row count unchanged.'
+      control: 'A path that interpolates returns the full row set for the tautology and zero rows for the contradiction, or emits a driver error string, so the identical triple above is evidence of binding.'
+      basis: 'Prisma docs: Raw queries ($queryRaw is a tagged template that creates prepared statements; $queryRawUnsafe with user input risks SQL injection)'
+  - situation: "a stored field (profile, company name, address) later consumed by PDF exports, summaries, or batch jobs"
+    mistake: "second-order — the write is parameterized but the background reader concatenates raw"
+    probe: "store a marker payload in the field, trigger the export or report job, observe the reader"
+    kill:
+      mechanism: 'Parameterized reader: the background or export query binds the stored field as a parameter, or renders it as an escaped data cell, so the stored payload stays a literal value when the job reads it.'
+      observation: 'The stored marker (for example MetisCanary''||(SELECT version())||'') appears verbatim in the exported PDF or CSV cell, the job''s row count and status equal the benign run''s, and neither the job log nor the HTTP response carries SQLSTATE or syntax-error text or the database version string.'
+      control: 'A concatenating reader fails the job with a syntax error, or the marker''s subquery output (the version string) appears in the exported cell in place of the literal marker.'
+      basis: 'OWASP SQL Injection Prevention Cheat Sheet (parameter binding applies to data from an HTTP request, another service, or previously stored data); skill:sql_injection.md Section 4 (Second-Order)'
+  - situation: "a login form with a concatenated credential query"
+    mistake: "the auth check is built by string concatenation instead of parameter binding"
+    probe: "admin'-- - and ' OR '1'='1 variants; watch for a minted session"
+    kill:
+      mechanism: 'Bound credential lookup: username and password are both bound as parameters, so the submitted string is compared as a literal value and cannot add a predicate to the query.'
+      observation: 'admin''-- - and '' OR ''1''=''1 each return the same 401 status, error text and body length as a wrong-password attempt with no Set-Cookie, while the valid credential pair on the same endpoint returns 200 with a session cookie.'
+      control: 'A concatenated login returns 200 and a session cookie for admin''-- - with an arbitrary password, while the wrong-password baseline returns 401.'
+      basis: 'OWASP SQL Injection Prevention Cheat Sheet (a tautology input is treated as the literal username to match, not as a condition added to the query)'
+
+stages:
+  - id: surface
+    gate: {require: "sinks.count >= 1 and situation.matched >= 1"}
+    on_fail: STOP_AND_RECORD_NO_SURFACE
+    reference: ["# SQL Injection (SQLi) Specialist Playbook"]
+
+  - id: fingerprint
+    table_ref: fingerprints/sqli_dialects
+    probes:
+      chars: ["'", '"', '`', '\\', ')', '(', '-', '#', '/']
+    classify_each: [db_error, record_drop, string_close, waf_block, no_change]
+    gate: {require: "probes.syntax_complete == true"}
+    on_fail: RECORD_INCONCLUSIVE
+    branches:
+      - {when: "waf_status == 403", goto: waf_evasion}
+      - {when: "differential.boolean_observed == true", goto: boolean_oracle}
+      - {when: "differential.timing_observed == true", goto: timing_oracle}
+      - {when: "differential.error_observed == true", goto: error_oracle}
+      - {when: "differential.union_reflected == true", goto: union_extract}
+    reference: ["## 2. Detection & Validation Methodology"]
+
+  - id: waf_evasion
+    table_ref: fingerprints/wafs
+    gate: {require: "waf_family != null or waf_status != 403"}
+    on_fail: next_branch
+    branches:
+      - {when: "waf_status != 403", goto: fingerprint}
+    reference: ["## 3. Autonomous Metis Tool Orchestration & WAF Evasion"]
+
+  - id: boolean_oracle
+    gate: {require: "differential.boolean_confirmed == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "differential.boolean_confirmed == true", goto: union_extract}
+      - {when: "differential.timing_observed == true", goto: timing_oracle}
+      - {when: "differential.error_observed == true", goto: error_oracle}
+    reference: ["### Step 2: Boolean-Blind 3-Way Differential Verification"]
+
+  - id: timing_oracle
+    gate: {require: "differential.timing_confirmed == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "differential.timing_confirmed == true", goto: union_extract}
+      - {when: "differential.error_observed == true", goto: error_oracle}
+    reference: ["### Step 3: Statistical Time-Based Delay Verification"]
+
+  - id: error_oracle
+    gate: {require: "differential.db_error_captured == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "differential.db_error_captured == true", goto: union_extract}
+    reference: ["### Step 1: Syntax & Delimiter Probing"]
+
+  - id: union_extract
+    gate: {require: "differential.banner_extracted == true"}
+    on_fail: next_branch
+    branches:
+      - {when: "differential.banner_extracted == true", goto: ladder}
+      - {when: "differential.boolean_confirmed == true", goto: ladder}
+      - {when: "differential.timing_confirmed == true", goto: ladder}
+    reference: ["### Step 4: UNION-Based Data Extraction"]
+
+  - id: ladder
+    table_ref: payloads/sqli_ladders
+    gate: {require: "execution_marker_observed == true"}
+    on_fail: next_ladder_rung
+    reference: ["## 1. Attack Surface & Modern SQL Injection Vectors"]
+
+  - id: verify
+    mode: [boolean_differential, timing_differential, db_banner, oob_callback]
+    gate: {require: "proof_artifact != null"}
+    on_fail: DEMOTE_TO_SUSPECTED_NOT_FILED
+    reference: ["## 5. Verification Checklist Before Reporting"]
+
+  - id: impact
+    ladder: [auth_bypass, admin_session_token_extraction, db_write_to_rce]
+    gate: {require: "impact_step != null"}
+    on_fail: FILE_AT_EXECUTION_ONLY
+    reference: ["## 4. Exploitation & High-Impact Chaining"]
+
+  - id: capture
+    emits_primitive:
+      kind: sqli_endpoint
+      capabilities_produced: [data:db:read]
+      next_hop_hints:
+        - "data:db:write via Postgres COPY TO PROGRAM, MSSQL xp_cmdshell, or MySQL INTO OUTFILE satisfies the sqli_postgres_rce hop -> exec:rce"
+        - "extracted password-reset hashes or session tokens -> cred:token:user -> impact:account_takeover"
+        - "login-sink injection -> auth bypass -> auth:admin"
+      binding: required
+    second_order:
+      question: "where else does this value sink (second-order stores, exports, background jobs)?"
+      answered_by: [route, actor]
+    gate: {require: "binding != null and second_order.answered == true"}
+    on_fail: RECORD_AS_NOTE

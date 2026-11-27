@@ -1,0 +1,264 @@
+{
+ "_note": "Where each kill's basis came from. researcher:outN = written by a delegated fact-check child; orchestrator:target-rebase = re-based on this target's observed behavior because no standard governs the claim; orchestrator:pre-existing = already carried a primary reference before this pass. Kind is the basis grade from metis/skills/recipes/basis.py.",
+ "counts": {
+  "researcher": 18,
+  "target_rebased": 17,
+  "pre_existing": 149
+ },
+ "classes": {
+  "account_takeover": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | researcher:out3",
+   "4": "primary | orchestrator:pre-existing",
+   "5": "primary | orchestrator:pre-existing"
+  },
+  "agentic_system_security": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "target | researcher:out1",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | orchestrator:pre-existing"
+  },
+  "argument_injection": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | orchestrator:pre-existing"
+  },
+  "authentication_jwt": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | researcher:out2"
+  },
+  "broken_function_level_authorization": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "target | researcher:out2",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "target | orchestrator:target-rebase",
+   "5": "target | researcher:out1"
+  },
+  "business_logic": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "target | orchestrator:target-rebase",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "target | orchestrator:target-rebase",
+   "4": "primary | orchestrator:pre-existing",
+   "5": "target | orchestrator:target-rebase"
+  },
+  "cache_poisoning": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "target | orchestrator:target-rebase",
+   "4": "primary | orchestrator:pre-existing"
+  },
+  "cors_misconfiguration": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | researcher:out1",
+   "4": "primary | orchestrator:pre-existing"
+  },
+  "csrf": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | orchestrator:pre-existing",
+   "5": "primary | orchestrator:pre-existing"
+  },
+  "header_injection": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | orchestrator:pre-existing"
+  },
+  "host_header": {
+   "0": "target | orchestrator:target-rebase",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "target | orchestrator:target-rebase"
+  },
+  "http_request_smuggling": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | researcher:out2",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | orchestrator:pre-existing"
+  },
+  "idor": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | orchestrator:pre-existing"
+  },
+  "information_disclosure": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "target | orchestrator:target-rebase",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "target | orchestrator:target-rebase"
+  },
+  "insecure_deserialization": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | orchestrator:pre-existing"
+  },
+  "insecure_file_uploads": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | orchestrator:pre-existing",
+   "5": "primary | orchestrator:pre-existing"
+  },
+  "ldap_xpath_injection": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "target | orchestrator:target-rebase"
+  },
+  "llm_prompt_injection": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | orchestrator:pre-existing"
+  },
+  "mass_assignment": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | researcher:out1",
+   "2": "primary | researcher:out3",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | researcher:out2",
+   "5": "primary | orchestrator:pre-existing"
+  },
+  "mfa_bypass": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | orchestrator:pre-existing",
+   "5": "primary | orchestrator:pre-existing"
+  },
+  "nosql_injection": {
+   "0": "target | orchestrator:target-rebase",
+   "1": "target | orchestrator:target-rebase",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | researcher:out3"
+  },
+  "open_redirect": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | orchestrator:pre-existing"
+  },
+  "path_traversal_lfi_rfi": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | orchestrator:pre-existing"
+  },
+  "prototype_pollution": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | researcher:out3",
+   "2": "primary | researcher:out2",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | orchestrator:pre-existing"
+  },
+  "race_conditions": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | orchestrator:pre-existing"
+  },
+  "rce": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "target | orchestrator:target-rebase",
+   "3": "target | orchestrator:target-rebase",
+   "4": "primary | orchestrator:pre-existing"
+  },
+  "semantic_confusion": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "target | researcher:out3",
+   "4": "primary | orchestrator:pre-existing",
+   "5": "target | orchestrator:target-rebase"
+  },
+  "shadow_api": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "target | orchestrator:target-rebase",
+   "2": "target | researcher:out3",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "target | orchestrator:target-rebase",
+   "5": "target | researcher:out1"
+  },
+  "sql_injection": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | orchestrator:pre-existing"
+  },
+  "ssrf": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | orchestrator:pre-existing"
+  },
+  "ssti": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | orchestrator:pre-existing"
+  },
+  "subdomain_takeover": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | researcher:out1",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | orchestrator:pre-existing"
+  },
+  "weak_password_detection": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | orchestrator:pre-existing",
+   "5": "primary | orchestrator:pre-existing"
+  },
+  "xss": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | orchestrator:pre-existing",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | orchestrator:pre-existing"
+  },
+  "xxe": {
+   "0": "primary | orchestrator:pre-existing",
+   "1": "primary | orchestrator:pre-existing",
+   "2": "primary | researcher:out2",
+   "3": "primary | orchestrator:pre-existing",
+   "4": "primary | orchestrator:pre-existing"
+  }
+ }
+}

@@ -2,6 +2,7 @@
 name: llm-prompt-injection
 description: Deep testing for OWASP LLM01:2026 prompt injection in LLM, RAG, multimodal, memory, and tool-using applications, including direct/indirect injection, jailbreaks, instruction smuggling, and downstream impact validation. Use llm_applications for full OWASP 2026 LLM01-LLM10 coverage.
 class: llm_prompt_injection
+recipe: llm_prompt_injection
 tier: conditional
 display_name: LLM Prompt Injection (Direct & Indirect Instruction Injection)
 cwe:
