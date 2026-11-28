@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -222,6 +223,11 @@ class RunManager:
                 stdout=log_handle,
                 stderr=subprocess.STDOUT,
             )
+            # A stop that lands between create() and this line would otherwise
+            # leave an orphan worker writing into a directory we are deleting.
+            if run.status == "stopped":
+                _terminate(run.process)
+                return
             port = self._wait_ready(run, ready_path)
             connection = socket.create_connection(("127.0.0.1", port), timeout=15.0)
             connection.sendall(token.encode("ascii"))
@@ -246,6 +252,8 @@ class RunManager:
     def _wait_ready(self, run: Run, ready_path: Path) -> int:
         deadline = time.monotonic() + self._ready_timeout
         while time.monotonic() < deadline:
+            if run.status == "stopped":
+                raise RunError("run was stopped before its worker became ready")
             process = run.process
             if process is not None and process.poll() is not None:
                 raise RunError(
@@ -276,6 +284,40 @@ class RunManager:
             return client.command(message_type, payload or {})
         except (CommandError, ProtocolError) as exc:
             raise RunError(str(exc)) from exc
+
+    def remove(self, run_id: str) -> None:
+        """Stop the worker, forget the run, and delete its directory.
+
+        This is the hard delete the operator asked for: afterwards nothing of the
+        run survives on this instance. Deletion is verified — a worker still
+        holding its log open on Windows must fail loudly, not look successful.
+        """
+        run = self.get(run_id)
+        if run.status in _ACTIVE:
+            self.stop(run_id)
+        if not self._remove_tree(run.workdir):
+            raise RunError(
+                "run stopped, but its directory is still locked by the worker; retry in a moment"
+            )
+        with self._lock:
+            self._runs.pop(run.id, None)
+
+    @staticmethod
+    def _remove_tree(path: Path, attempts: int = 6) -> bool:
+        last: OSError | None = None
+        for attempt in range(attempts):
+            try:
+                shutil.rmtree(path)
+            except FileNotFoundError:
+                return True
+            except OSError as exc:
+                last = exc
+                time.sleep(0.15 * (attempt + 1))
+            else:
+                return True
+        if path.exists():
+            raise RunError(f"could not delete {path}: {last}")
+        return True
 
     def stop(self, run_id: str) -> None:
         run = self.get(run_id)

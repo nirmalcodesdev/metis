@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Activity, LogOut, Menu, Plus, Settings2, ShieldCheck, X } from "lucide-react";
+import { Activity, LogOut, Menu, Plus, Settings2, ShieldCheck, Users, X } from "lucide-react";
 import {
   createEngagement,
   fetchEngagements,
@@ -18,6 +18,7 @@ import {
 import { EngagementRail } from "./components/EngagementRail";
 import { FindingsBoard } from "./components/FindingsBoard";
 import Settings from "./pages/Settings";
+import Admin from "./pages/Admin";
 import RunPage from "./run";
 
 const ACTIVE = new Set(["starting", "running"]);
@@ -409,6 +410,12 @@ function Console({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
           </nav>
           <div className="mt-auto border-t border-[var(--color-line)] p-3">
             <a
+              href="/admin"
+              className="mb-1 flex items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-[var(--color-muted)] hover:bg-white/[0.04]"
+            >
+              <Users size={13} /> Team
+            </a>
+            <a
               href="/settings"
               className="mb-2 flex items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-[var(--color-muted)] hover:bg-white/[0.04]"
             >
@@ -495,5 +502,6 @@ export default function App() {
   const match = /^\/runs\/([A-Za-z0-9]+)/.exec(window.location.pathname);
   if (match) return <RunPage me={me} runId={match[1]} />;
   if (window.location.pathname === "/settings") return <Settings me={me} />;
+  if (window.location.pathname === "/admin") return <Admin me={me} />;
   return <Console me={me} onSignedOut={() => setMe(null)} />;
 }

@@ -159,6 +159,93 @@ export async function stopRun(csrf: string, id: string): Promise<void> {
   );
 }
 
+export async function deleteRun(csrf: string, id: string): Promise<void> {
+  await json(
+    await fetch(`/api/runs/${id}/delete`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "X-CSRF-Token": csrf },
+    })
+  );
+}
+
+export interface Account {
+  id: string;
+  email: string;
+  display_name: string;
+  role: string;
+  is_active: boolean;
+  created_at: string;
+  last_login_at: string | null;
+}
+
+export interface AuditEntry {
+  at: string;
+  actor: string | null;
+  action: string;
+  object_type: string | null;
+  object_id: string | null;
+  ip: string | null;
+  outcome: string;
+  detail: string | null;
+}
+
+export async function fetchAccounts(): Promise<Account[]> {
+  const payload = await json<{ users: Account[] }>(
+    await fetch("/api/users", { credentials: "include" })
+  );
+  return payload.users;
+}
+
+export async function createAccount(
+  csrf: string,
+  input: { email: string; role: string; display_name: string }
+): Promise<{ id: string; email: string; role: string; password: string }> {
+  return json(
+    await fetch("/api/users", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify(input),
+    })
+  );
+}
+
+export async function updateAccount(
+  csrf: string,
+  id: string,
+  input: { role?: string; is_active?: boolean }
+): Promise<void> {
+  await json(
+    await fetch(`/api/users/${id}/update`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify(input),
+    })
+  );
+}
+
+export async function resetAccountPassword(
+  csrf: string,
+  id: string
+): Promise<{ password: string }> {
+  return json(
+    await fetch(`/api/users/${id}/password`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "X-CSRF-Token": csrf },
+    })
+  );
+}
+
+export async function fetchAudit(limit = 100): Promise<AuditEntry[]> {
+  const payload = await json<{ entries: AuditEntry[] }>(
+    await fetch(`/api/audit?limit=${limit}`, { credentials: "include" })
+  );
+  return payload.entries;
+}
+
 export async function fetchProfiles(): Promise<Profile[]> {
   const payload = await json<{ profiles: Profile[]; kinds: ProfileKind[] }>(
     await fetch("/api/profiles", { credentials: "include" })

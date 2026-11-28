@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, GitBranch, Square, X } from "lucide-react";
-import { sendCommand, stopRun, type Me } from "./api";
+import { ArrowLeft, Download, GitBranch, Square, Trash2, X } from "lucide-react";
+import { deleteRun, sendCommand, stopRun, type Me } from "./api";
 import { useRunStream } from "./hooks/useRunStream";
 import { AgentTree } from "./components/chat/AgentTree";
 import { Composer } from "./components/chat/Composer";
@@ -12,6 +12,7 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
   const [drawer, setDrawer] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [gone, setGone] = useState(false);
 
   const agents = run?.agents ?? [];
   const rootId = useMemo(
@@ -98,6 +99,35 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
               <Square size={13} />
             </button>
           )}
+          <a
+            href={`/api/runs/${runId}/export`}
+            className="grid h-8 w-8 place-items-center rounded-md text-[var(--color-muted)] hover:bg-white/5 hover:text-white"
+            aria-label="Export run"
+            title="Download the run directory as a zip"
+          >
+            <Download size={14} />
+          </a>
+          <button
+            className="grid h-8 w-8 place-items-center rounded-md text-[var(--color-muted)] hover:bg-red-500/10 hover:text-red-300"
+            aria-label="Delete run"
+            disabled={busy || gone}
+            onClick={async () => {
+              if (!window.confirm("Delete this run and its artifacts? This cannot be undone."))
+                return;
+              setBusy(true);
+              try {
+                await deleteRun(me.csrf, runId);
+                setGone(true);
+                window.location.href = "/";
+              } catch (exception) {
+                setError(exception instanceof Error ? exception.message : "Delete failed.");
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <Trash2 size={14} />
+          </button>
         </div>
       </header>
 

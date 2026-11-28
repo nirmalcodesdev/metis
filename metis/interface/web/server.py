@@ -8,6 +8,7 @@ pages, not the routes under ``/api``.
 from __future__ import annotations
 
 import html
+import io
 import json
 import logging
 import mimetypes
@@ -19,7 +20,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlsplit
+from zipfile import ZIP_DEFLATED, ZipFile
 
+from metis.interface.web.accounts import (
+    AccountError,
+    add_account,
+    can,
+    list_accounts,
+    recent_audit,
+    reset_password,
+    update_account,
+)
 from metis.interface.web.auth import (
     AuthError,
     LoginThrottle,
@@ -196,7 +207,7 @@ class _Handler(BaseHTTPRequestHandler):
         elif path.startswith("/assets/"):
             if not self._serve_static(path.lstrip("/")):
                 self._respond_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
-        elif path.startswith("/runs/") or path == "/settings":
+        elif path.startswith("/runs/") or path in {"/settings", "/admin"}:
             if not self._serve_static("index.html"):
                 self._respond_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
         elif path == "/api/csrf":
@@ -219,6 +230,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._api_profiles()
         elif path == "/api/env":
             self._api_env()
+        elif path == "/api/users":
+            self._api_users()
+        elif path == "/api/audit":
+            self._api_audit()
         elif path.startswith("/api/engagements/"):
             self._api_engagement_path(path)
         elif path.startswith("/api/runs/"):
@@ -243,6 +258,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._api_create_profile()
         elif path.startswith("/api/profiles/"):
             self._api_profile_action(path)
+        elif path == "/api/users":
+            self._api_create_user()
+        elif path.startswith("/api/users/"):
+            self._api_user_action(path)
         elif path.startswith("/api/engagements/"):
             self._api_engagement_action(path)
         elif path.startswith("/api/runs/"):
@@ -448,9 +467,8 @@ class _Handler(BaseHTTPRequestHandler):
         self._respond_json(HTTPStatus.OK, {"engagements": records})
 
     def _api_create_engagement(self) -> None:
-        session = self._session()
+        session = self._authorize("engagement:write")
         if session is None:
-            self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
             return
         if not self._csrf_ok(session[1]):
             self._respond_json(HTTPStatus.FORBIDDEN, {"error": "invalid_csrf"})
@@ -493,6 +511,133 @@ class _Handler(BaseHTTPRequestHandler):
             self._respond_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
             return
         self._respond_json(HTTPStatus.OK, engagement.as_dict())
+
+    # -- accounts and audit ----------------------------------------------
+
+    def _api_users(self) -> None:
+        if self._authorize("user:read") is None:
+            return
+        with self._database() as connection:
+            accounts = [
+                {
+                    "id": account.id,
+                    "email": account.email,
+                    "display_name": account.display_name,
+                    "role": account.role,
+                    "is_active": account.is_active,
+                    "created_at": account.created_at,
+                    "last_login_at": account.last_login_at,
+                }
+                for account in list_accounts(connection)
+            ]
+        self._respond_json(HTTPStatus.OK, {"users": accounts})
+
+    def _api_create_user(self) -> None:
+        session = self._authorize("user:write")
+        if session is None:
+            return
+        if not self._csrf_ok(session[1]):
+            self._respond_json(HTTPStatus.FORBIDDEN, {"error": "invalid_csrf"})
+            return
+        body = self._read_json()
+        try:
+            with self._database() as connection:
+                account, password = add_account(
+                    connection,
+                    email=body.get("email"),
+                    role=body.get("role"),
+                    display_name=body.get("display_name", ""),
+                )
+                audit(
+                    connection,
+                    action="user.create",
+                    outcome="ok",
+                    actor=session[0],
+                    object_type="user",
+                    object_id=account.id,
+                    detail=f"role={account.role}",
+                )
+        except AccountError as exc:
+            self._respond_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+        self._respond_json(
+            HTTPStatus.CREATED,
+            {
+                "id": account.id,
+                "email": account.email,
+                "role": account.role,
+                "password": password,
+            },
+        )
+
+    def _api_user_action(self, path: str) -> None:
+        session = self._authorize("user:write")
+        if session is None:
+            return
+        if not self._csrf_ok(session[1]):
+            self._respond_json(HTTPStatus.FORBIDDEN, {"error": "invalid_csrf"})
+            return
+        parts = [part for part in path.split("/") if part]
+        if len(parts) != 4:
+            self._respond_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+            return
+        user_id, action = parts[2], parts[3]
+        body = self._read_json()
+        try:
+            if action == "update":
+                with self._database() as connection:
+                    account = update_account(
+                        connection,
+                        user_id,
+                        role=body.get("role"),
+                        is_active=body.get("is_active"),
+                        display_name=body.get("display_name"),
+                    )
+                    audit(
+                        connection,
+                        action="user.update",
+                        outcome="ok",
+                        actor=session[0],
+                        object_type="user",
+                        object_id=account.id,
+                        detail=f"role={account.role} active={account.is_active}",
+                    )
+                self._respond_json(
+                    HTTPStatus.OK,
+                    {"id": account.id, "role": account.role, "is_active": account.is_active},
+                )
+                return
+            if action == "password":
+                with self._database() as connection:
+                    password = reset_password(connection, user_id)
+                    audit(
+                        connection,
+                        action="user.password_reset",
+                        outcome="ok",
+                        actor=session[0],
+                        object_type="user",
+                        object_id=user_id,
+                    )
+                self._respond_json(HTTPStatus.OK, {"password": password})
+                return
+        except AccountError as exc:
+            message = str(exc)
+            status = HTTPStatus.NOT_FOUND if "not found" in message else HTTPStatus.BAD_REQUEST
+            self._respond_json(status, {"error": message})
+            return
+        self._respond_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+
+    def _api_audit(self) -> None:
+        if self._authorize("audit:read") is None:
+            return
+        query = parse_qs(urlsplit(self.path).query)
+        try:
+            limit = int((query.get("limit") or ["100"])[0])
+        except ValueError:
+            limit = 100
+        with self._database() as connection:
+            entries = recent_audit(connection, limit=limit)
+        self._respond_json(HTTPStatus.OK, {"entries": entries})
 
     # -- environment lock ------------------------------------------------
 
@@ -565,9 +710,8 @@ class _Handler(BaseHTTPRequestHandler):
         self._respond_json(HTTPStatus.OK, {"profiles": records, "kinds": list(KINDS)})
 
     def _api_create_profile(self) -> None:
-        session = self._session()
+        session = self._authorize("profile:write")
         if session is None:
-            self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
             return
         if not self._csrf_ok(session[1]):
             self._respond_json(HTTPStatus.FORBIDDEN, {"error": "invalid_csrf"})
@@ -590,9 +734,8 @@ class _Handler(BaseHTTPRequestHandler):
         self._respond_json(HTTPStatus.CREATED, public(profile))
 
     def _api_profile_action(self, path: str) -> None:  # noqa: PLR0911 - one branch per verb
-        session = self._session()
+        session = self._authorize("profile:write")
         if session is None:
-            self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
             return
         if not self._csrf_ok(session[1]):
             self._respond_json(HTTPStatus.FORBIDDEN, {"error": "invalid_csrf"})
@@ -692,9 +835,8 @@ class _Handler(BaseHTTPRequestHandler):
         return {"findings": findings, "counts": counts, "runs": per_run}
 
     def _api_engagement_action(self, path: str) -> None:
-        session = self._session()
+        session = self._authorize("engagement:write")
         if session is None:
-            self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
             return
         if not self._csrf_ok(session[1]):
             self._respond_json(HTTPStatus.FORBIDDEN, {"error": "invalid_csrf"})
@@ -744,15 +886,57 @@ class _Handler(BaseHTTPRequestHandler):
                 self._respond_json(HTTPStatus.OK, self.server.runs.snapshot(run_id))
             elif len(parts) == 4 and parts[3] == "stream":
                 self._stream_run(run_id)
+            elif len(parts) == 4 and parts[3] == "export":
+                self._export_run(run_id)
             else:
                 self._respond_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
         except RunError as exc:
             self._respond_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
 
-    def _api_create_run(self) -> None:  # noqa: PLR0911 - each branch is a distinct 4xx
+    def _authorize(self, permission: str) -> tuple[User, str] | None:
+        """Session plus permission, responding 401/403 itself on failure."""
         session = self._session()
         if session is None:
             self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
+            return None
+        if not can(session[0], permission):
+            self._respond_json(
+                HTTPStatus.FORBIDDEN,
+                {"error": f"{session[0].role} may not {permission}"},
+            )
+            return None
+        return session
+
+    def _export_run(self, run_id: str) -> None:
+        """Stream the run directory as a zip; artifacts belong to the operator."""
+        if self._authorize("data:export") is None:
+            return
+        try:
+            run = self.server.runs.get(run_id)
+        except RunError as exc:
+            self._respond_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            return
+        buffer = io.BytesIO()
+        with ZipFile(buffer, "w", ZIP_DEFLATED) as archive:
+            for path in sorted(run.workdir.rglob("*")):
+                if not path.is_file():
+                    continue
+                # Transport files are not evidence and must not ship.
+                if path.name in {".worker-ready.json", ".worker-token"}:
+                    continue
+                archive.write(path, path.relative_to(run.workdir).as_posix())
+        payload = buffer.getvalue()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Content-Disposition", f'attachment; filename="metis-run-{run.id}.zip"')
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _api_create_run(self) -> None:  # noqa: PLR0911 - each branch is a distinct 4xx
+        session = self._authorize("run:write")
+        if session is None:
             return
         if not self._csrf_ok(session[1]):
             self._respond_json(HTTPStatus.FORBIDDEN, {"error": "invalid_csrf"})
@@ -821,9 +1005,8 @@ class _Handler(BaseHTTPRequestHandler):
         return env
 
     def _api_run_action(self, path: str) -> None:
-        session = self._session()
+        session = self._authorize("run:write")
         if session is None:
-            self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
             return
         if not self._csrf_ok(session[1]):
             self._respond_json(HTTPStatus.FORBIDDEN, {"error": "invalid_csrf"})
@@ -849,6 +1032,21 @@ class _Handler(BaseHTTPRequestHandler):
             elif action == "stop":
                 self.server.runs.stop(run_id)
                 self._respond_json(HTTPStatus.OK, {"ok": True})
+            elif action == "delete":
+                if self._authorize("data:delete") is None:
+                    return
+                self.server.runs.remove(run_id)
+                with self._database() as connection:
+                    connection.execute("DELETE FROM run_links WHERE run_id = ?", (run_id,))
+                    audit(
+                        connection,
+                        action="run.delete",
+                        outcome="ok",
+                        actor=session[0],
+                        object_type="run",
+                        object_id=run_id,
+                    )
+                self._respond_json(HTTPStatus.OK, {"deleted": run_id})
             else:
                 self._respond_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
         except RunError as exc:
