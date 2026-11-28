@@ -195,6 +195,33 @@ export async function updateProfile(
   );
 }
 
+export interface EnvEntry {
+  name: string;
+  source: "profile" | "gateway" | "unset";
+  secret: boolean;
+  preview: string;
+}
+
+export async function fetchEnv(): Promise<EnvEntry[]> {
+  const payload = await json<{ entries: EnvEntry[] }>(
+    await fetch("/api/env", { credentials: "include" })
+  );
+  return payload.entries;
+}
+
+export async function testProfile(
+  csrf: string,
+  id: string
+): Promise<{ ok: boolean; detail: string }> {
+  return json<{ ok: boolean; detail: string }>(
+    await fetch(`/api/profiles/${id}/test`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "X-CSRF-Token": csrf },
+    })
+  );
+}
+
 export async function deleteProfile(csrf: string, id: string): Promise<void> {
   await json(
     await fetch(`/api/profiles/${id}/delete`, {

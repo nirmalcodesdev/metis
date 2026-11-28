@@ -11,6 +11,7 @@ import html
 import json
 import logging
 import mimetypes
+import os
 from contextlib import contextmanager
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
@@ -43,6 +44,7 @@ from metis.interface.web.engagements import (
     run_engagements,
     update_engagement,
 )
+from metis.interface.web.probe import probe_profile
 from metis.interface.web.profiles import (
     KINDS,
     ProfileError,
@@ -215,6 +217,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._api_all_findings()
         elif path == "/api/profiles":
             self._api_profiles()
+        elif path == "/api/env":
+            self._api_env()
         elif path.startswith("/api/engagements/"):
             self._api_engagement_path(path)
         elif path.startswith("/api/runs/"):
@@ -490,6 +494,64 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._respond_json(HTTPStatus.OK, engagement.as_dict())
 
+    # -- environment lock ------------------------------------------------
+
+    _ENV_NAMES: tuple[str, ...] = (
+        "METIS_LLM",
+        "LLM_API_KEY",
+        "LLM_API_BASE",
+        "METIS_PROXY_ENABLED",
+        "METIS_PROXY_SERVER",
+        "METIS_MAIL_USER_A_EMAIL",
+        "METIS_MAIL_USER_A_PASSWORD",
+        "METIS_MAIL_USER_B_EMAIL",
+        "METIS_MAIL_USER_B_PASSWORD",
+        "METIS_MAIL_USER_C_EMAIL",
+        "METIS_MAIL_USER_C_PASSWORD",
+    )
+
+    def _api_env(self) -> None:
+        """What a new scan inherits, and from where.
+
+        Profiles win over the gateway environment because they are what the run
+        actually receives; the panel exists so that precedence is visible
+        instead of guessed.
+        """
+        if self._session() is None:
+            self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
+            return
+        from_profile: dict[str, str] = {}
+        try:
+            with self._database() as connection:
+                for kind in KINDS:
+                    profile = default_profile(connection, self.server.data_dir, kind)
+                    if profile is not None:
+                        from_profile.update(profile_env(profile.kind, profile.fields))
+        except (ProfileError, ValueError):
+            from_profile = {}
+        gateway = os.environ
+        entries = []
+        for name in self._ENV_NAMES:
+            if name in from_profile:
+                source = "profile"
+            elif gateway.get(name):
+                source = "gateway"
+            else:
+                source = "unset"
+            secret = "KEY" in name or "PASSWORD" in name
+            value = from_profile.get(name) or gateway.get(name) or ""
+            entries.append(
+                {
+                    "name": name,
+                    "source": source,
+                    "secret": secret,
+                    "preview": (f"••••{value[-4:]}" if secret and len(value) > 4 else value)
+                    if secret
+                    else value,
+                }
+            )
+        self._respond_json(HTTPStatus.OK, {"entries": entries})
+
     # -- profiles --------------------------------------------------------
 
     def _api_profiles(self) -> None:
@@ -498,8 +560,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         with self._database() as connection:
             records = [
-                public(profile)
-                for profile in list_profiles(connection, self.server.data_dir)
+                public(profile) for profile in list_profiles(connection, self.server.data_dir)
             ]
         self._respond_json(HTTPStatus.OK, {"profiles": records, "kinds": list(KINDS)})
 
@@ -528,7 +589,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._respond_json(HTTPStatus.CREATED, public(profile))
 
-    def _api_profile_action(self, path: str) -> None:
+    def _api_profile_action(self, path: str) -> None:  # noqa: PLR0911 - one branch per verb
         session = self._session()
         if session is None:
             self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
@@ -559,6 +620,12 @@ class _Handler(BaseHTTPRequestHandler):
                 with self._database() as connection:
                     delete_profile(connection, self.server.data_dir, profile_id)
                 self._respond_json(HTTPStatus.OK, {"deleted": profile_id})
+                return
+            if action == "test":
+                with self._database() as connection:
+                    profile = get_profile(connection, self.server.data_dir, profile_id)
+                result = probe_profile(profile.kind, profile.fields)
+                self._respond_json(HTTPStatus.OK, {"ok": result.ok, "detail": result.detail})
                 return
         except ProfileError as exc:
             message = str(exc)

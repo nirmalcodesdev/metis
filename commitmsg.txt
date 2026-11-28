@@ -1,0 +1,24 @@
+settings: real connection probes and an environment lock panel
+
+Finishes Phase D with the two pieces that decide whether a profile is
+trustworthy.
+
+Probes: POST /api/profiles/{id}/test talks to the actual service.
+- LLM: GET {api_base or api.openai.com/v1}/models with the stored key.
+  200 passes, 401/403 is reported as "rejected the key", other codes are
+  reported verbatim.
+- Proxy: TCP connect to host:port. It says "accepted", not "working proxy".
+- Mailbox: real IMAP4_SSL login, distinguishing rejected credentials from an
+  unreachable host.
+An unknown kind fails rather than passing, and every result quotes what was
+observed — a button that always says "looks fine" is worse than no button.
+
+Env lock: GET /api/env lists the variables a new scan will receive, marking
+each as coming from a profile, from the gateway, or unset, with secrets
+masked. Profiles win over the gateway environment, and the panel makes that
+precedence visible instead of leaving it to trust.
+
+Tests: 6 probe cases against real local sockets and a fake /models endpoint
+(including the wrong-key and closed-port paths), so the probe logic is
+exercised end to end rather than mocked. 64 backend tests, 30 Playwright
+specs including a probe that must report "cannot reach" for a dead port.

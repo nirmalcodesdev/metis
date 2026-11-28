@@ -3,25 +3,36 @@ import { ArrowLeft, Plus, Star, Trash2 } from "lucide-react";
 import {
   createProfile,
   deleteProfile,
+  fetchEnv,
   fetchProfiles,
+  testProfile,
   updateProfile,
+  type EnvEntry,
   type Me,
   type Profile,
   type ProfileKind,
 } from "../api";
 import { ProfileForm } from "../components/settings/ProfileForm";
+import { EnvPanel } from "../components/settings/EnvPanel";
 import { FIELD_SPECS, KIND_HINT, KIND_LABEL } from "../components/settings/specs";
 
 const KINDS: ProfileKind[] = ["llm", "proxy", "mailbox"];
 
 export default function Settings({ me }: { me: Me }) {
   const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [env, setEnv] = useState<EnvEntry[]>([]);
+  const [envError, setEnvError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<ProfileKind | null>(null);
+  const [probes, setProbes] = useState<Record<string, { ok: boolean; detail: string }>>({});
+  const [probing, setProbing] = useState<string | null>(null);
 
   const refresh = async () => {
     try {
-      setProfiles(await fetchProfiles());
+      const [loaded, loadedEnv] = await Promise.all([fetchProfiles(), fetchEnv()]);
+      setProfiles(loaded);
+      setEnv(loadedEnv);
+      setEnvError(null);
       setError(null);
     } catch (exception) {
       setError(exception instanceof Error ? exception.message : "Could not load profiles.");
@@ -130,7 +141,45 @@ export default function Settings({ me }: { me: Me }) {
                               </div>
                             ))}
                         </dl>
+                        {probes[profile.id] && (
+                          <p
+                            role="status"
+                            className={`mt-1.5 text-[11.5px] ${
+                              probes[profile.id].ok ? "text-emerald-300" : "text-red-300"
+                            }`}
+                          >
+                            {probes[profile.id].detail}
+                          </p>
+                        )}
                       </div>
+                      <button
+                        type="button"
+                        className="shrink-0 rounded px-2 py-1 text-[11px] text-[var(--color-muted)] hover:bg-white/5 hover:text-white"
+                        aria-label={`Test ${profile.name}`}
+                        disabled={probing === profile.id}
+                        onClick={async () => {
+                          setProbing(profile.id);
+                          try {
+                            const result = await testProfile(me.csrf, profile.id);
+                            setProbes((previous) => ({ ...previous, [profile.id]: result }));
+                          } catch (exception) {
+                            setProbes((previous) => ({
+                              ...previous,
+                              [profile.id]: {
+                                ok: false,
+                                detail:
+                                  exception instanceof Error
+                                    ? exception.message
+                                    : "Probe failed to run.",
+                              },
+                            }));
+                          } finally {
+                            setProbing(null);
+                          }
+                        }}
+                      >
+                        {probing === profile.id ? "testing…" : "Test"}
+                      </button>
                       {!profile.is_default && (
                         <button
                           type="button"
@@ -162,6 +211,10 @@ export default function Settings({ me }: { me: Me }) {
             </section>
           );
         })}
+
+        <div className="mb-4">
+          <EnvPanel entries={env} error={envError} />
+        </div>
 
         <p className="text-[11px] text-[var(--color-faint)]">
           Deleting the <code className="font-mono">secrets.key</code> file makes every stored
