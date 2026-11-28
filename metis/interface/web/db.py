@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA_TABLE = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -67,6 +67,31 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
         )
         """,
         "CREATE INDEX idx_audit_log_at ON audit_log(at)",
+    ),
+    2: (
+        """
+        CREATE TABLE engagements (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            client TEXT NOT NULL DEFAULT '',
+            scope TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'active'
+                CHECK (status IN ('active', 'archived')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            created_by TEXT REFERENCES users(id)
+        )
+        """,
+        # Runs live on disk and in the worker supervisor; this table only records
+        # which engagement a run belongs to, so the link survives a restart.
+        """
+        CREATE TABLE run_links (
+            run_id TEXT PRIMARY KEY,
+            engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX idx_run_links_engagement ON run_links(engagement_id)",
     ),
 }
 

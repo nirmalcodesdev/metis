@@ -32,6 +32,16 @@ from metis.interface.web.auth import (
     revoke_session,
 )
 from metis.interface.web.db import SCHEMA_VERSION, connect, open_database
+from metis.interface.web.engagements import (
+    EngagementError,
+    create_engagement,
+    delete_engagement,
+    get_engagement,
+    link_run,
+    list_engagements,
+    run_engagements,
+    update_engagement,
+)
 from metis.interface.web.runs import CapacityError, RunError, RunManager
 from metis.interface.web.security import new_token, tokens_equal
 
@@ -178,6 +188,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._api_me()
         elif path == "/api/runs":
             self._api_runs()
+        elif path == "/api/engagements":
+            self._api_engagements()
+        elif path.startswith("/api/engagements/"):
+            self._api_engagement_path(path)
         elif path.startswith("/api/runs/"):
             self._api_run_path(path)
         else:
@@ -194,6 +208,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._handle_logout()
         elif path == "/api/runs":
             self._api_create_run()
+        elif path == "/api/engagements":
+            self._api_create_engagement()
+        elif path.startswith("/api/engagements/"):
+            self._api_engagement_action(path)
         elif path.startswith("/api/runs/"):
             self._api_run_action(path)
         else:
@@ -373,7 +391,106 @@ class _Handler(BaseHTTPRequestHandler):
         if self._session() is None:
             self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
             return
-        self._respond_json(HTTPStatus.OK, {"runs": self.server.runs.summaries()})
+        with self._database() as connection:
+            links = run_engagements(connection)
+        runs = self.server.runs.summaries()
+        for run in runs:
+            run["engagement_id"] = links.get(str(run.get("id")))
+        self._respond_json(HTTPStatus.OK, {"runs": runs})
+
+    # -- engagements -----------------------------------------------------
+
+    def _api_engagements(self) -> None:
+        if self._session() is None:
+            self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
+            return
+        with self._database() as connection:
+            records = [record.as_dict() for record in list_engagements(connection)]
+            links = run_engagements(connection)
+        counts: dict[str, int] = {}
+        for engagement_id in links.values():
+            counts[engagement_id] = counts.get(engagement_id, 0) + 1
+        for record in records:
+            record["run_count"] = counts.get(str(record["id"]), 0)
+        self._respond_json(HTTPStatus.OK, {"engagements": records})
+
+    def _api_create_engagement(self) -> None:
+        session = self._session()
+        if session is None:
+            self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
+            return
+        if not self._csrf_ok(session[1]):
+            self._respond_json(HTTPStatus.FORBIDDEN, {"error": "invalid_csrf"})
+            return
+        body = self._read_json()
+        try:
+            with self._database() as connection:
+                engagement = create_engagement(
+                    connection,
+                    name=body.get("name"),
+                    client=body.get("client", ""),
+                    scope=body.get("scope", ""),
+                    created_by=session[0].id,
+                )
+        except EngagementError as exc:
+            self._respond_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+        record = engagement.as_dict()
+        record["run_count"] = 0
+        self._respond_json(HTTPStatus.CREATED, record)
+
+    def _api_engagement_path(self, path: str) -> None:
+        """GET /api/engagements/{id} — one engagement with its run ids."""
+        if self._session() is None:
+            self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
+            return
+        engagement_id = path.rstrip("/").rsplit("/", 1)[-1]
+        try:
+            with self._database() as connection:
+                engagement = get_engagement(connection, engagement_id)
+        except EngagementError as exc:
+            self._respond_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            return
+        self._respond_json(HTTPStatus.OK, engagement.as_dict())
+
+    def _api_engagement_action(self, path: str) -> None:
+        session = self._session()
+        if session is None:
+            self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
+            return
+        if not self._csrf_ok(session[1]):
+            self._respond_json(HTTPStatus.FORBIDDEN, {"error": "invalid_csrf"})
+            return
+        parts = [part for part in path.split("/") if part]
+        if len(parts) != 4:
+            self._respond_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+            return
+        engagement_id, action = parts[2], parts[3]
+        body = self._read_json()
+        try:
+            if action == "update":
+                with self._database() as connection:
+                    engagement = update_engagement(
+                        connection,
+                        engagement_id,
+                        name=body.get("name"),
+                        client=body.get("client"),
+                        scope=body.get("scope"),
+                        status=body.get("status"),
+                    )
+                self._respond_json(HTTPStatus.OK, engagement.as_dict())
+                return
+            if action == "delete":
+                with self._database() as connection:
+                    delete_engagement(connection, engagement_id)
+                self._respond_json(HTTPStatus.OK, {"deleted": engagement_id})
+                return
+        except EngagementError as exc:
+            message = str(exc)
+            status = HTTPStatus.NOT_FOUND if "not found" in message else HTTPStatus.BAD_REQUEST
+            self._respond_json(status, {"error": message})
+            return
+        self._respond_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
 
     def _api_run_path(self, path: str) -> None:
         if self._session() is None:
@@ -432,6 +549,14 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._respond_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
+        engagement_id = body.get("engagement_id")
+        if isinstance(engagement_id, str) and engagement_id:
+            try:
+                with self._database() as connection:
+                    link_run(connection, run.id, engagement_id)
+            except EngagementError as exc:
+                self._respond_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
         self._respond_json(HTTPStatus.ACCEPTED, self.server.runs.summary(run.id))
 
     def _api_run_action(self, path: str) -> None:

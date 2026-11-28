@@ -1,6 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
-import { Activity, LogOut, Plus, ShieldCheck } from "lucide-react";
-import { fetchMe, fetchRuns, signIn, signOut, startRun, type Me, type Run } from "./api";
+import { Activity, LogOut, Menu, Plus, ShieldCheck, X } from "lucide-react";
+import {
+  createEngagement,
+  fetchEngagements,
+  fetchMe,
+  fetchRuns,
+  signIn,
+  signOut,
+  startRun,
+  updateEngagement,
+  type Engagement,
+  type Me,
+  type Run,
+} from "./api";
+import { EngagementRail } from "./components/EngagementRail";
 import RunPage from "./run";
 
 const ACTIVE = new Set(["starting", "running"]);
@@ -103,7 +116,15 @@ function Login({ onSignedIn }: { onSignedIn: () => void }) {
   );
 }
 
-function NewRun({ me, onCreated }: { me: Me; onCreated: () => void }) {
+function NewRun({
+  me,
+  engagementId,
+  onCreated,
+}: {
+  me: Me;
+  engagementId: string | null;
+  onCreated: () => void;
+}) {
   const [target, setTarget] = useState("");
   const [mode, setMode] = useState("deep");
   const [budget, setBudget] = useState("");
@@ -116,7 +137,7 @@ function NewRun({ me, onCreated }: { me: Me; onCreated: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      await startRun(me.csrf, { target, instruction, mode, budget });
+      await startRun(me.csrf, { target, instruction, mode, budget, engagementId: engagementId ?? undefined });
       setTarget("");
       setInstruction("");
       onCreated();
@@ -234,11 +255,19 @@ function RunItem({ run }: { run: Run }) {
 
 function Console({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
   const [runs, setRuns] = useState<Run[]>([]);
+  const [engagements, setEngagements] = useState<Engagement[]>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [railOpen, setRailOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
-      setRuns(await fetchRuns());
+      const [loadedRuns, loadedEngagements] = await Promise.all([
+        fetchRuns(),
+        fetchEngagements(),
+      ]);
+      setRuns(loadedRuns);
+      setEngagements(loadedEngagements);
       setError(null);
     } catch (exception) {
       setError(exception instanceof Error ? exception.message : "Could not load runs.");
@@ -260,24 +289,95 @@ function Console({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
     onSignedOut();
   };
 
+  const counts = runs.reduce((map, run) => {
+    if (run.engagement_id) map.set(run.engagement_id, (map.get(run.engagement_id) ?? 0) + 1);
+    return map;
+  }, new Map<string, number>());
+  const visibleRuns = selected
+    ? runs.filter((run) => run.engagement_id === selected)
+    : runs;
+  const current = engagements.find((engagement) => engagement.id === selected) ?? null;
+
+  const rail = (
+    <EngagementRail
+      engagements={engagements}
+      selected={selected}
+      onSelect={(id) => {
+        setSelected(id);
+        setRailOpen(false);
+      }}
+      runCounts={counts}
+      onCreate={async (name, client) => {
+        await createEngagement(me.csrf, { name, client, scope: "" });
+        await refresh();
+      }}
+      onArchive={async (id) => {
+        await updateEngagement(me.csrf, id, { status: "archived" });
+        if (selected === id) setSelected(null);
+        await refresh();
+      }}
+    />
+  );
+
   return (
     <div className="min-h-screen">
       <header className="flex h-14 items-center justify-between border-b border-[var(--color-line)] bg-[var(--color-panel)] px-4 md:hidden">
-        <span className="flex items-center gap-2 text-sm font-semibold tracking-tight">
-          <Activity size={15} className="text-[var(--color-accent)]" /> Metis
+        <button
+          type="button"
+          onClick={() => setRailOpen(true)}
+          className="grid h-8 w-8 place-items-center rounded-md text-[var(--color-muted)] hover:bg-white/5"
+          aria-label="Open engagements"
+        >
+          <Menu size={16} />
+        </button>
+        <span className="flex min-w-0 flex-1 items-center gap-2 px-2 text-sm font-semibold tracking-tight">
+          <Activity size={15} className="shrink-0 text-[var(--color-accent)]" />
+          <span className="truncate">{current ? current.name : "Metis"}</span>
         </span>
         <button className="btn btn-ghost !px-2.5 !py-1.5" onClick={signOutNow} aria-label="Sign out">
           <LogOut size={14} />
         </button>
       </header>
 
+      {railOpen && (
+        <div className="fixed inset-0 z-30 md:hidden">
+          <button
+            type="button"
+            className="absolute inset-0 bg-black/60"
+            aria-label="Close engagements"
+            onClick={() => setRailOpen(false)}
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Engagements"
+            className="absolute inset-y-0 left-0 flex w-[min(19rem,85vw)] flex-col border-r border-[var(--color-line)] bg-[var(--color-panel)]"
+          >
+            <div className="flex h-12 items-center justify-between border-b border-[var(--color-line)] px-3">
+              <span className="flex items-center gap-2 text-[13px] font-medium">
+                <Activity size={14} className="text-[var(--color-accent)]" /> Metis
+              </span>
+              <button
+                type="button"
+                onClick={() => setRailOpen(false)}
+                className="grid h-7 w-7 place-items-center rounded text-[var(--color-muted)] hover:bg-white/5"
+                aria-label="Close"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto">{rail}</div>
+          </div>
+        </div>
+      )}
+
       <div className="mx-auto flex w-full max-w-[1440px]">
         <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col border-r border-[var(--color-line)] bg-[var(--color-panel)] md:flex">
           <div className="flex h-14 items-center gap-2 px-4 text-sm font-semibold tracking-tight">
             <Activity size={15} className="text-[var(--color-accent)]" /> Metis
           </div>
-          <nav className="px-2" aria-label="Sections">
-            <div className="rounded-md bg-white/[0.06] px-3 py-2 text-[13px]">Runs</div>
+          <nav className="flex min-h-0 flex-1 flex-col" aria-label="Engagements">
+            {rail}
           </nav>
           <div className="mt-auto border-t border-[var(--color-line)] p-3">
             <div className="mb-2 truncate px-1 text-[11px] text-[var(--color-muted)]">{me.email}</div>
@@ -289,16 +389,16 @@ function Console({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
 
         <main className="min-w-0 flex-1">
           <header className="sticky top-0 z-10 hidden h-14 items-center justify-between border-b border-[var(--color-line)] bg-[var(--color-canvas)]/90 px-6 backdrop-blur md:flex">
-            <h1 className="text-sm font-medium">Runs</h1>
+            <h1 className="text-sm font-medium">{current ? current.name : "Runs"}</h1>
             <span className="text-xs text-[var(--color-faint)]">
-              {runs.length} {runs.length === 1 ? "run" : "runs"}
+              {visibleRuns.length} {visibleRuns.length === 1 ? "run" : "runs"}
             </span>
           </header>
 
           <div className="px-4 py-5 sm:px-6 sm:py-6">
             <div className="mb-4 flex items-baseline justify-between md:hidden">
-              <h1 className="text-[15px] font-medium">Runs</h1>
-              <span className="text-xs text-[var(--color-faint)]">{runs.length} total</span>
+              <h1 className="text-[15px] font-medium">{current ? current.name : "Runs"}</h1>
+              <span className="text-xs text-[var(--color-faint)]">{visibleRuns.length} total</span>
             </div>
             {error && (
               <p role="alert" className="mb-4 rounded-md border border-red-500/20 bg-red-500/5 px-3 py-2 text-[13px] text-red-300">
@@ -308,7 +408,7 @@ function Console({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
             <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_320px] xl:items-start">
               <section className="min-w-0" aria-label="Runs">
                 <div className="panel overflow-hidden">
-                  {runs.length === 0 ? (
+                  {visibleRuns.length === 0 ? (
                     <div className="px-6 py-14 text-center sm:py-16">
                       <Activity size={20} className="mx-auto mb-3 text-[var(--color-faint)]" />
                       <p className="text-sm text-[var(--color-muted)]">No runs yet</p>
@@ -321,7 +421,7 @@ function Console({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
                     </div>
                   ) : (
                     <ul className="divide-y divide-[var(--color-line)]">
-                      {runs.map((run) => (
+                      {visibleRuns.map((run) => (
                         <RunItem key={run.id} run={run} />
                       ))}
                     </ul>
@@ -329,7 +429,7 @@ function Console({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
                 </div>
               </section>
               <div className="min-w-0 xl:sticky xl:top-20">
-                <NewRun me={me} onCreated={() => void refresh()} />
+                <NewRun me={me} engagementId={selected} onCreated={() => void refresh()} />
               </div>
             </div>
           </div>

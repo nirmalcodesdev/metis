@@ -23,6 +23,17 @@ export interface RunEvent {
   data?: unknown;
 }
 
+export interface Engagement {
+  id: string;
+  name: string;
+  client: string;
+  scope: string;
+  status: "active" | "archived";
+  created_at: string;
+  updated_at: string;
+  run_count: number;
+}
+
 export interface Run {
   id: string;
   target: string;
@@ -35,6 +46,7 @@ export interface Run {
   error?: string | null;
   agents?: Agent[];
   vulnerabilities?: { id: string; agent_id?: string; severity?: string; title?: string }[];
+  engagement_id?: string | null;
   state?: Record<string, unknown>;
 }
 
@@ -119,9 +131,61 @@ export async function stopRun(csrf: string, id: string): Promise<void> {
   );
 }
 
+export async function fetchEngagements(): Promise<Engagement[]> {
+  const payload = await json<{ engagements: Engagement[] }>(
+    await fetch("/api/engagements", { credentials: "include" })
+  );
+  return payload.engagements;
+}
+
+export async function createEngagement(
+  csrf: string,
+  input: { name: string; client: string; scope: string }
+): Promise<Engagement> {
+  return json<Engagement>(
+    await fetch("/api/engagements", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify(input),
+    })
+  );
+}
+
+export async function updateEngagement(
+  csrf: string,
+  id: string,
+  input: Partial<Pick<Engagement, "name" | "client" | "scope" | "status">>
+): Promise<Engagement> {
+  return json<Engagement>(
+    await fetch(`/api/engagements/${id}/update`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify(input),
+    })
+  );
+}
+
+export async function deleteEngagement(csrf: string, id: string): Promise<void> {
+  await json(
+    await fetch(`/api/engagements/${id}/delete`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "X-CSRF-Token": csrf },
+    })
+  );
+}
+
 export async function startRun(
   csrf: string,
-  input: { target: string; instruction: string; mode: string; budget: string }
+  input: {
+    target: string;
+    instruction: string;
+    mode: string;
+    budget: string;
+    engagementId?: string;
+  }
 ): Promise<Run> {
   return json<Run>(
     await fetch("/api/runs", {
@@ -133,6 +197,7 @@ export async function startRun(
         instruction: input.instruction,
         mode: input.mode,
         budget: input.budget === "" ? null : Number(input.budget),
+        engagement_id: input.engagementId || null,
       }),
     })
   );
