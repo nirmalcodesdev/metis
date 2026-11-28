@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
 from typing import TYPE_CHECKING
 
@@ -196,3 +197,115 @@ def test_engagement_create_validates_name(console: tuple[ConsoleServer, int]) ->
     response = _post(port, "/api/engagements", {"name": "  "}, session=session, csrf=csrf)
     assert response.status == 400
     assert "name is required" in response.json()["error"]
+
+
+# -- findings ---------------------------------------------------------------
+
+
+@pytest.fixture
+def console_with_runs(tmp_path: Path) -> Iterator[tuple[ConsoleServer, int, Path]]:
+    """A console whose worker never becomes ready: run directories still exist."""
+    db_path = tmp_path / "console.db"
+    connection = connect(db_path)
+    try:
+        migrate(connection)
+        create_user(
+            connection,
+            email="owner@example.test",
+            password=PASSWORD,
+            display_name="Owner",
+            role="owner",
+        )
+    finally:
+        connection.close()
+    manager = RunManager(
+        data_dir=tmp_path,
+        max_concurrent=4,
+        worker_command=[sys.executable, "-c", "import time; time.sleep(30)"],
+        ready_timeout=30.0,
+    )
+    httpd = serve(db_path=db_path, port=0, runs=manager)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield httpd, int(httpd.server_address[1]), tmp_path
+    finally:
+        manager.shutdown()
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5.0)
+
+
+def _start_run(port: int, session: str, csrf: str, target: str, engagement_id: str | None = None):
+    payload: dict[str, object] = {"target": target, "mode": "quick"}
+    if engagement_id:
+        payload["engagement_id"] = engagement_id
+    return _post(port, "/api/runs", payload, session=session, csrf=csrf)
+
+
+def test_findings_aggregate_across_an_engagement(
+    console_with_runs: tuple[ConsoleServer, int, Path],
+) -> None:
+    _, port, data_dir = console_with_runs
+    session, csrf = _login(port)
+
+    engagement = _post(
+        port, "/api/engagements", {"name": "Acme"}, session=session, csrf=csrf
+    ).json()
+    engagement_id = str(engagement["id"])
+
+    first = _start_run(port, session, csrf, "https://a.example.test", engagement_id).json()
+    second = _start_run(port, session, csrf, "https://b.example.test", engagement_id).json()
+    outside = _start_run(port, session, csrf, "https://c.example.test").json()
+
+    (data_dir / "runs" / str(first["id"])).mkdir(parents=True, exist_ok=True)
+    (data_dir / "runs" / str(first["id"]) / "vulnerabilities.json").write_text(
+        json.dumps(
+            [
+                {
+                    "id": "VULN-1",
+                    "title": "SQL injection",
+                    "severity": "Critical",
+                    "endpoint": "/login",
+                    "agent_id": "root",
+                },
+                {"id": "VULN-2", "title": "Missing header", "severity": "low"},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (data_dir / "runs" / str(second["id"])).mkdir(parents=True, exist_ok=True)
+    (data_dir / "runs" / str(second["id"]) / "vulnerabilities.json").write_text(
+        json.dumps([{"id": "VULN-3", "title": "IDOR", "severity": "high"}]), encoding="utf-8"
+    )
+
+    scoped = _call(
+        port,
+        "GET",
+        f"/api/engagements/{engagement_id}/findings",
+        headers={"Cookie": f"mc_session={session}"},
+    )
+    assert scoped.status == 200
+    body = scoped.json()
+    assert body["counts"] == {"critical": 1, "high": 1, "medium": 0, "low": 1, "info": 0}
+    assert [item["id"] for item in body["findings"]] == ["VULN-1", "VULN-3", "VULN-2"]
+    assert {item["run_id"] for item in body["findings"]} == {first["id"], second["id"]}
+
+    everywhere = _call(port, "GET", "/api/findings", headers={"Cookie": f"mc_session={session}"})
+    assert everywhere.status == 200
+    # The unlinked run contributes no findings; it has no report on disk.
+    assert len(everywhere.json()["findings"]) == 3
+
+    scoped_param = _call(
+        port,
+        "GET",
+        f"/api/findings?engagement_id={engagement_id}",
+        headers={"Cookie": f"mc_session={session}"},
+    )
+    assert len(scoped_param.json()["findings"]) == 3
+    assert str(outside["id"]) not in {item["run_id"] for item in scoped_param.json()["findings"]}
+
+
+def test_findings_require_a_session(console_with_runs: tuple[ConsoleServer, int, Path]) -> None:
+    _, port, _ = console_with_runs
+    assert _call(port, "GET", "/api/findings").status == 401

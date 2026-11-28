@@ -124,6 +124,29 @@ class RunManager:
             record["status"] = scan_state
         return record
 
+    def findings(self, run_id: str) -> list[dict[str, Any]]:
+        """Findings for one run, from the live client or the run directory.
+
+        A finished worker no longer has a client attached, and the console can be
+        restarted at any time, so ``vulnerabilities.json`` is the durable copy.
+        """
+        run = self.get(run_id)
+        client = run.client
+        if client is not None:
+            live = client.snapshot().vulnerabilities
+            if live:
+                return list(live)
+        path = run.workdir / "vulnerabilities.json"
+        if not path.is_file():
+            return []
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        if not isinstance(payload, list):
+            return []
+        return [item for item in payload if isinstance(item, dict)]
+
     # -- lifecycle -------------------------------------------------------
 
     def create(

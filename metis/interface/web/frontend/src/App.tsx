@@ -3,6 +3,7 @@ import { Activity, LogOut, Menu, Plus, ShieldCheck, X } from "lucide-react";
 import {
   createEngagement,
   fetchEngagements,
+  fetchFindings,
   fetchMe,
   fetchRuns,
   signIn,
@@ -10,10 +11,12 @@ import {
   startRun,
   updateEngagement,
   type Engagement,
+  type FindingsPayload,
   type Me,
   type Run,
 } from "./api";
 import { EngagementRail } from "./components/EngagementRail";
+import { FindingsBoard } from "./components/FindingsBoard";
 import RunPage from "./run";
 
 const ACTIVE = new Set(["starting", "running"]);
@@ -258,6 +261,9 @@ function Console({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
   const [engagements, setEngagements] = useState<Engagement[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [railOpen, setRailOpen] = useState(false);
+  const [findings, setFindings] = useState<FindingsPayload | null>(null);
+  const [findingsError, setFindingsError] = useState<string | null>(null);
+  const [findingsLoading, setFindingsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
@@ -278,11 +284,32 @@ function Console({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
     void refresh();
   }, [refresh]);
 
+  const loadFindings = useCallback(async () => {
+    setFindingsLoading(true);
+    try {
+      setFindings(await fetchFindings(selected));
+      setFindingsError(null);
+    } catch (exception) {
+      setFindingsError(
+        exception instanceof Error ? exception.message : "Could not load findings."
+      );
+    } finally {
+      setFindingsLoading(false);
+    }
+  }, [selected]);
+
+  useEffect(() => {
+    void loadFindings();
+  }, [loadFindings]);
+
   useEffect(() => {
     if (!runs.some((run) => ACTIVE.has(run.status))) return;
-    const timer = window.setInterval(() => void refresh(), 3000);
+    const timer = window.setInterval(() => {
+      void refresh();
+      void loadFindings();
+    }, 3000);
     return () => window.clearInterval(timer);
-  }, [runs, refresh]);
+  }, [runs, refresh, loadFindings]);
 
   const signOutNow = async () => {
     await signOut(me.csrf);
@@ -431,6 +458,10 @@ function Console({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
               <div className="min-w-0 xl:sticky xl:top-20">
                 <NewRun me={me} engagementId={selected} onCreated={() => void refresh()} />
               </div>
+            </div>
+
+            <div className="mt-5">
+              <FindingsBoard data={findings} loading={findingsLoading} error={findingsError} />
             </div>
           </div>
         </main>

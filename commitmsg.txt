@@ -1,0 +1,25 @@
+findings board: aggregate reports across an engagement
+
+The dashboard now answers "what did we find" without opening runs.
+
+Data: RunManager.findings reads a run's live snapshot when a worker is
+attached and falls back to vulnerabilities.json on disk, because a finished
+worker has no client and the gateway can restart at any time. The endpoint
+normalises records to the small subset the board needs — shipping raw
+reports would move megabytes of evidence per request.
+
+API: GET /api/findings (all runs, or ?engagement_id=) and
+GET /api/engagements/{id}/findings, both session-gated. Findings are sorted
+by severity, unknown severities fall back to info, and runs whose worker
+vanished are skipped rather than failing the whole response.
+
+UI: the board lists severity counts as filters, shows title, endpoint and
+the owning run, and links through to the run console. With no reports it
+says so plainly instead of rendering an empty table.
+
+Also drops tsconfig.tsbuildinfo from the repo (build artifact) and removes
+the stray commit-msg file that an earlier `git add -A` picked up.
+
+Tests: 2 new backend cases covering aggregation, scoping, severity counts
+and the unauthenticated path (47 total), plus a Playwright spec for the
+empty state and filters (22 total).

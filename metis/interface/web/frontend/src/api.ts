@@ -34,6 +34,22 @@ export interface Engagement {
   run_count: number;
 }
 
+export interface Finding {
+  id: string;
+  title: string;
+  severity: "critical" | "high" | "medium" | "low" | "info";
+  endpoint: string;
+  agent_id: string | null;
+  run_id: string;
+  run_target: string;
+}
+
+export interface FindingsPayload {
+  findings: Finding[];
+  counts: Record<Finding["severity"], number>;
+  runs: { id: string; target: string; status: string; count: number }[];
+}
+
 export interface Run {
   id: string;
   target: string;
@@ -128,6 +144,13 @@ export async function stopRun(csrf: string, id: string): Promise<void> {
       credentials: "include",
       headers: { "X-CSRF-Token": csrf },
     })
+  );
+}
+
+export async function fetchFindings(engagementId?: string | null): Promise<FindingsPayload> {
+  const query = engagementId ? `?engagement_id=${encodeURIComponent(engagementId)}` : "";
+  return json<FindingsPayload>(
+    await fetch(`/api/findings${query}`, { credentials: "include" })
   );
 }
 

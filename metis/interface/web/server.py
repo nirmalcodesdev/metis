@@ -36,6 +36,7 @@ from metis.interface.web.engagements import (
     EngagementError,
     create_engagement,
     delete_engagement,
+    engagement_runs,
     get_engagement,
     link_run,
     list_engagements,
@@ -135,6 +136,9 @@ def _optional_budget(raw: object) -> float | None | _InvalidBudget:
     return value if value > 0 else _INVALID_BUDGET
 
 
+_SEVERITY_ORDER = ("critical", "high", "medium", "low", "info")
+
+
 class ConsoleServer(ThreadingHTTPServer):
     """One process serving the console; owns the database path and throttles."""
 
@@ -190,6 +194,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._api_runs()
         elif path == "/api/engagements":
             self._api_engagements()
+        elif path == "/api/findings":
+            self._api_all_findings()
         elif path.startswith("/api/engagements/"):
             self._api_engagement_path(path)
         elif path.startswith("/api/runs/"):
@@ -440,18 +446,83 @@ class _Handler(BaseHTTPRequestHandler):
         self._respond_json(HTTPStatus.CREATED, record)
 
     def _api_engagement_path(self, path: str) -> None:
-        """GET /api/engagements/{id} — one engagement with its run ids."""
+        """GET /api/engagements/{id} or /api/engagements/{id}/findings."""
         if self._session() is None:
             self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
             return
-        engagement_id = path.rstrip("/").rsplit("/", 1)[-1]
+        parts = [part for part in path.split("/") if part]
+        engagement_id = parts[2] if len(parts) >= 3 else ""
         try:
             with self._database() as connection:
                 engagement = get_engagement(connection, engagement_id)
+                run_ids = engagement_runs(connection, engagement.id)
         except EngagementError as exc:
             self._respond_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
             return
+        if len(parts) == 4 and parts[3] == "findings":
+            self._respond_json(HTTPStatus.OK, self._findings(run_ids))
+            return
+        if len(parts) != 3:
+            self._respond_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+            return
         self._respond_json(HTTPStatus.OK, engagement.as_dict())
+
+    def _api_all_findings(self) -> None:
+        """Findings across every run, or scoped by ?engagement_id=."""
+        if self._session() is None:
+            self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
+            return
+        query = parse_qs(urlsplit(self.path).query)
+        wanted = (query.get("engagement_id") or [""])[0]
+        with self._database() as connection:
+            if wanted:
+                try:
+                    run_ids = engagement_runs(connection, wanted)
+                except EngagementError as exc:
+                    self._respond_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                    return
+            else:
+                run_ids = [str(run["id"]) for run in self.server.runs.summaries()]
+        self._respond_json(HTTPStatus.OK, self._findings(run_ids))
+
+    def _findings(self, run_ids: list[str]) -> dict[str, object]:
+        """Normalise findings across runs; the raw records carry too much to ship."""
+        findings: list[dict[str, object]] = []
+        per_run: list[dict[str, object]] = []
+        counts = dict.fromkeys(_SEVERITY_ORDER, 0)
+        for run_id in run_ids:
+            try:
+                run = self.server.runs.get(run_id)
+                records = self.server.runs.findings(run_id)
+            except RunError:
+                continue
+            per_run.append(
+                {
+                    "id": run.id,
+                    "target": run.target,
+                    "status": run.status,
+                    "count": len(records),
+                }
+            )
+            for record in records:
+                severity = str(record.get("severity") or "info").lower().strip()
+                if severity not in counts:
+                    severity = "info"
+                counts[severity] += 1
+                findings.append(
+                    {
+                        "id": str(record.get("id") or ""),
+                        "title": str(record.get("title") or "Untitled finding"),
+                        "severity": severity,
+                        "endpoint": str(record.get("endpoint") or ""),
+                        "agent_id": record.get("agent_id"),
+                        "run_id": run.id,
+                        "run_target": run.target,
+                    }
+                )
+        order = {level: index for index, level in enumerate(_SEVERITY_ORDER)}
+        findings.sort(key=lambda item: order.get(str(item["severity"]), len(order)))
+        return {"findings": findings, "counts": counts, "runs": per_run}
 
     def _api_engagement_action(self, path: str) -> None:
         session = self._session()
