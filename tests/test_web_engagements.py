@@ -46,10 +46,10 @@ def connection(tmp_path: Path) -> Iterator[sqlite3.Connection]:
 # -- storage ----------------------------------------------------------------
 
 
-def test_schema_reaches_version_two(connection: sqlite3.Connection) -> None:
-    assert SCHEMA_VERSION == 2
+def test_schema_reaches_the_engagement_migration(connection: sqlite3.Connection) -> None:
+    assert SCHEMA_VERSION >= 2
     row = connection.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()
-    assert int(row[0]) == 2
+    assert int(row[0]) == SCHEMA_VERSION
 
 
 def test_create_read_update_and_archive(connection: sqlite3.Connection) -> None:

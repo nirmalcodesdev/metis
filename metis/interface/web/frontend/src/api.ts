@@ -50,6 +50,18 @@ export interface FindingsPayload {
   runs: { id: string; target: string; status: string; count: number }[];
 }
 
+export type ProfileKind = "llm" | "proxy" | "mailbox";
+
+export interface Profile {
+  id: string;
+  kind: ProfileKind;
+  name: string;
+  is_default: boolean;
+  created_at: string;
+  updated_at: string;
+  fields: Record<string, string>;
+}
+
 export interface Run {
   id: string;
   target: string;
@@ -140,6 +152,52 @@ export async function sendCommand(
 export async function stopRun(csrf: string, id: string): Promise<void> {
   await json(
     await fetch(`/api/runs/${id}/stop`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "X-CSRF-Token": csrf },
+    })
+  );
+}
+
+export async function fetchProfiles(): Promise<Profile[]> {
+  const payload = await json<{ profiles: Profile[]; kinds: ProfileKind[] }>(
+    await fetch("/api/profiles", { credentials: "include" })
+  );
+  return payload.profiles;
+}
+
+export async function createProfile(
+  csrf: string,
+  input: { kind: ProfileKind; name: string; fields: Record<string, string>; is_default: boolean }
+): Promise<Profile> {
+  return json<Profile>(
+    await fetch("/api/profiles", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify(input),
+    })
+  );
+}
+
+export async function updateProfile(
+  csrf: string,
+  id: string,
+  input: { name?: string; fields?: Record<string, string>; is_default?: boolean }
+): Promise<Profile> {
+  return json<Profile>(
+    await fetch(`/api/profiles/${id}/update`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify(input),
+    })
+  );
+}
+
+export async function deleteProfile(csrf: string, id: string): Promise<void> {
+  await json(
+    await fetch(`/api/profiles/${id}/delete`, {
       method: "POST",
       credentials: "include",
       headers: { "X-CSRF-Token": csrf },

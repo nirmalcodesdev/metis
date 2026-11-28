@@ -1,25 +1,31 @@
-findings board: aggregate reports across an engagement
+settings: encrypted credential profiles and per-scan env
 
-The dashboard now answers "what did we find" without opening runs.
+BYO credentials without editing a service file.
 
-Data: RunManager.findings reads a run's live snapshot when a worker is
-attached and falls back to vulnerabilities.json on disk, because a finished
-worker has no client and the gateway can restart at any time. The endpoint
-normalises records to the small subset the board needs — shipping raw
-reports would move megabytes of evidence per request.
+Storage: migration 3 adds `profiles` (kind, name, ciphertext, default flag)
+with a partial unique index enforcing one default per kind. Secrets are
+encrypted with Fernet; the key is written to `secrets.key` beside the
+database with 0600 at creation, so a stolen console.db is useless on its own.
 
-API: GET /api/findings (all runs, or ?engagement_id=) and
-GET /api/engagements/{id}/findings, both session-gated. Findings are sorted
-by severity, unknown severities fall back to info, and runs whose worker
-vanished are skipped rather than failing the whole response.
+Masking: the API never returns plaintext. Secret fields come back as a
+masked preview (last four characters), and an update carrying that mask back
+is treated as "keep what is stored" rather than overwriting the key with
+dots. Rotation still works: typing a new value replaces it.
 
-UI: the board lists severity counts as filters, shows title, endpoint and
-the owning run, and links through to the run console. With no reports it
-says so plainly instead of rendering an empty table.
+Field sets follow the variables the engine already reads — METIS_LLM and
+LLM_API_KEY, METIS_PROXY_*, METIS_MAIL_USER_{A,B,C}_* — rather than a
+private convention the worker would ignore.
 
-Also drops tsconfig.tsbuildinfo from the repo (build artifact) and removes
-the stray commit-msg file that an earlier `git add -A` picked up.
+Per-run env: POST /api/runs resolves an explicit llm/proxy/mailbox profile id
+or the stored default, and passes the result to RunManager.create, which
+merges it into the worker environment. No profile means the worker inherits
+the gateway environment, which is what a local install expects.
 
-Tests: 2 new backend cases covering aggregation, scoping, severity counts
-and the unauthenticated path (47 total), plus a Playwright spec for the
-empty state and filters (22 total).
+UI: /settings has one panel per kind with inline create, a default toggle,
+delete, and a masked field summary. Reachable from the sidebar; the server
+serves the SPA shell for /settings so a reload does not 404.
+
+Tests: 10 backend cases including ciphertext-at-rest, mask round-trip, the
+one-default invariant, env mapping, and a worker-process assertion that the
+injected variables actually arrive (57 total). 4 Playwright specs assert the
+key never reaches the DOM and survives a reload masked (26 total).

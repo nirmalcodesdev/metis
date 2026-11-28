@@ -59,6 +59,7 @@ class Run:
     client: ProtocolClient | None = None
     changed: threading.Event = field(default_factory=threading.Event)
     log_path: Path | None = None
+    extra_env: dict[str, str] = field(default_factory=dict)
 
 
 def _default_worker_command() -> list[str]:
@@ -156,6 +157,7 @@ class RunManager:
         instruction: str = "",
         mode: str = "deep",
         budget: float | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> Run:
         cleaned = target.strip()
         if not cleaned:
@@ -182,6 +184,7 @@ class RunManager:
                 budget=budget,
                 created_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 workdir=workdir,
+                extra_env=dict(extra_env or {}),
             )
             run.log_path = workdir / "worker.log"
             self._runs[run.id] = run
@@ -206,6 +209,7 @@ class RunManager:
     def _attach(self, run: Run, token: str) -> None:
         ready_path = run.workdir / ".worker-ready.json"
         env = os.environ.copy()
+        env.update(run.extra_env)
         env[TOKEN_ENV] = token
         env[READY_ENV] = str(ready_path)
         env.setdefault("METIS_TELEMETRY", "0")

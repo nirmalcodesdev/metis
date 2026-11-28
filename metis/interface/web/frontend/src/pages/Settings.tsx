@@ -1,0 +1,173 @@
+import { useEffect, useState } from "react";
+import { ArrowLeft, Plus, Star, Trash2 } from "lucide-react";
+import {
+  createProfile,
+  deleteProfile,
+  fetchProfiles,
+  updateProfile,
+  type Me,
+  type Profile,
+  type ProfileKind,
+} from "../api";
+import { ProfileForm } from "../components/settings/ProfileForm";
+import { FIELD_SPECS, KIND_HINT, KIND_LABEL } from "../components/settings/specs";
+
+const KINDS: ProfileKind[] = ["llm", "proxy", "mailbox"];
+
+export default function Settings({ me }: { me: Me }) {
+  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState<ProfileKind | null>(null);
+
+  const refresh = async () => {
+    try {
+      setProfiles(await fetchProfiles());
+      setError(null);
+    } catch (exception) {
+      setError(exception instanceof Error ? exception.message : "Could not load profiles.");
+    }
+  };
+
+  useEffect(() => {
+    void refresh();
+  }, []);
+
+  const create = async (kind: ProfileKind, name: string, fields: Record<string, string>, isDefault: boolean) => {
+    try {
+      await createProfile(me.csrf, { kind, name, fields, is_default: isDefault });
+      setEditing(null);
+      await refresh();
+    } catch (exception) {
+      setError(exception instanceof Error ? exception.message : "Could not save the profile.");
+    }
+  };
+
+  return (
+    <div className="min-h-screen">
+      <header className="flex h-14 items-center gap-3 border-b border-[var(--color-line)] bg-[var(--color-canvas)]/90 px-4 backdrop-blur sm:px-6">
+        <a
+          href="/"
+          className="grid h-8 w-8 place-items-center rounded-md text-[var(--color-muted)] hover:bg-white/5 hover:text-white"
+          aria-label="Back to runs"
+        >
+          <ArrowLeft size={16} />
+        </a>
+        <h1 className="text-sm font-medium">Settings</h1>
+        <span className="ml-auto text-[11px] text-[var(--color-faint)]">{me.email}</span>
+      </header>
+
+      <div className="mx-auto w-full max-w-3xl px-4 py-6 sm:px-6">
+        <p className="mb-5 text-[12.5px] leading-relaxed text-[var(--color-muted)]">
+          Credentials stay on this instance: every secret field is encrypted with a key kept
+          beside the database, and the API only ever returns a masked preview.
+        </p>
+
+        {error && (
+          <p role="alert" className="mb-4 rounded-md border border-red-500/20 bg-red-500/5 px-3 py-2 text-[13px] text-red-300">
+            {error}
+          </p>
+        )}
+
+        {KINDS.map((kind) => {
+          const mine = profiles.filter((profile) => profile.kind === kind);
+          return (
+            <section key={kind} className="panel mb-4 overflow-hidden" aria-label={KIND_LABEL[kind]}>
+              <div className="flex items-start justify-between gap-3 border-b border-[var(--color-line)] px-4 py-3">
+                <div className="min-w-0">
+                  <h2 className="text-sm font-medium">{KIND_LABEL[kind]}</h2>
+                  <p className="mt-0.5 text-[11.5px] text-[var(--color-faint)]">{KIND_HINT[kind]}</p>
+                </div>
+                {editing !== kind && (
+                  <button
+                    type="button"
+                    onClick={() => setEditing(kind)}
+                    className="btn btn-ghost shrink-0 !px-2 !py-1 text-[12px]"
+                    aria-label={`Add ${KIND_LABEL[kind]}`}
+                  >
+                    <Plus size={13} /> Add
+                  </button>
+                )}
+              </div>
+
+              {editing === kind && (
+                <div className="p-3">
+                  <ProfileForm
+                    kind={kind}
+                    submitLabel="Save profile"
+                    onSubmit={(name, fields, isDefault) => create(kind, name, fields, isDefault)}
+                    onCancel={() => setEditing(null)}
+                  />
+                </div>
+              )}
+
+              {mine.length === 0 && editing !== kind ? (
+                <p className="px-4 py-5 text-[12.5px] text-[var(--color-faint)]">
+                  No {KIND_LABEL[kind].toLowerCase()} configured. Scans fall back to this
+                  instance's environment.
+                </p>
+              ) : (
+                <ul className="divide-y divide-[var(--color-line)]">
+                  {mine.map((profile) => (
+                    <li key={profile.id} className="flex items-start gap-3 px-4 py-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate text-[13px]">{profile.name}</span>
+                          {profile.is_default && (
+                            <span className="shrink-0 rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                              default
+                            </span>
+                          )}
+                        </div>
+                        <dl className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-[var(--color-faint)]">
+                          {FIELD_SPECS[kind]
+                            .filter((spec) => profile.fields[spec.key])
+                            .map((spec) => (
+                              <div key={spec.key} className="flex gap-1">
+                                <dt>{spec.label}:</dt>
+                                <dd className={spec.secret ? "font-mono" : "font-mono text-[var(--color-muted)]"}>
+                                  {profile.fields[spec.key]}
+                                </dd>
+                              </div>
+                            ))}
+                        </dl>
+                      </div>
+                      {!profile.is_default && (
+                        <button
+                          type="button"
+                          className="grid h-7 w-7 place-items-center rounded text-[var(--color-faint)] hover:bg-white/5 hover:text-white"
+                          aria-label={`Make ${profile.name} the default`}
+                          onClick={async () => {
+                            await updateProfile(me.csrf, profile.id, { is_default: true });
+                            await refresh();
+                          }}
+                        >
+                          <Star size={13} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="grid h-7 w-7 place-items-center rounded text-[var(--color-faint)] hover:bg-red-500/10 hover:text-red-300"
+                        aria-label={`Delete ${profile.name}`}
+                        onClick={async () => {
+                          await deleteProfile(me.csrf, profile.id);
+                          await refresh();
+                        }}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          );
+        })}
+
+        <p className="text-[11px] text-[var(--color-faint)]">
+          Deleting the <code className="font-mono">secrets.key</code> file makes every stored
+          secret unrecoverable; profiles must then be re-entered.
+        </p>
+      </div>
+    </div>
+  );
+}

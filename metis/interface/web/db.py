@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA_TABLE = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -92,6 +92,29 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
         )
         """,
         "CREATE INDEX idx_run_links_engagement ON run_links(engagement_id)",
+    ),
+    3: (
+        # BYO credentials. Only ciphertext lands here; the key file sits beside
+        # the database (see secrets_store).
+        """
+        CREATE TABLE profiles (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL CHECK (kind IN ('llm', 'proxy', 'mailbox')),
+            name TEXT NOT NULL,
+            secret TEXT NOT NULL,
+            is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            created_by TEXT REFERENCES users(id)
+        )
+        """,
+        "CREATE INDEX idx_profiles_kind ON profiles(kind)",
+        # At most one default per kind, enforced by the database rather than by
+        # every caller remembering to clear the previous one.
+        """
+        CREATE UNIQUE INDEX idx_profiles_one_default
+            ON profiles(kind) WHERE is_default = 1
+        """,
     ),
 }
 

@@ -43,6 +43,18 @@ from metis.interface.web.engagements import (
     run_engagements,
     update_engagement,
 )
+from metis.interface.web.profiles import (
+    KINDS,
+    ProfileError,
+    create_profile,
+    default_profile,
+    delete_profile,
+    get_profile,
+    list_profiles,
+    profile_env,
+    public,
+    update_profile,
+)
 from metis.interface.web.runs import CapacityError, RunError, RunManager
 from metis.interface.web.security import new_token, tokens_equal
 
@@ -160,6 +172,11 @@ class ConsoleServer(ThreadingHTTPServer):
         self.throttle = LoginThrottle()
         super().__init__(address, handler)
 
+    @property
+    def data_dir(self) -> Path:
+        """Where the key file and run directories live, beside the database."""
+        return self.db_path.parent
+
 
 class _Handler(BaseHTTPRequestHandler):
     server: ConsoleServer
@@ -177,7 +194,7 @@ class _Handler(BaseHTTPRequestHandler):
         elif path.startswith("/assets/"):
             if not self._serve_static(path.lstrip("/")):
                 self._respond_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
-        elif path.startswith("/runs/"):
+        elif path.startswith("/runs/") or path == "/settings":
             if not self._serve_static("index.html"):
                 self._respond_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
         elif path == "/api/csrf":
@@ -196,6 +213,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._api_engagements()
         elif path == "/api/findings":
             self._api_all_findings()
+        elif path == "/api/profiles":
+            self._api_profiles()
         elif path.startswith("/api/engagements/"):
             self._api_engagement_path(path)
         elif path.startswith("/api/runs/"):
@@ -216,6 +235,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._api_create_run()
         elif path == "/api/engagements":
             self._api_create_engagement()
+        elif path == "/api/profiles":
+            self._api_create_profile()
+        elif path.startswith("/api/profiles/"):
+            self._api_profile_action(path)
         elif path.startswith("/api/engagements/"):
             self._api_engagement_action(path)
         elif path.startswith("/api/runs/"):
@@ -467,6 +490,83 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self._respond_json(HTTPStatus.OK, engagement.as_dict())
 
+    # -- profiles --------------------------------------------------------
+
+    def _api_profiles(self) -> None:
+        if self._session() is None:
+            self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
+            return
+        with self._database() as connection:
+            records = [
+                public(profile)
+                for profile in list_profiles(connection, self.server.data_dir)
+            ]
+        self._respond_json(HTTPStatus.OK, {"profiles": records, "kinds": list(KINDS)})
+
+    def _api_create_profile(self) -> None:
+        session = self._session()
+        if session is None:
+            self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
+            return
+        if not self._csrf_ok(session[1]):
+            self._respond_json(HTTPStatus.FORBIDDEN, {"error": "invalid_csrf"})
+            return
+        body = self._read_json()
+        try:
+            with self._database() as connection:
+                profile = create_profile(
+                    connection,
+                    self.server.data_dir,
+                    kind=body.get("kind"),
+                    name=body.get("name"),
+                    fields=body.get("fields", {}),
+                    created_by=session[0].id,
+                    is_default=bool(body.get("is_default", False)),
+                )
+        except ProfileError as exc:
+            self._respond_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+        self._respond_json(HTTPStatus.CREATED, public(profile))
+
+    def _api_profile_action(self, path: str) -> None:
+        session = self._session()
+        if session is None:
+            self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
+            return
+        if not self._csrf_ok(session[1]):
+            self._respond_json(HTTPStatus.FORBIDDEN, {"error": "invalid_csrf"})
+            return
+        parts = [part for part in path.split("/") if part]
+        if len(parts) != 4:
+            self._respond_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+            return
+        profile_id, action = parts[2], parts[3]
+        body = self._read_json()
+        try:
+            if action == "update":
+                with self._database() as connection:
+                    profile = update_profile(
+                        connection,
+                        self.server.data_dir,
+                        profile_id,
+                        name=body.get("name"),
+                        fields=body.get("fields"),
+                        is_default=body.get("is_default"),
+                    )
+                self._respond_json(HTTPStatus.OK, public(profile))
+                return
+            if action == "delete":
+                with self._database() as connection:
+                    delete_profile(connection, self.server.data_dir, profile_id)
+                self._respond_json(HTTPStatus.OK, {"deleted": profile_id})
+                return
+        except ProfileError as exc:
+            message = str(exc)
+            status = HTTPStatus.NOT_FOUND if "not found" in message else HTTPStatus.BAD_REQUEST
+            self._respond_json(status, {"error": message})
+            return
+        self._respond_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+
     def _api_all_findings(self) -> None:
         """Findings across every run, or scoped by ?engagement_id=."""
         if self._session() is None:
@@ -613,6 +713,7 @@ class _Handler(BaseHTTPRequestHandler):
                 instruction=instruction,
                 mode=str(mode),
                 budget=budget,
+                extra_env=self._run_env(body),
             )
         except CapacityError as exc:
             self._respond_json(HTTPStatus.CONFLICT, {"error": str(exc)})
@@ -629,6 +730,28 @@ class _Handler(BaseHTTPRequestHandler):
                 self._respond_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
         self._respond_json(HTTPStatus.ACCEPTED, self.server.runs.summary(run.id))
+
+    def _run_env(self, body: dict[str, object]) -> dict[str, str]:
+        """Env for one worker: an explicit profile, else the default per kind.
+
+        A missing profile is not an error — the worker then inherits the
+        gateway's environment, which is what a local install expects.
+        """
+        env: dict[str, str] = {}
+        try:
+            with self._database() as connection:
+                for kind in ("llm", "proxy", "mailbox"):
+                    chosen = body.get(f"{kind}_profile_id")
+                    profile = None
+                    if isinstance(chosen, str) and chosen:
+                        profile = get_profile(connection, self.server.data_dir, chosen)
+                    else:
+                        profile = default_profile(connection, self.server.data_dir, kind)
+                    if profile is not None:
+                        env.update(profile_env(profile.kind, profile.fields))
+        except (ProfileError, ValueError):
+            return {}
+        return env
 
     def _api_run_action(self, path: str) -> None:
         session = self._session()
