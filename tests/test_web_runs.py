@@ -1,0 +1,158 @@
+"""Worker supervision: spawn, attach, snapshot, command, stop, and capacity."""
+
+from __future__ import annotations
+
+import sys
+import time
+from typing import TYPE_CHECKING
+
+import pytest
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+    from pathlib import Path
+
+from metis.interface.web.runs import CapacityError, RunManager
+
+
+FAKE_WORKER = r"""
+import json
+import os
+import socket
+import struct
+import sys
+import time
+
+token = os.environ["METIS_WEB_WORKER_TOKEN"].encode()
+ready_path = os.environ["METIS_WORKER_READY_FILE"]
+
+listener = socket.socket()
+listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+listener.bind(("127.0.0.1", 0))
+listener.listen(1)
+with open(ready_path, "w", encoding="utf-8") as handle:
+    json.dump({"port": listener.getsockname()[1]}, handle)
+
+connection, _ = listener.accept()
+
+def read_exactly(size):
+    chunks = []
+    remaining = size
+    while remaining:
+        chunk = connection.recv(remaining)
+        if not chunk:
+            raise SystemExit(1)
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+assert read_exactly(len(token)) == token
+
+def send(message):
+    raw = json.dumps(message).encode()
+    connection.sendall(struct.pack(">I", len(raw)) + raw)
+
+def receive():
+    size = struct.unpack(">I", read_exactly(4))[0]
+    return json.loads(read_exactly(size))
+
+CAPS = ["state-revisions", "collection-deltas", "structured-command-errors", "agents-collection"]
+send({"version": 3, "type": "hello", "payload": {"capabilities": CAPS}})
+receive()
+send({"version": 3, "type": "state",
+      "payload": {"revision": 1, "state": {"scan_state": "running", "usage": {"cost": 0.5}}}})
+send({"version": 3, "type": "collection_bootstrap",
+      "payload": {"collection": "agents", "revision": 1, "cursor": 0, "next_cursor": 1,
+                  "done": True, "items": [{"id": "root", "name": "Metis", "status": "running"}]}})
+
+while True:
+    message = receive()
+    if message["type"] == "app.quit":
+        send({"version": 3, "type": "command_result", "request_id": message["request_id"],
+              "payload": {"ok": True, "command": "app.quit", "result": {"quitting": True}}})
+        break
+    send({"version": 3, "type": "command_result", "request_id": message["request_id"],
+          "payload": {"ok": True, "command": message["type"], "result": {"sent": True}}})
+time.sleep(0.1)
+"""
+
+
+def _wait_for(predicate: Callable[[], bool], *, timeout: float = 15.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.05)
+    raise AssertionError("condition not reached in time")
+
+
+@pytest.fixture
+def manager(tmp_path: Path) -> Iterator[RunManager]:
+    instance = RunManager(
+        data_dir=tmp_path,
+        max_concurrent=2,
+        worker_command=[sys.executable, "-c", FAKE_WORKER],
+    )
+    try:
+        yield instance
+    finally:
+        instance.shutdown()
+
+
+def test_create_attaches_and_snapshots(manager: RunManager) -> None:
+    run = manager.create(target="https://example.test", mode="quick", budget=5.0)
+    _wait_for(lambda: manager.summary(run.id)["status"] == "running")
+    snapshot = manager.snapshot(run.id)
+    assert snapshot["state"]["scan_state"] == "running"
+    assert [agent["id"] for agent in snapshot["agents"]] == ["root"]
+    assert snapshot["usage"]["cost"] == 0.5
+
+
+def test_command_round_trip(manager: RunManager) -> None:
+    run = manager.create(target="https://example.test", mode="quick")
+    _wait_for(lambda: manager.summary(run.id)["status"] == "running")
+    result = manager.command(run.id, "agent.stop", {"agent_id": "root"})
+    assert result == {"sent": True}
+
+
+def test_capacity_is_enforced(tmp_path: Path) -> None:
+    instance = RunManager(
+        data_dir=tmp_path,
+        max_concurrent=1,
+        worker_command=[sys.executable, "-c", FAKE_WORKER],
+    )
+    try:
+        first = instance.create(target="https://example.test", mode="quick")
+        _wait_for(lambda: instance.summary(first.id)["status"] == "running")
+        with pytest.raises(CapacityError):
+            instance.create(target="https://second.test", mode="quick")
+    finally:
+        instance.shutdown()
+
+
+def test_stop_ends_the_run(manager: RunManager) -> None:
+    run = manager.create(target="https://example.test", mode="quick")
+    _wait_for(lambda: manager.summary(run.id)["status"] == "running")
+    manager.stop(run.id)
+    assert manager.summary(run.id)["status"] == "stopped"
+
+
+def test_unknown_run_raises(manager: RunManager) -> None:
+    with pytest.raises(Exception, match="unknown run"):
+        manager.get("missing")
+
+
+def test_worker_that_never_gets_ready_fails(tmp_path: Path) -> None:
+    instance = RunManager(
+        data_dir=tmp_path,
+        max_concurrent=1,
+        worker_command=[sys.executable, "-c", "raise SystemExit(3)"],
+        ready_timeout=5.0,
+    )
+    try:
+        run = instance.create(target="https://example.test", mode="quick")
+        _wait_for(lambda: instance.summary(run.id)["status"] == "failed")
+        assert "worker exited" in (instance.summary(run.id)["error"] or "")
+    finally:
+        instance.shutdown()

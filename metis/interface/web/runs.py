@@ -1,0 +1,311 @@
+"""Supervision of scan workers: spawn, attach, snapshot, command, stop.
+
+One worker process per run. The gateway never imports the scan engine; it speaks
+protocol v3 over loopback, so a gateway restart cannot kill a running scan and a
+crashed scan cannot take the console down with it.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from metis.interface.web.protocol import CommandError, ProtocolClient, ProtocolError
+from metis.interface.web.worker import READY_ENV, TOKEN_ENV
+
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from pathlib import Path
+
+_ACTIVE = frozenset({"starting", "running"})
+_TERMINAL = frozenset({"completed", "failed", "stopped"})
+_READY_POLL = 0.1
+_STOP_GRACE = 8.0
+
+
+class RunError(RuntimeError):
+    """A run could not be created, found, or commanded."""
+
+
+class CapacityError(RunError):
+    """The instance is already running the maximum number of scans."""
+
+
+@dataclass
+class Run:
+    """Mutable record for one scan; the worker's stream fills in the rest."""
+
+    id: str
+    target: str
+    instruction: str
+    mode: str
+    budget: float | None
+    created_at: str
+    workdir: Path
+    status: str = "starting"
+    error: str | None = None
+    process: subprocess.Popen[bytes] | None = None
+    client: ProtocolClient | None = None
+    changed: threading.Event = field(default_factory=threading.Event)
+    log_path: Path | None = None
+
+
+def _default_worker_command() -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.executable]
+    return [sys.executable, "-c", "from metis.interface.main import main; main()"]
+
+
+class RunManager:
+    """Owns every worker process and the protocol client attached to it."""
+
+    def __init__(
+        self,
+        *,
+        data_dir: Path,
+        max_concurrent: int = 4,
+        worker_command: Sequence[str] | None = None,
+        ready_timeout: float = 60.0,
+    ) -> None:
+        self._data_dir = data_dir
+        self._max_concurrent = max_concurrent
+        self._worker_command = list(worker_command or _default_worker_command())
+        self._ready_timeout = ready_timeout
+        self._runs: dict[str, Run] = {}
+        self._lock = threading.Lock()
+
+    # -- queries ---------------------------------------------------------
+
+    def get(self, run_id: str) -> Run:
+        with self._lock:
+            run = self._runs.get(run_id)
+        if run is None:
+            raise RunError(f"unknown run: {run_id}")
+        return run
+
+    def summaries(self) -> list[dict[str, Any]]:
+        with self._lock:
+            runs = list(self._runs.values())
+        return [self._summary(run) for run in sorted(runs, key=lambda item: item.created_at)]
+
+    def summary(self, run_id: str) -> dict[str, Any]:
+        return self._summary(self.get(run_id))
+
+    def snapshot(self, run_id: str) -> dict[str, Any]:
+        run = self.get(run_id)
+        record = self._summary(run)
+        client = run.client
+        if client is None:
+            record.update({"state": {}, "agents": [], "vulnerabilities": [], "cursor": 0})
+            return record
+        snapshot = client.snapshot()
+        record.update(
+            {
+                "state": snapshot.state,
+                "revision": snapshot.revision,
+                "agents": snapshot.agents,
+                "vulnerabilities": snapshot.vulnerabilities,
+                "cursor": snapshot.event_cursor,
+            }
+        )
+        scan_state = snapshot.state.get("scan_state")
+        if run.status == "running" and scan_state in {"stopped", "failed", "completed"}:
+            record["status"] = scan_state
+        return record
+
+    # -- lifecycle -------------------------------------------------------
+
+    def create(
+        self,
+        *,
+        target: str,
+        instruction: str = "",
+        mode: str = "deep",
+        budget: float | None = None,
+    ) -> Run:
+        cleaned = target.strip()
+        if not cleaned:
+            raise ValueError("target must not be empty")
+        if budget is not None and budget <= 0:
+            raise ValueError("budget must be greater than zero")
+        with self._lock:
+            if (
+                sum(1 for run in self._runs.values() if run.status in _ACTIVE)
+                >= self._max_concurrent
+            ):
+                raise CapacityError(
+                    f"this instance already runs {self._max_concurrent} scans; "
+                    "wait for one to finish"
+                )
+            run_id = uuid.uuid4().hex[:12]
+            workdir = self._data_dir / "runs" / run_id
+            workdir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            run = Run(
+                id=run_id,
+                target=cleaned,
+                instruction=instruction.strip(),
+                mode=mode,
+                budget=budget,
+                created_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                workdir=workdir,
+            )
+            run.log_path = workdir / "worker.log"
+            self._runs[run.id] = run
+        token = secrets.token_hex(32)
+        thread = threading.Thread(
+            target=self._attach,
+            args=(run, token),
+            name=f"run-{run.id}",
+            daemon=True,
+        )
+        thread.start()
+        return run
+
+    def _argv(self, run: Run) -> list[str]:
+        argv = [*self._worker_command, "--target", run.target, "--scan-mode", run.mode]
+        if run.instruction:
+            argv.extend(["--instruction", run.instruction])
+        if run.budget is not None:
+            argv.extend(["--max-budget", str(run.budget)])
+        return argv
+
+    def _attach(self, run: Run, token: str) -> None:
+        ready_path = run.workdir / ".worker-ready.json"
+        env = os.environ.copy()
+        env[TOKEN_ENV] = token
+        env[READY_ENV] = str(ready_path)
+        env.setdefault("METIS_TELEMETRY", "0")
+        log_handle = (run.log_path or (run.workdir / "worker.log")).open("ab")
+        try:
+            run.process = subprocess.Popen(  # noqa: S603 - argv is built here, never a shell
+                self._argv(run),
+                cwd=str(run.workdir),
+                env=env,
+                stdout=log_handle,
+                stderr=subprocess.STDOUT,
+            )
+            port = self._wait_ready(run, ready_path)
+            connection = socket.create_connection(("127.0.0.1", port), timeout=15.0)
+            connection.sendall(token.encode("ascii"))
+            client = ProtocolClient(connection, on_change=run.changed)
+            client.start()
+            run.client = client
+            run.status = "running"
+            run.changed.set()
+            return_code = run.process.wait()
+            if run.status not in _TERMINAL:
+                run.status = "completed" if return_code == 0 else "failed"
+                if return_code != 0:
+                    run.error = f"worker exited with status {return_code}"
+        except (OSError, ProtocolError, RunError) as exc:
+            run.status = "failed"
+            run.error = str(exc)
+            _terminate(run.process)
+        finally:
+            run.changed.set()
+            log_handle.close()
+
+    def _wait_ready(self, run: Run, ready_path: Path) -> int:
+        deadline = time.monotonic() + self._ready_timeout
+        while time.monotonic() < deadline:
+            process = run.process
+            if process is not None and process.poll() is not None:
+                raise RunError(
+                    f"worker exited before it was ready ({process.returncode}); see {run.log_path}"
+                )
+            if ready_path.is_file():
+                try:
+                    payload = json.loads(ready_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    time.sleep(_READY_POLL)
+                    continue
+                port = payload.get("port")
+                if isinstance(port, int) and port > 0:
+                    return port
+            time.sleep(_READY_POLL)
+        raise RunError(f"worker did not become ready within {self._ready_timeout:.0f}s")
+
+    # -- control ---------------------------------------------------------
+
+    def command(
+        self, run_id: str, message_type: str, payload: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        run = self.get(run_id)
+        client = run.client
+        if client is None or client.closed:
+            raise RunError("run is not attached")
+        try:
+            return client.command(message_type, payload or {})
+        except (CommandError, ProtocolError) as exc:
+            raise RunError(str(exc)) from exc
+
+    def stop(self, run_id: str) -> None:
+        run = self.get(run_id)
+        if run.status in _TERMINAL:
+            return
+        run.status = "stopped"
+        client = run.client
+        if client is not None and not client.closed:
+            with contextlib.suppress(CommandError, ProtocolError):
+                client.command("app.quit", {}, timeout=3.0)
+            client.close()
+        process = run.process
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=_STOP_GRACE)
+            except subprocess.TimeoutExpired:
+                process.kill()
+        run.changed.set()
+
+    def shutdown(self) -> None:
+        """Stop every worker; used when the gateway exits."""
+        with self._lock:
+            run_ids = list(self._runs)
+        for run_id in run_ids:
+            try:
+                self.stop(run_id)
+            except RunError:
+                continue
+
+    # -- internals -------------------------------------------------------
+
+    @staticmethod
+    def _summary(run: Run) -> dict[str, Any]:
+        state = run.client.snapshot().state if run.client is not None else {}
+        return {
+            "id": run.id,
+            "target": run.target,
+            "instruction": run.instruction,
+            "mode": run.mode,
+            "budget": run.budget,
+            "status": run.status,
+            "error": run.error,
+            "created_at": run.created_at,
+            "scan_state": state.get("scan_state"),
+            "usage": state.get("usage") or {},
+        }
+
+
+def _terminate(process: subprocess.Popen[bytes] | None) -> None:
+    if process is None or process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        process.kill()
+
+
+__all__ = ["CapacityError", "Run", "RunError", "RunManager"]

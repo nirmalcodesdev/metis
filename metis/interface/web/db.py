@@ -1,0 +1,116 @@
+"""SQLite storage for the console gateway.
+
+Only the gateway process opens this database. Scan workers write their run
+directory and never touch it, so every write here is single-process by design.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+SCHEMA_VERSION = 1
+
+_SCHEMA_TABLE = """
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    applied_at TEXT NOT NULL
+)
+"""
+
+_MIGRATIONS: dict[int, tuple[str, ...]] = {
+    1: (
+        """
+        CREATE TABLE users (
+            id TEXT PRIMARY KEY,
+            email TEXT NOT NULL COLLATE NOCASE UNIQUE,
+            display_name TEXT NOT NULL,
+            role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'operator', 'viewer')),
+            password_salt TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+            created_at TEXT NOT NULL,
+            last_login_at TEXT
+        )
+        """,
+        """
+        CREATE TABLE auth_sessions (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            csrf_token TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            last_seen_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            ip TEXT,
+            user_agent TEXT
+        )
+        """,
+        "CREATE INDEX idx_auth_sessions_user ON auth_sessions(user_id)",
+        """
+        CREATE TABLE audit_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            at TEXT NOT NULL,
+            actor_id TEXT,
+            actor_email TEXT,
+            action TEXT NOT NULL,
+            object_type TEXT,
+            object_id TEXT,
+            ip TEXT,
+            outcome TEXT NOT NULL,
+            detail TEXT
+        )
+        """,
+        "CREATE INDEX idx_audit_log_at ON audit_log(at)",
+    ),
+}
+
+
+def utc_now() -> str:
+    """Timestamp stored in every row; ISO 8601, UTC, second precision."""
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def connect(path: Path) -> sqlite3.Connection:
+    """Open the console database with the pragmas the gateway depends on."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(path, timeout=10.0)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA journal_mode=WAL")
+    connection.execute("PRAGMA foreign_keys=ON")
+    connection.execute("PRAGMA busy_timeout=5000")
+    return connection
+
+
+def migrate(connection: sqlite3.Connection) -> int:
+    """Apply pending migrations and return the schema version now in place."""
+    connection.execute(_SCHEMA_TABLE)
+    row = connection.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()
+    current = int(row[0]) if row is not None else 0
+    for version in sorted(_MIGRATIONS):
+        if version <= current:
+            continue
+        for statement in _MIGRATIONS[version]:
+            connection.execute(statement)
+        connection.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+            (version, utc_now()),
+        )
+        current = version
+    connection.commit()
+    return current
+
+
+def open_database(path: Path) -> sqlite3.Connection:
+    """Open and migrate in one step; the gateway's normal entry point."""
+    connection = connect(path)
+    migrate(connection)
+    return connection
+
+
+__all__ = ["SCHEMA_VERSION", "connect", "migrate", "open_database", "utc_now"]

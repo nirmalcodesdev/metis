@@ -478,6 +478,11 @@ Metis Cloud:
         ),
     )
 
+    parser.add_argument(
+        "--web-worker",
+        action="store_true",
+        help=argparse.SUPPRESS,
+    )
     args = parser.parse_args()
     # Startup-resolved state lives alongside the parsed flags. The full schema
     # is established here so downstream code reads attributes directly.

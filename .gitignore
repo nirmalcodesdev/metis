@@ -3,6 +3,8 @@
 node_modules/
 metis/interface/viewer/frontend/node_modules/
 metis/interface/viewer/frontend/.vite/
+metis/interface/web/frontend/playwright-report/
+metis/interface/web/frontend/test-results/
 
 # Python
 __pycache__/

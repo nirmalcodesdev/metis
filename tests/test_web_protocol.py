@@ -1,0 +1,273 @@
+"""The gateway's protocol-v3 client, exercised against a scripted worker."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import socket
+import struct
+import threading
+import time
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from metis.interface.tui.backend.protocol import PROTOCOL_CAPABILITIES, PROTOCOL_VERSION
+from metis.interface.web.protocol import CommandError, ProtocolClient, ProtocolError
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+
+_HEADER = struct.Struct(">I")
+
+
+def _send_frame(connection: socket.socket, message: dict[str, Any]) -> None:
+    raw = json.dumps(message).encode("utf-8")
+    connection.sendall(_HEADER.pack(len(raw)) + raw)
+
+
+def _recv_exactly(connection: socket.socket, size: int) -> bytes:
+    chunks: list[bytes] = []
+    remaining = size
+    while remaining:
+        chunk = connection.recv(remaining)
+        if not chunk:
+            raise EOFError
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def _recv_frame(connection: socket.socket) -> dict[str, Any]:
+    (size,) = _HEADER.unpack(_recv_exactly(connection, _HEADER.size))
+    return json.loads(_recv_exactly(connection, size).decode("utf-8"))
+
+
+def _hello() -> dict[str, Any]:
+    return {
+        "version": PROTOCOL_VERSION,
+        "type": "hello",
+        "payload": {"capabilities": list(PROTOCOL_CAPABILITIES)},
+    }
+
+
+def _state(revision: int, state: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "version": PROTOCOL_VERSION,
+        "type": "state",
+        "payload": {"revision": revision, "state": state},
+    }
+
+
+def _bootstrap(
+    collection: str, items: list[dict[str, Any]], *, done: bool = True
+) -> dict[str, Any]:
+    return {
+        "version": PROTOCOL_VERSION,
+        "type": "collection_bootstrap",
+        "payload": {
+            "collection": collection,
+            "revision": 1,
+            "cursor": 0,
+            "next_cursor": len(items),
+            "done": done,
+            "items": items,
+        },
+    }
+
+
+def _delta(collection: str, operations: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "version": PROTOCOL_VERSION,
+        "type": "collection_delta",
+        "payload": {
+            "collection": collection,
+            "base_revision": 1,
+            "revision": 2,
+            "cursor": 0,
+            "next_cursor": len(operations),
+            "done": True,
+            "operations": operations,
+        },
+    }
+
+
+@pytest.fixture
+def pair() -> Iterator[tuple[socket.socket, socket.socket]]:
+    left, right = socket.socketpair()
+    try:
+        yield left, right
+    finally:
+        for connection in (left, right):
+            with contextlib.suppress(OSError):
+                connection.close()
+
+
+def _start_client(connection: socket.socket) -> ProtocolClient:
+    client = ProtocolClient(connection)
+    client.start()
+    return client
+
+
+def _wait_for(predicate: Callable[[], bool], *, timeout: float = 2.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.01)
+    raise AssertionError("condition not reached in time")
+
+
+def test_handshake_state_and_collections(pair: tuple[socket.socket, socket.socket]) -> None:
+    client_socket, worker_socket = pair
+
+    def worker() -> None:
+        _send_frame(worker_socket, _hello())
+        ready = _recv_frame(worker_socket)
+        assert ready["type"] == "ready"
+        _send_frame(worker_socket, _state(1, {"scan_state": "running", "usage": {"cost": 0.1}}))
+        _send_frame(worker_socket, _bootstrap("agents", [{"id": "root", "name": "Metis"}]))
+        _send_frame(
+            worker_socket, _bootstrap("events", [{"id": "e1", "type": "system"}], done=False)
+        )
+        _send_frame(worker_socket, _bootstrap("events", [{"id": "e2", "type": "tool"}], done=True))
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    client = _start_client(client_socket)
+    try:
+        _wait_for(lambda: client.snapshot().revision == 1)
+        snapshot = client.snapshot()
+        assert snapshot.state["scan_state"] == "running"
+        assert [agent["id"] for agent in snapshot.agents] == ["root"]
+        assert [event["id"] for event in snapshot.events] == ["e1", "e2"]
+        assert snapshot.event_cursor == 2
+    finally:
+        client.close()
+
+
+def test_delta_upserts_and_deletes(pair: tuple[socket.socket, socket.socket]) -> None:
+    client_socket, worker_socket = pair
+
+    def worker() -> None:
+        _send_frame(worker_socket, _hello())
+        _recv_frame(worker_socket)
+        _send_frame(worker_socket, _bootstrap("vulnerabilities", [{"id": "v1", "title": "IDOR"}]))
+        _send_frame(
+            worker_socket,
+            _delta(
+                "vulnerabilities",
+                [
+                    {"op": "upsert", "item": {"id": "v1", "title": "IDOR (validated)"}},
+                    {"op": "upsert", "item": {"id": "v2", "title": "SQLi"}},
+                    {"op": "delete", "id": "missing"},
+                ],
+            ),
+        )
+        threading.Event().wait(1.0)
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    client = _start_client(client_socket)
+    try:
+        _wait_for(lambda: len(client.snapshot().vulnerabilities) == 2)
+        titles = {item["id"]: item["title"] for item in client.snapshot().vulnerabilities}
+        assert titles == {"v1": "IDOR (validated)", "v2": "SQLi"}
+    finally:
+        client.close()
+
+
+def test_command_round_trip(pair: tuple[socket.socket, socket.socket]) -> None:
+    client_socket, worker_socket = pair
+
+    def worker() -> None:
+        _send_frame(worker_socket, _hello())
+        _recv_frame(worker_socket)
+        message = _recv_frame(worker_socket)
+        _send_frame(
+            worker_socket,
+            {
+                "version": PROTOCOL_VERSION,
+                "type": "command_result",
+                "request_id": message["request_id"],
+                "payload": {"ok": True, "command": message["type"], "result": {"sent": True}},
+            },
+        )
+        threading.Event().wait(1.0)
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    client = _start_client(client_socket)
+    try:
+        result = client.command("agent.send_message", {"agent_id": "root", "message": "hi"})
+        assert result == {"sent": True}
+    finally:
+        client.close()
+
+
+def test_command_error_is_raised(pair: tuple[socket.socket, socket.socket]) -> None:
+    client_socket, worker_socket = pair
+
+    def worker() -> None:
+        _send_frame(worker_socket, _hello())
+        _recv_frame(worker_socket)
+        message = _recv_frame(worker_socket)
+        _send_frame(
+            worker_socket,
+            {
+                "version": PROTOCOL_VERSION,
+                "type": "command_result",
+                "request_id": message["request_id"],
+                "payload": {
+                    "ok": False,
+                    "command": message["type"],
+                    "error": {"code": "invalid_request", "message": "bad agent id"},
+                },
+            },
+        )
+        threading.Event().wait(1.0)
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    client = _start_client(client_socket)
+    try:
+        with pytest.raises(CommandError) as raised:
+            client.command("agent.stop", {"agent_id": ""})
+        assert raised.value.code == "invalid_request"
+    finally:
+        client.close()
+
+
+def test_wrong_protocol_version_is_rejected(pair: tuple[socket.socket, socket.socket]) -> None:
+    client_socket, worker_socket = pair
+
+    def worker() -> None:
+        _send_frame(worker_socket, {"version": 2, "type": "hello", "payload": {}})
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    with pytest.raises(ProtocolError):
+        ProtocolClient(client_socket).start()
+    client_socket.close()
+
+
+def test_events_after_cursor_returns_only_newer(pair: tuple[socket.socket, socket.socket]) -> None:
+    client_socket, worker_socket = pair
+
+    def worker() -> None:
+        _send_frame(worker_socket, _hello())
+        _recv_frame(worker_socket)
+        _send_frame(worker_socket, _bootstrap("events", [{"id": "e1"}, {"id": "e2"}]))
+        threading.Event().wait(1.0)
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    client = _start_client(client_socket)
+    try:
+        _wait_for(lambda: client.snapshot().event_cursor == 2)
+        assert [event["id"] for event in client.events_after(1)] == ["e2"]
+        assert client.events_after(2) == []
+    finally:
+        client.close()

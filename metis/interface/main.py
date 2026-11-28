@@ -61,6 +61,7 @@ logger = logging.getLogger(__name__)
 
 _ROOT_SUBCOMMAND_HELP = """
 Additional commands:
+  metis web [init]         Run the self-hosted console (multi-engagement web UI)
   metis cloud ...          Use the managed Metis platform
   metis auth ...           Manage model-subscription sign-in
   metis view [RUN]         View a completed or running scan
@@ -449,6 +450,13 @@ def main() -> None:
         run_view(sys.argv[2:])
         return
 
+    # `metis web [init]` runs the self-hosted console; it needs no target and
+    # no scan setup, so it is dispatched before the scan argument parser.
+    if len(sys.argv) > 1 and sys.argv[1] == "web":
+        from metis.interface.web.cli import run_web
+
+        sys.exit(run_web(sys.argv[2:]))
+
     # `metis auth …` manages model-subscription sign-in and exits; it needs no
     # target, Docker, or scan setup.
     if len(sys.argv) > 1 and sys.argv[1] == "auth":
@@ -492,6 +500,13 @@ def main() -> None:
 
     if args.non_interactive or not args.needs_setup:
         _bootstrap_scan(args)
+
+    # Console scans run as workers: same preparation, no terminal UI.
+    if getattr(args, "web_worker", False):
+        from metis.interface.web.worker import run_web_worker
+
+        asyncio.run(run_web_worker(args))
+        return
 
     from metis.report.state import get_global_report_state
 

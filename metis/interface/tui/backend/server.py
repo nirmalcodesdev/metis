@@ -104,6 +104,13 @@ class TuiBackendServer:
         self._broadcast_task = None
         self._close_socket()
 
+    async def wait_closed(self) -> None:
+        """Wait until the peer disconnects, or the transport fails."""
+        task = self._reader_task
+        if task is not None:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
     def _close_socket(self) -> None:
         if self._socket is not None:
             self._socket.close()
