@@ -227,3 +227,12 @@ def test_health_is_public(console: tuple[ConsoleServer, int]) -> None:
 def test_unknown_path_returns_404(console: tuple[ConsoleServer, int]) -> None:
     _, port = console
     assert _call(port, "GET", "/nope").status == 404
+
+
+def test_settings_deep_link_serves_the_spa(console: tuple[ConsoleServer, int]) -> None:
+    """A reload on /settings must return the app shell, not a 404."""
+    _, port = console
+    response = _call(port, "GET", "/settings")
+    assert response.status == 200
+    assert "text/html" in response.headers.get("content-type", "")
+    assert b'<div id="root">' in response.body
