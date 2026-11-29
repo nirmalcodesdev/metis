@@ -135,6 +135,12 @@ class RunManager:
                 run.status = "failed"
                 run.error = "interrupted: the console restarted while this run was in progress"
                 self._store.update(run)
+            elif run.target in {"", f"run {run.id}"}:
+                # Adopted before its engine record existed (or with the old
+                # placeholder): re-read it, and say "unknown" if it never came.
+                record = _engine_record(run.workdir)
+                run.target = record["target"] if record else "unknown target"
+                self._store.update(run)
             self._runs[run.id] = run
         self._adopt_orphans()
 
