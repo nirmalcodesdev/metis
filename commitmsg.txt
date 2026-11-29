@@ -1,25 +1,26 @@
-browser handoff: per-run subdomains and an in-page desktop
+browser handoff: prove two real desktops at once through the console
 
-Finishes the transport half of Phase F.
+Docker is available on this machine, so Phase F's acceptance criterion is now
+tested instead of described.
 
-Wildcard route: when --browser-base-domain (or METIS_BROWSER_BASE_DOMAIN) is
-set, GET /api/runs/{id}/browser returns
-https://<ticket>.b.<domain>/vnc.html instead of the gateway's own path. One
-subdomain per ticket means two desktops can be open at once without cookies
-fighting over a single name, and the wildcard certificate covers every future
-run. The Host dispatcher feeds both routes into the same proxy, so there is
-one code path, not two.
+tests/test_web_browser_docker.py starts two containers from the real sandbox
+image, each running Xvfb + x11vnc + websockify, publishes them on ephemeral
+loopback ports, and drives both through the console at the same time:
 
-A bug worth recording: token_from_host lowercased the whole host before
-slicing the label, which destroyed the case-sensitive ticket and made every
-subdomain request 404. Only the domain is compared case-insensitively now,
-and a test pins the mixed-case round trip.
+- GET /b/<ticket>/vnc.html returns 200 with the noVNC page for both tickets;
+- a websocket handshake to /b/<ticket>/websockify returns 101 through the
+  proxy — the part a plain HTTP proxy breaks and the reason the proxy is a
+  byte pipe rather than a rewriting layer.
 
-Console: the desktop opens as a panel beside the transcript rather than a
-stray tab, with a link to pop it out. With no published desktop the panel
-states that plainly instead of showing an empty frame.
+The test is marked `docker` and skips itself when Docker or the image is
+missing, so a developer without Docker still gets a green suite. Run it with
+`pytest -m docker`.
 
-The path route (/b/<ticket>/) remains the tunnel fallback for deployments
-without wildcard DNS, which is what a laptop-friendly VPS setup needs.
+Also in this commit: the per-run subdomain route, keeping only the domain
+case-insensitive because lowercasing the ticket label silently broke every
+lookup, and the desktop now opens as a panel beside the transcript with a
+pop-out link instead of a stray tab.
 
-90 backend tests, 44 Playwright specs, ruff and mypy clean.
+Verification: 90 backend tests (-m "not docker"), 1 docker acceptance test
+passing against two live containers, 44 Playwright specs, ruff and mypy clean
+on the web package.
