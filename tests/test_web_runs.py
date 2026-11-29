@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
 from metis.interface.web.run_store import RunStore
 from metis.interface.web.runs import CapacityError, Run, RunManager, _default_worker_command
+from metis.interface.web.server import _compose_instruction
 
 
 FAKE_WORKER = r"""
@@ -267,6 +268,51 @@ def test_a_row_that_claims_to_be_running_is_marked_interrupted(tmp_path: Path) -
         assert "interrupted" in str(summary["error"])
     finally:
         manager.shutdown()
+
+
+def test_duration_and_targets_reach_the_worker_argv(tmp_path: Path) -> None:
+    """A scoped scan passes every target and its time window to the engine."""
+    manager = RunManager(
+        data_dir=tmp_path,
+        max_concurrent=1,
+        worker_command=[sys.executable, "-c", "import time; time.sleep(5)"],
+        ready_timeout=0.2,
+    )
+    run = Run(
+        id="argv00000001",
+        target="https://a.test +1",
+        instruction="Authorised scope",
+        mode="deep",
+        budget=None,
+        created_at="2026-11-29T00:00:00Z",
+        workdir=tmp_path,
+        targets=["https://a.test", "https://b.test"],
+        duration="2h",
+    )
+    argv = manager._argv(run)
+    assert argv.count("--target") == 2
+    assert "https://a.test" in argv and "https://b.test" in argv
+    assert "--duration" in argv
+    assert argv[argv.index("--duration") + 1] == "2h"
+    assert argv[argv.index("--instruction") + 1] == "Authorised scope"
+
+
+def test_scope_is_composed_into_the_instruction_prompt() -> None:
+    """The launch fields become one prompt the agent can actually follow."""
+    prompt = _compose_instruction(
+        ["https://app.test", "api.test"], ["/admin"], "1h30m", "Test account demo:demo."
+    )
+    assert "Authorised scope" in prompt
+    assert "- https://app.test" in prompt
+    assert "- api.test" in prompt
+    assert "Out of scope" in prompt
+    assert "- /admin" in prompt
+    assert "Time budget: 1h30m" in prompt
+    assert "Test account demo:demo." in prompt
+
+    bare = _compose_instruction(["https://app.test"], [], None, "")
+    assert "Out of scope" not in bare
+    assert "Time budget" not in bare
 
 
 def test_legacy_run_directories_are_adopted(tmp_path: Path) -> None:

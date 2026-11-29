@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { startScan } from "./helpers";
+
 async function openFirstRun(page: Page): Promise<void> {
   const target = `https://browser-${Date.now()}.example.com`;
   await page.goto("/");
@@ -8,8 +10,7 @@ async function openFirstRun(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
   await page.locator('a[href^="/scan"]:visible').first().click();
-  await page.getByLabel("Target").fill(target);
-  await page.getByRole("button", { name: "Start scan" }).click();
+  await startScan(page, target);
   await expect(page).toHaveURL(/\/runs\/[0-9a-f]+$/, { timeout: 15_000 });
 }
 

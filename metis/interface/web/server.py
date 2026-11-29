@@ -14,6 +14,7 @@ import json
 import logging
 import mimetypes
 import os
+import re
 import select
 import socket
 import time
@@ -182,6 +183,44 @@ def _optional_budget(raw: object) -> float | None | _InvalidBudget:
     except ValueError:
         return _INVALID_BUDGET
     return value if value > 0 else _INVALID_BUDGET
+
+
+# The engine parses '30m', '2h', '1h30m'; refuse anything it would refuse.
+_DURATION = re.compile(r"^(\d+[smhd])+$")
+
+
+def _target_list(body: dict[str, object]) -> list[str]:
+    """In-scope targets, accepting the new list form and the old single field."""
+    raw = body.get("targets")
+    items: list[str] = []
+    if isinstance(raw, list):
+        items = [item.strip() for item in raw if isinstance(item, str) and item.strip()]
+    if not items:
+        single = body.get("target")
+        if isinstance(single, str) and single.strip():
+            items = [single.strip()]
+    return items
+
+
+def _compose_instruction(
+    targets: list[str], out_of_scope: list[str], duration: object, notes: str
+) -> str:
+    """Turn the launch fields into the prompt the agent actually reads.
+
+    The operator fills in scope, exclusions and a time budget; the engine takes
+    one instruction, so the framing is composed here, in one place, and the
+    worker's opening message shows exactly what was authorised.
+    """
+    lines = ["Authorised scope — test only these targets:"]
+    lines += [f"- {item}" for item in targets]
+    if out_of_scope:
+        lines += ["", "Out of scope — do not test, touch or enumerate:"]
+        lines += [f"- {item}" for item in out_of_scope]
+    if isinstance(duration, str) and duration.strip():
+        lines += ["", f"Time budget: {duration.strip()}. Finish and report inside it."]
+    if notes.strip():
+        lines += ["", "Operator notes:", notes.strip()]
+    return "\n".join(lines)
 
 
 _SEVERITY_ORDER = ("critical", "high", "medium", "low", "info")
@@ -1302,14 +1341,32 @@ class _Handler(BaseHTTPRequestHandler):
             self._respond_json(HTTPStatus.FORBIDDEN, {"error": "invalid_csrf"})
             return
         body = self._read_json()
-        target = body.get("target")
-        if not isinstance(target, str) or not target.strip():
-            self._respond_json(HTTPStatus.BAD_REQUEST, {"error": "target is required"})
+        targets = _target_list(body)
+        if not targets:
+            self._respond_json(HTTPStatus.BAD_REQUEST, {"error": "at least one target is required"})
             return
-        instruction = body.get("instruction", "")
-        if not isinstance(instruction, str):
+        notes = body.get("instruction", "")
+        if not isinstance(notes, str):
             self._respond_json(HTTPStatus.BAD_REQUEST, {"error": "instruction must be text"})
             return
+        out_of_scope = body.get("out_of_scope") or []
+        if not isinstance(out_of_scope, list) or not all(
+            isinstance(item, str) for item in out_of_scope
+        ):
+            self._respond_json(HTTPStatus.BAD_REQUEST, {"error": "out_of_scope must be a list"})
+            return
+        duration = body.get("duration")
+        if duration is not None and (
+            not isinstance(duration, str) or not _DURATION.match(duration.strip())
+        ):
+            self._respond_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "duration must look like 30m, 2h or 1h30m"},
+            )
+            return
+        instruction = _compose_instruction(
+            targets, [item.strip() for item in out_of_scope if item.strip()], duration, notes
+        )
         mode = body.get("mode", "deep")
         if mode not in _SCAN_MODES:
             self._respond_json(HTTPStatus.BAD_REQUEST, {"error": "unknown scan mode"})
@@ -1320,7 +1377,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         try:
             run = self.server.runs.create(
-                target=target,
+                target=targets[0] if len(targets) == 1 else f"{targets[0]} +{len(targets) - 1}",
+                targets=targets,
+                duration=str(duration).strip() if isinstance(duration, str) else None,
                 instruction=instruction,
                 mode=str(mode),
                 budget=budget,

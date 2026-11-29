@@ -1,6 +1,8 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 
+import { startScan } from "./helpers";
+
 /**
  * WCAG 2.2 AA is a stated bar, so it gets a gate rather than a review note.
  * Only serious and critical violations fail: a contrast nit on a decorative
@@ -46,8 +48,7 @@ test("the chat console has no serious accessibility violations", async ({ page }
   await page.getByLabel("Password").fill("metis-e2e-console-2026");
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.locator('a[href^="/scan"]:visible').first().click();
-  await page.getByLabel("Target").fill(target);
-  await page.getByRole("button", { name: "Start scan" }).click();
+  await startScan(page, target);
   await expect(page).toHaveURL(/\/runs\/[0-9a-f]+$/, { timeout: 15_000 });
 
   const violations = await audit(page);

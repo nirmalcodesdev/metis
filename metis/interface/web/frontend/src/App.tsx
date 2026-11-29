@@ -1,52 +1,16 @@
-import { useCallback, useEffect, useState } from "react";
-import { Activity, LogOut, Menu, Plus, Settings2, ShieldCheck, Users, X } from "lucide-react";
-import {
-  createEngagement,
-  fetchEngagements,
-  fetchFindings,
-  fetchMe,
-  fetchRuns,
-  signIn,
-  signOut,
-  updateEngagement,
-  type Engagement,
-  type FindingsPayload,
-  type Me,
-  type Run,
-} from "./api";
-import { EngagementRail } from "./components/EngagementRail";
-import { FindingsBoard } from "./components/FindingsBoard";
+import { useEffect, useState } from "react";
+import { ShieldCheck } from "lucide-react";
+import { fetchMe, signIn, type Me } from "./api";
+import Dashboard from "./pages/Dashboard";
+import Scan from "./pages/Scan";
+import RunPage from "./pages/Run";
 import Settings from "./pages/Settings";
 import Admin from "./pages/Admin";
-import Scan from "./pages/Scan";
-import RunPage from "./run";
-
-const ACTIVE = new Set(["starting", "running"]);
-
-const STATUS_TONE: Record<string, string> = {
-  running: "border-emerald-500/25 bg-emerald-500/10 text-emerald-300",
-  starting: "border-amber-500/25 bg-amber-500/10 text-amber-300",
-  completed: "border-white/10 bg-white/5 text-zinc-300",
-  failed: "border-red-500/25 bg-red-500/10 text-red-300",
-  stopped: "border-white/10 bg-white/5 text-zinc-400",
-};
-
-function Status({ status }: { status: string }) {
-  const tone = STATUS_TONE[status] ?? STATUS_TONE.stopped;
-  return (
-    <span
-      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] leading-4 ${tone}`}
-    >
-      <span className="h-1.5 w-1.5 rounded-full bg-current" />
-      {status}
-    </span>
-  );
-}
 
 function Splash() {
   return (
-    <div className="grid min-h-screen place-items-center text-sm text-[var(--color-faint)]">
-      Loading…
+    <div className="grid min-h-screen place-items-center">
+      <span aria-hidden className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--color-faint)]" />
     </div>
   );
 }
@@ -66,30 +30,43 @@ function Login({ onSignedIn }: { onSignedIn: () => void }) {
       onSignedIn();
     } catch (exception) {
       setError(exception instanceof Error ? exception.message : "Sign-in failed.");
-    } finally {
       setBusy(false);
     }
   };
 
   return (
     <div className="grid min-h-screen place-items-center px-5 py-10">
-      <form onSubmit={submit} className="w-full max-w-[360px]">
-        <div className="mb-8 flex items-center gap-2 text-[var(--color-muted)]">
-          <span className="grid h-7 w-7 place-items-center rounded-md border border-[var(--color-line)] bg-[var(--color-panel)]">
-            <ShieldCheck size={15} className="text-[var(--color-accent)]" />
+      <form onSubmit={submit} className="w-full max-w-[352px]">
+        <div className="mb-9 flex items-center gap-2.5">
+          <span className="grid h-8 w-8 place-items-center rounded-md border border-[var(--color-line-strong)] bg-[var(--color-raised)]">
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden>
+              <path
+                d="M4 20V6.5L12 3l8 3.5V20h-4v-7l-4-1.6-4 1.6v7z"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinejoin="round"
+              />
+            </svg>
           </span>
-          <span className="text-xs font-medium tracking-[0.14em] uppercase">Metis</span>
+          <span className="text-[12px] font-medium tracking-[0.16em] uppercase">Metis</span>
         </div>
-        <h1 className="mb-1 text-[22px] font-semibold tracking-tight">Sign in to the console</h1>
-        <p className="mb-7 text-[13px] text-[var(--color-muted)]">
+
+        <h1 className="text-[20px] font-medium tracking-[-0.02em]">Sign in to the console</h1>
+        <p className="mb-8 mt-1 text-[12.5px] text-[var(--color-muted)]">
           Accounts are created by the instance owner.
         </p>
+
         {error && (
-          <p role="alert" className="mb-4 rounded-md border border-red-500/20 bg-red-500/5 px-3 py-2 text-[13px] text-red-300">
+          <p
+            role="alert"
+            className="mb-4 rounded-md border border-red-500/25 bg-red-500/[0.06] px-3 py-2 text-[12px] text-red-200"
+          >
             {error}
           </p>
         )}
-        <label className="mb-1.5 block text-xs text-[var(--color-muted)]" htmlFor="email">
+
+        <label className="field-label" htmlFor="email">
           Email
         </label>
         <input
@@ -97,11 +74,13 @@ function Login({ onSignedIn }: { onSignedIn: () => void }) {
           type="email"
           autoComplete="username"
           required
+          autoFocus
           className="field mb-4"
           value={email}
           onChange={(event) => setEmail(event.target.value)}
         />
-        <label className="mb-1.5 block text-xs text-[var(--color-muted)]" htmlFor="password">
+
+        <label className="field-label" htmlFor="password">
           Password
         </label>
         <input
@@ -109,307 +88,46 @@ function Login({ onSignedIn }: { onSignedIn: () => void }) {
           type="password"
           autoComplete="current-password"
           required
-          className="field mb-6"
+          className="field mb-5"
           value={password}
           onChange={(event) => setPassword(event.target.value)}
         />
-        <button className="btn w-full" disabled={busy}>
-          {busy ? "Signing in…" : "Sign in"}
+
+        <button className="btn w-full" disabled={busy || !email || !password}>
+          <ShieldCheck size={13} /> {busy ? "Signing in…" : "Sign in"}
         </button>
+
+        <p className="mt-6 text-[11px] leading-relaxed text-[var(--color-faint)]">
+          Self-hosted. Scans, findings and credentials stay on this instance.
+        </p>
       </form>
     </div>
   );
 }
 
-function RunItem({ run }: { run: Run }) {
-  const cost = run.usage?.cost ?? 0;
-  const started = run.created_at.replace("T", " ").replace("Z", "");
-  return (
-    <li className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 gap-y-1.5 px-4 py-3.5 transition-colors hover:bg-white/[0.02] sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-center">
-      <div className="col-span-2 flex min-w-0 items-center gap-2.5 sm:col-span-1">
-        <Status status={run.status} />
-        <span className="truncate font-mono text-[13px] text-[var(--color-ink)]">
-          <a href={`/runs/${run.id}`} className="hover:underline">
-            {run.target}
-          </a>
-        </span>
-      </div>
-      <div className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--color-faint)] sm:col-span-3">
-        <span>{run.mode}</span>
-        <span aria-hidden>·</span>
-        <span className="font-mono">{started}</span>
-        {run.error && (
-          <>
-            <span aria-hidden>·</span>
-            <span className="min-w-0 truncate text-red-300">{run.error}</span>
-          </>
-        )}
-      </div>
-      <div className="col-start-2 row-start-1 justify-self-end font-mono text-xs text-[var(--color-muted)] sm:col-start-auto sm:row-start-auto">
-        ${cost.toFixed(2)}
-      </div>
-      <div className="hidden text-[11px] text-[var(--color-faint)] sm:block">
-        {run.budget ? `$${run.budget.toFixed(0)} cap` : "no cap"}
-      </div>
-    </li>
-  );
-}
-
-function Console({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
-  const [runs, setRuns] = useState<Run[]>([]);
-  const [engagements, setEngagements] = useState<Engagement[]>([]);
-  const [selected, setSelected] = useState<string | null>(null);
-  const [railOpen, setRailOpen] = useState(false);
-  const [findings, setFindings] = useState<FindingsPayload | null>(null);
-  const [findingsError, setFindingsError] = useState<string | null>(null);
-  const [findingsLoading, setFindingsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const refresh = useCallback(async () => {
-    try {
-      const [loadedRuns, loadedEngagements] = await Promise.all([
-        fetchRuns(),
-        fetchEngagements(),
-      ]);
-      setRuns(loadedRuns);
-      setEngagements(loadedEngagements);
-      setError(null);
-    } catch (exception) {
-      setError(exception instanceof Error ? exception.message : "Could not load runs.");
-    }
-  }, []);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  const loadFindings = useCallback(async () => {
-    setFindingsLoading(true);
-    try {
-      setFindings(await fetchFindings(selected));
-      setFindingsError(null);
-    } catch (exception) {
-      setFindingsError(
-        exception instanceof Error ? exception.message : "Could not load findings."
-      );
-    } finally {
-      setFindingsLoading(false);
-    }
-  }, [selected]);
-
-  useEffect(() => {
-    void loadFindings();
-  }, [loadFindings]);
-
-  useEffect(() => {
-    if (!runs.some((run) => ACTIVE.has(run.status))) return;
-    const timer = window.setInterval(() => {
-      void refresh();
-      void loadFindings();
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [runs, refresh, loadFindings]);
-
-  const signOutNow = async () => {
-    await signOut(me.csrf);
-    onSignedOut();
-  };
-  const newScanHref = "/scan" + (selected ? "?engagement=" + selected : "");
-  const counts = runs.reduce((map, run) => {
-    if (run.engagement_id) map.set(run.engagement_id, (map.get(run.engagement_id) ?? 0) + 1);
-    return map;
-  }, new Map<string, number>());
-  const visibleRuns = selected
-    ? runs.filter((run) => run.engagement_id === selected)
-    : runs;
-  const current = engagements.find((engagement) => engagement.id === selected) ?? null;
-
-  const rail = (
-    <EngagementRail
-      engagements={engagements}
-      selected={selected}
-      onSelect={(id) => {
-        setSelected(id);
-        setRailOpen(false);
-      }}
-      runCounts={counts}
-      onCreate={async (name, client) => {
-        await createEngagement(me.csrf, { name, client, scope: "" });
-        await refresh();
-      }}
-      onArchive={async (id) => {
-        await updateEngagement(me.csrf, id, { status: "archived" });
-        if (selected === id) setSelected(null);
-        await refresh();
-      }}
-    />
-  );
-
-  return (
-    <div className="min-h-screen">
-      <header className="flex h-14 items-center justify-between border-b border-[var(--color-line)] bg-[var(--color-panel)] px-4 md:hidden">
-        <button
-          type="button"
-          onClick={() => setRailOpen(true)}
-          className="grid h-8 w-8 place-items-center rounded-md text-[var(--color-muted)] hover:bg-white/5"
-          aria-label="Open engagements"
-        >
-          <Menu size={16} />
-        </button>
-        <span className="flex min-w-0 flex-1 items-center gap-2 px-2 text-sm font-semibold tracking-tight">
-          <Activity size={15} className="shrink-0 text-[var(--color-accent)]" />
-          <span className="truncate">{current ? current.name : "Metis"}</span>
-        </span>
-        <button className="btn btn-ghost !px-2.5 !py-1.5" onClick={signOutNow} aria-label="Sign out">
-          <LogOut size={14} />
-        </button>
-      </header>
-
-      {railOpen && (
-        <div className="fixed inset-0 z-30 md:hidden">
-          <button
-            type="button"
-            className="absolute inset-0 bg-black/60"
-            aria-label="Close engagements"
-            onClick={() => setRailOpen(false)}
-          />
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Engagements"
-            className="absolute inset-y-0 left-0 flex w-[min(19rem,85vw)] flex-col border-r border-[var(--color-line)] bg-[var(--color-panel)]"
-          >
-            <div className="flex h-12 items-center justify-between border-b border-[var(--color-line)] px-3">
-              <span className="flex items-center gap-2 text-[13px] font-medium">
-                <Activity size={14} className="text-[var(--color-accent)]" /> Metis
-              </span>
-              <button
-                type="button"
-                onClick={() => setRailOpen(false)}
-                className="grid h-7 w-7 place-items-center rounded text-[var(--color-muted)] hover:bg-white/5"
-                aria-label="Close"
-              >
-                <X size={14} />
-              </button>
-            </div>
-            <div className="min-h-0 flex-1 overflow-y-auto">{rail}</div>
-          </div>
-        </div>
-      )}
-
-      <div className="mx-auto flex w-full max-w-[1440px]">
-        <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col border-r border-[var(--color-line)] bg-[var(--color-panel)] md:flex">
-          <div className="flex h-14 items-center gap-2 px-4 text-sm font-semibold tracking-tight">
-            <Activity size={15} className="text-[var(--color-accent)]" /> Metis
-          </div>
-          <nav className="flex min-h-0 flex-1 flex-col" aria-label="Engagements">
-            {rail}
-          </nav>
-          <div className="mt-auto border-t border-[var(--color-line)] p-3">
-            <a
-              href={newScanHref}
-              className="mb-1 flex items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-[var(--color-muted)] hover:bg-white/[0.04]"
-            >
-              <Plus size={13} /> New scan
-            </a>
-            <a
-              href="/admin"
-              className="mb-1 flex items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-[var(--color-muted)] hover:bg-white/[0.04]"
-            >
-              <Users size={13} /> Team
-            </a>
-            <a
-              href="/settings"
-              className="mb-2 flex items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-[var(--color-muted)] hover:bg-white/[0.04]"
-            >
-              <Settings2 size={13} /> Settings
-            </a>
-            <div className="mb-2 truncate px-1 text-[11px] text-[var(--color-muted)]">{me.email}</div>
-            <button className="btn btn-ghost w-full text-[13px]" onClick={signOutNow}>
-              <LogOut size={13} /> Sign out
-            </button>
-          </div>
-        </aside>
-
-        <main className="min-w-0 flex-1">
-          <header className="sticky top-0 z-10 hidden h-14 items-center justify-between border-b border-[var(--color-line)] bg-[var(--color-canvas)]/90 px-6 backdrop-blur md:flex">
-            <h1 className="text-sm font-medium">{current ? current.name : "Dashboard"}</h1>
-            <div className="flex items-center gap-3">
-              <span className="text-xs text-[var(--color-faint)]">
-                {visibleRuns.length} {visibleRuns.length === 1 ? "run" : "runs"}
-              </span>
-              <a className="btn !px-2.5 !py-1.5 text-[12px]" href={newScanHref}>
-                <Plus size={13} /> New scan
-              </a>
-            </div>
-          </header>
-
-          <div className="px-4 py-5 sm:px-6 sm:py-6">
-            <div className="mb-4 flex items-baseline justify-between md:hidden">
-              <h1 className="text-[15px] font-medium">{current ? current.name : "Dashboard"}</h1>
-              <a className="btn !px-2.5 !py-1.5 text-[12px]" href={newScanHref}>
-                <Plus size={13} /> New scan
-              </a>
-            </div>
-            {error && (
-              <p role="alert" className="mb-4 rounded-md border border-red-500/20 bg-red-500/5 px-3 py-2 text-[13px] text-red-300">
-                {error}
-              </p>
-            )}
-            <div className="grid gap-5">
-              <section className="min-w-0" aria-label="Runs">
-                <div className="panel overflow-hidden">
-                  {visibleRuns.length === 0 ? (
-                    <div className="px-6 py-14 text-center sm:py-16">
-                      <Activity size={20} className="mx-auto mb-3 text-[var(--color-faint)]" />
-                      <p className="text-sm text-[var(--color-muted)]">No runs yet</p>
-                      <p className="mx-auto mt-1 max-w-[38ch] text-xs text-[var(--color-faint)]">
-                        Start a scan to watch agents, spend, and findings land here in real time.
-                      </p>
-                      <a className="btn mt-4 !px-3 !py-1.5 text-[12.5px]" href={newScanHref}>
-                        <Plus size={13} /> Start a scan
-                      </a>
-                    </div>
-                  ) : (
-                    <ul className="divide-y divide-[var(--color-line)]">
-                      {visibleRuns.map((run) => (
-                        <RunItem key={run.id} run={run} />
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              </section>
-            </div>
-
-            <div className="mt-5">
-              <FindingsBoard data={findings} loading={findingsLoading} error={findingsError} />
-            </div>
-          </div>
-        </main>
-      </div>
-    </div>
-  );
-}
-
 export default function App() {
-  const [me, setMe] = useState<Me | null | undefined>(undefined);
+  const [me, setMe] = useState<Me | null>(null);
+  const [ready, setReady] = useState(false);
 
-  const load = useCallback(() => {
+  const load = () => {
     fetchMe()
       .then(setMe)
-      .catch(() => setMe(null));
-  }, []);
+      .catch(() => setMe(null))
+      .finally(() => setReady(true));
+  };
 
   useEffect(() => {
     load();
-  }, [load]);
+  }, []);
 
-  if (me === undefined) return <Splash />;
-  if (me === null) return <Login onSignedIn={load} />;
-  const match = /^\/runs\/([A-Za-z0-9]+)/.exec(window.location.pathname);
+  if (!ready) return <Splash />;
+  if (!me) return <Login onSignedIn={load} />;
+
+  const path = window.location.pathname;
+  if (path === "/settings") return <Settings me={me} />;
+  if (path === "/admin") return <Admin me={me} />;
+  if (path === "/scan") return <Scan me={me} />;
+  const match = /^\/runs\/([A-Za-z0-9]+)/.exec(path);
   if (match) return <RunPage me={me} runId={match[1]} />;
-  if (window.location.pathname === "/settings") return <Settings me={me} />;
-  if (window.location.pathname === "/admin") return <Admin me={me} />;
-  if (window.location.pathname === "/scan") return <Scan me={me} />;
-  return <Console me={me} onSignedOut={() => setMe(null)} />;
+  return <Dashboard me={me} />;
 }

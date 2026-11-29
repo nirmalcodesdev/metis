@@ -20,6 +20,7 @@ export function Transcript({
   loadingEarlier,
   onLoadEarlier,
   archived,
+  onOpenReport,
 }: {
   blocks: BlockModel[];
   names: Map<string, string>;
@@ -33,6 +34,7 @@ export function Transcript({
   onLoadEarlier: () => void;
   /** Terminal run with no events in memory: the transcript did not survive. */
   archived: boolean;
+  onOpenReport: (report: Record<string, unknown>) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const [pinned, setPinned] = useState(true);
@@ -148,6 +150,7 @@ export function Transcript({
               key={block.id}
               block={block}
               agentName={names.get(block.agentId ?? "") ?? "Metis"}
+              onOpenReport={onOpenReport}
             />
           ))}
           {waitingForUser && (

@@ -1,0 +1,45 @@
+console: rebuild the surfaces as a real product, not a form on a page
+
+The owner's list, answered point by point.
+
+Shell: top bar with Dashboard / Scan, and a collapsible engagements sidebar
+(248px open, 56px rail, 190ms, persisted, "[" shortcut) instead of one static
+rail. Below md the rail becomes a drawer; the top bar keeps icon-only actions so
+390px does not overflow.
+
+Dashboard: stats only — runs, findings by severity, spend, engagements — then
+the recent-run list and the findings board with real severity filters. No launch
+form anywhere.
+
+Scan: engagements as cards that carry their own run count, last run and findings
+by severity, each with Start scan and an archive/restore control, plus a New
+engagement dialog and a launch dialog. The dialog asks for scope, exclusions,
+duration, depth and instructions; budget is gone. The server composes those into
+the prompt the agent reads (authorised targets, out of scope, time budget,
+operator notes) and passes every target and the window to the engine
+(--target per target, --duration).
+
+Run console: three panes — agent rail, transcript with composer, findings panel.
+Per-agent switching actually filters now: "All agents" plus one row per agent,
+with per-agent counts and a stop control, plus a chip row below md so a phone can
+switch at all. The header carries a ticking elapsed clock, the run window, cost
+and the find count. The composer names the agent it addresses, autosizes, sends
+on Enter and can stop that agent without leaving the transcript.
+
+Tool rows are no longer JSON: a command shows its exit code and output (diff
+view when the output is one), a file tool shows the path, a report becomes a card
+that opens the finding as a dialog (description/impact/evidence/remediation), and
+anything unknown falls back to a definition list.
+
+Design: Geist Sans + Geist Mono bundled offline, a 13px base with tabular
+numerals for metrics, one brand hue plus three reserved state hues, 1px borders
+instead of shadows, 120-190ms motion that respects prefers-reduced-motion, and
+every control built here rather than a native select.
+
+Fixes found by the gates: the accent button was 4.43:1 with white text (now a
+darker solid tone, 5.6:1), and a role="table" wrapper that ARIA does not allow.
+
+Verified: 109 backend tests, 56 Playwright specs (14 of them mobile), axe clean on
+dashboard, scan, run and settings, visual baselines regenerated for the new
+sign-in, and a scripted 640-event worker with two validated reports driving the
+screenshots in screenshots/final-*.png.

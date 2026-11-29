@@ -21,16 +21,12 @@ test("granting engagement access shows the member, removing it clears them", asy
   await page.getByRole("button", { name: "Create" }).click();
   await expect(page.getByText("Account created for")).toBeVisible();
 
-  // Create an engagement (the rail is inline on desktop and a drawer below md).
-  await page.goto("/");
-  if ((page.viewportSize()?.width ?? 0) < 768) {
-    await page.getByRole("button", { name: "Open engagements" }).click();
-    await expect(page.getByRole("dialog", { name: "Engagements" })).toBeVisible();
-  }
-  await page.getByRole("button", { name: "New engagement" }).click();
+  // Engagements are created on the scan page now.
+  await page.goto("/scan");
+  await page.getByRole("button", { name: "New engagement" }).first().click();
   await page.getByLabel("Engagement name").fill(engagementName);
   await page.getByRole("button", { name: "Create" }).click();
-  await expect(page.getByRole("button", { name: new RegExp(`^${engagementName}`) })).toBeVisible();
+  await expect(page.locator("article").filter({ hasText: engagementName })).toBeVisible();
 
   await page.goto("/admin");
   const panel = page.getByRole("region", { name: "Engagement access" });

@@ -76,6 +76,9 @@ export interface Run {
   agents?: Agent[];
   vulnerabilities?: { id: string; agent_id?: string; severity?: string; title?: string }[];
   engagement_id?: string | null;
+  duration?: string | null;
+  targets?: string[];
+  instruction?: string;
   state?: Record<string, unknown>;
 }
 
@@ -474,10 +477,11 @@ export async function deleteEngagement(csrf: string, id: string): Promise<void> 
 export async function startRun(
   csrf: string,
   input: {
-    target: string;
+    targets: string[];
+    outOfScope: string[];
+    duration: string | null;
     instruction: string;
     mode: string;
-    budget: string;
     engagementId?: string;
     llmProfileId?: string;
   }
@@ -488,10 +492,11 @@ export async function startRun(
       credentials: "include",
       headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
       body: JSON.stringify({
-        target: input.target,
+        targets: input.targets,
+        out_of_scope: input.outOfScope,
+        duration: input.duration,
         instruction: input.instruction,
         mode: input.mode,
-        budget: input.budget === "" ? null : Number(input.budget),
         engagement_id: input.engagementId || null,
         llm_profile_id: input.llmProfileId || null,
       }),

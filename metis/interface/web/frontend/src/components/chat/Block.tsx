@@ -3,6 +3,7 @@ import { ChevronRight } from "lucide-react";
 import type { Block as BlockModel } from "../../lib/blocks";
 import { Markdown } from "./Markdown";
 import { ToolRow } from "./ToolRow";
+import type { ReportRecord } from "./ToolResult";
 
 function duration(ms?: number): string {
   if (!ms) return "";
@@ -10,14 +11,6 @@ function duration(ms?: number): string {
   if (seconds < 60) return `${seconds.toFixed(1)}s`;
   return `${Math.floor(seconds / 60)}m ${Math.round(seconds % 60)}s`;
 }
-
-const RAIL: Record<BlockModel["kind"], string> = {
-  user: "border-[var(--color-accent)]/60",
-  assistant: "border-[var(--color-line)]",
-  thinking: "border-[var(--color-line)]/60",
-  tool: "border-transparent",
-  system: "border-transparent",
-};
 
 function Thinking({ block }: { block: BlockModel }) {
   const [open, setOpen] = useState(false);
@@ -31,19 +24,23 @@ function Thinking({ block }: { block: BlockModel }) {
       : "Thought";
 
   return (
-    <div className="border-l border-dashed border-[var(--color-line)] pl-3">
+    <div className="pl-3">
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
-        className="flex items-center gap-1.5 text-[11.5px] text-[var(--color-faint)] hover:text-[var(--color-muted)]"
+        className="flex items-center gap-1.5 text-[11.5px] text-[var(--color-faint)] transition-colors duration-120 hover:text-[var(--color-muted)]"
       >
-        <ChevronRight size={10} aria-hidden className={`transition-transform ${open ? "rotate-90" : ""}`} />
+        <ChevronRight
+          size={10}
+          aria-hidden
+          className={`transition-transform duration-150 ${open ? "rotate-90" : ""}`}
+        />
         {label}
         {hidden > 0 && !open && <span className="font-mono text-[10.5px]">· +{hidden} lines</span>}
       </button>
       {(open || block.streaming) && (
-        <p className="mt-1 max-w-[68ch] text-[11.5px] leading-[1.65] whitespace-pre-wrap text-[var(--color-muted)] italic">
+        <p className="mt-1 max-w-[70ch] whitespace-pre-wrap text-[11.5px] leading-[1.7] text-[var(--color-muted)]">
           {open ? block.text : preview}
         </p>
       )}
@@ -51,47 +48,59 @@ function Thinking({ block }: { block: BlockModel }) {
   );
 }
 
-/** One transcript block: author rail on the left, content on the right. */
-export function Block({ block, agentName }: { block: BlockModel; agentName: string }) {
+/** One transcript block: author on the rail, content in the measure. */
+export function Block({
+  block,
+  agentName,
+  onOpenReport,
+}: {
+  block: BlockModel;
+  agentName: string;
+  onOpenReport: (report: ReportRecord) => void;
+}) {
   if (block.kind === "tool" && block.tool) {
-    return <ToolRow tool={block.tool} />;
+    return (
+      <div className="relative pl-4">
+        <span
+          aria-hidden
+          className="absolute left-0 top-2 h-1.5 w-1.5 rounded-full bg-[var(--color-line-strong)]"
+        />
+        <ToolRow tool={block.tool} onOpenReport={onOpenReport} />
+      </div>
+    );
   }
 
   if (block.kind === "thinking") {
     return <Thinking block={block} />;
   }
 
-  if (block.kind === "system") {
+  if (block.kind === "user") {
     return (
-      <p className="py-0.5 text-[11px] text-[var(--color-faint)]">{block.text.slice(0, 240)}</p>
+      <div className="border-l-2 border-[var(--color-accent)]/60 pl-3.5">
+        <p className="mb-1 text-[11px] font-medium tracking-[0.06em] text-[var(--color-faint)] uppercase">
+          You
+        </p>
+        <p className="max-w-[70ch] whitespace-pre-wrap text-[12.5px] leading-[1.65] text-[var(--color-ink)]/90">
+          {block.text}
+        </p>
+      </div>
     );
   }
 
-  const isUser = block.kind === "user";
+  if (block.kind === "system") {
+    return (
+      <p className="pl-3.5 font-mono text-[11px] text-[var(--color-faint)]">{block.text}</p>
+    );
+  }
+
   return (
-    <article className={`border-l pl-3 ${RAIL[block.kind]}`}>
-      <header className="mb-1 flex items-baseline gap-2">
-        <span
-          className={`text-[11px] font-medium tracking-[0.02em] ${
-            isUser ? "text-blue-300" : "text-[var(--color-muted)]"
-          }`}
-        >
-          {isUser ? "You" : agentName}
-        </span>
-      </header>
-      <div
-        className={`max-w-[68ch] text-[13.5px] leading-[1.7] ${
-          isUser ? "text-[var(--color-ink)]" : "text-[var(--color-ink)]/90"
-        }`}
-      >
-        {isUser ? (
-          <p className="whitespace-pre-wrap">{block.text}</p>
-        ) : block.text ? (
-          <Markdown text={block.text} />
-        ) : (
-          <p className="text-[var(--color-faint)]">…</p>
-        )}
+    <div className="pl-3.5">
+      <p className="mb-1 text-[11px] font-medium tracking-[0.06em] text-[var(--color-faint)] uppercase">
+        {agentName}
+      </p>
+      <div className="max-w-[70ch] text-[12.5px] leading-[1.7] text-[var(--color-ink)]/95">
+        <Markdown text={block.text} />
       </div>
-    </article>
+    </div>
   );
 }

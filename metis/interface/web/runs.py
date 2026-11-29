@@ -64,6 +64,10 @@ class Run:
     log_path: Path | None = None
     extra_env: dict[str, str] = field(default_factory=dict)
     created_by: str | None = None
+    # Multi-target scans pass every in-scope target; ``target`` stays the short
+    # label the dashboard and header show.
+    targets: list[str] = field(default_factory=list)
+    duration: str | None = None
     # Last values the worker reported, kept so a rehydrated run still shows
     # what it did and what it cost.
     scan_state: str | None = None
@@ -274,6 +278,8 @@ class RunManager:
         budget: float | None = None,
         extra_env: dict[str, str] | None = None,
         created_by: str | None = None,
+        targets: Sequence[str] | None = None,
+        duration: str | None = None,
     ) -> Run:
         cleaned = target.strip()
         if not cleaned:
@@ -302,6 +308,8 @@ class RunManager:
                 workdir=workdir,
                 extra_env=dict(extra_env or {}),
                 created_by=created_by,
+                targets=[item.strip() for item in (targets or []) if item.strip()] or [cleaned],
+                duration=duration,
             )
             run.log_path = workdir / "worker.log"
             self._runs[run.id] = run
@@ -317,11 +325,15 @@ class RunManager:
         return run
 
     def _argv(self, run: Run) -> list[str]:
-        argv = [*self._worker_command, "--target", run.target, "--scan-mode", run.mode]
+        argv = [*self._worker_command, "--scan-mode", run.mode]
+        for item in run.targets or [run.target]:
+            argv.extend(["--target", item])
         if run.instruction:
             argv.extend(["--instruction", run.instruction])
         if run.budget is not None:
             argv.extend(["--max-budget", str(run.budget)])
+        if run.duration:
+            argv.extend(["--duration", run.duration])
         return argv
 
     def _attach(self, run: Run, token: str) -> None:
@@ -513,6 +525,8 @@ class RunManager:
             "created_at": run.created_at,
             "scan_state": state.get("scan_state") or run.scan_state,
             "usage": usage,
+            "duration": run.duration,
+            "targets": list(run.targets),
         }
 
 
