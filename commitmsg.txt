@@ -1,22 +1,28 @@
-hardening: mutation limits and a visual baseline
+worker: pass --web-worker, or the console never had a worker at all
 
-Rate limits: POST /api/* is metered per account with a fixed window
-(60 mutations a minute by default). A throttled client gets 429 with a
-Retry-After header instead of silently slowing the gateway. Reads stay
-unmetered, because a console you cannot inspect while a client misbehaves is
-worse than no limit at all, and unauthenticated requests are left to the 401
-path so they cannot spend someone else's budget.
+Every scan in the console stalled until the ready timeout, and the reason was
+one missing flag rather than anything subtle.
 
-The limit is configurable with METIS_MUTATION_LIMIT; the Playwright harness
-sets it high because all its specs share one owner account and would trip a
-production-sized budget mid-run. That is a test-harness concern, not a
-weakening of the default.
+main() spawns the scan, then checks args.web_worker to decide whether to serve
+protocol v3 on a socket. The gateway's default worker command never passed
+--web-worker, so the child ran an ordinary headless scan: it printed the CLI
+banner, wrote to its own metis_runs/ directory, and never opened a socket or
+wrote .worker-ready.json. The supervisor waited, then failed the run.
 
-Visual baseline: the sign-in page and the expired-ticket page now have
-committed screenshots at both widths. They are the two screens with no
-data-dependent content, so a diff means the design moved rather than that a
-previous test left different runs behind. Baselines are per-platform
-(-win32) and regenerated with --update-snapshots.
+The fakes in the existing tests supplied their own worker command, which is
+exactly why 100 tests were green while the real path was broken. There is now
+a test asserting the default command contains --web-worker.
 
-Verification: 99 backend tests (-m "not docker"), 56 Playwright specs
-(including 8 axe and 4 visual), 1 docker acceptance test, ruff and mypy clean.
+Verified against the live gateway: a run created over HTTP reached "running",
+and its directory contains .worker-ready.json with no CLI banner.
+
+Two follow-on corrections, both found by inspecting a real run directory:
+
+- Findings were read from the work directory root, but the engine writes them
+  to metis_runs/<scan-name>/vulnerabilities.json because the worker's cwd is
+  the workdir. Both layouts are accepted now and the newest file wins.
+- The ready window is 180s, not 60s. Model warm-up happens before the worker
+  announces itself, and it took 19s on this laptop with no network latency;
+  60s would fail honest scans on a cold model.
+
+102 backend tests green (-m "not docker").

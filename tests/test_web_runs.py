@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import time
 from typing import TYPE_CHECKING
@@ -13,7 +14,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from pathlib import Path
 
-from metis.interface.web.runs import CapacityError, RunManager
+from metis.interface.web.runs import CapacityError, RunManager, _default_worker_command
 
 
 FAKE_WORKER = r"""
@@ -156,3 +157,49 @@ def test_worker_that_never_gets_ready_fails(tmp_path: Path) -> None:
         assert "worker exited" in (instance.summary(run.id)["error"] or "")
     finally:
         instance.shutdown()
+
+
+def test_default_worker_command_asks_for_the_worker_protocol() -> None:
+    """The gateway must spawn a worker, not a plain headless scan.
+
+    Without --web-worker the child runs the CLI scan, never announces a ready
+    file, and every run stalls until the ready timeout — which is exactly what
+    happened before this test existed.
+    """
+    command = _default_worker_command()
+    assert "--web-worker" in command
+
+
+def test_worker_argv_includes_the_flag_on_every_run(tmp_path: Path) -> None:
+    manager = RunManager(
+        data_dir=tmp_path,
+        worker_command=[sys.executable, "-c", FAKE_WORKER, "--web-worker"],
+    )
+    try:
+        run = manager.create(target="https://flag.test", mode="quick")
+        argv = manager._argv(run)
+        assert "--web-worker" in argv
+        assert argv[-2:] != ["--scan-mode", "quick"] or "--target" in argv
+    finally:
+        manager.shutdown()
+
+
+def test_findings_are_read_from_the_engine_run_directory(tmp_path: Path) -> None:
+    """The engine writes metis_runs/<scan>/vulnerabilities.json, not the workdir root."""
+    manager = RunManager(
+        data_dir=tmp_path,
+        worker_command=[sys.executable, "-c", "import time; time.sleep(5)"],
+        ready_timeout=5.0,
+    )
+    try:
+        run = manager.create(target="https://nested.test", mode="quick")
+        scan_dir = run.workdir / "metis_runs" / "nested-test_ab12"
+        scan_dir.mkdir(parents=True, exist_ok=True)
+        (scan_dir / "vulnerabilities.json").write_text(
+            json.dumps([{"id": "VULN-9", "title": "Nested finding", "severity": "high"}]),
+            encoding="utf-8",
+        )
+        findings = manager.findings(run.id)
+        assert [item["id"] for item in findings] == ["VULN-9"]
+    finally:
+        manager.shutdown()

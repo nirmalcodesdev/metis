@@ -456,9 +456,6 @@ function Console({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
                       <p className="mx-auto mt-1 max-w-[38ch] text-xs text-[var(--color-faint)]">
                         Start a scan to watch agents, spend, and findings land here in real time.
                       </p>
-                      <a className="btn mt-5 sm:hidden" href="#new-scan">
-                        Start a scan
-                      </a>
                     </div>
                   ) : (
                     <ul className="divide-y divide-[var(--color-line)]">

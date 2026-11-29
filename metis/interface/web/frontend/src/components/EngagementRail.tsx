@@ -128,9 +128,19 @@ export function EngagementRail({
         ))}
 
         {active.length === 0 && !creating && (
-          <p className="px-2 py-2 text-[11.5px] leading-relaxed text-[var(--color-faint)]">
-            No engagements yet. Create one to group scans by client.
-          </p>
+          <div className="mx-1 mt-1 rounded-md border border-dashed border-[var(--color-line)] px-3 py-3">
+            <p className="text-[11.5px] leading-relaxed text-[var(--color-faint)]">
+              Group scans by client or target. A run belongs to one engagement, and its findings
+              roll up here.
+            </p>
+            <button
+              type="button"
+              onClick={() => setCreating(true)}
+              className="mt-2 flex items-center gap-1.5 text-[11.5px] text-[var(--color-muted)] hover:text-white"
+            >
+              <Plus size={11} /> Create the first one
+            </button>
+          </div>
         )}
 
         {archived.length > 0 && (

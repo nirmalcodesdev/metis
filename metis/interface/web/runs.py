@@ -64,9 +64,20 @@ class Run:
 
 
 def _default_worker_command() -> list[str]:
+    """The real worker entry point.
+
+    ``--web-worker`` is what makes metis serve protocol v3 on a socket instead of
+    running the headless CLI. Without it the gateway spawns an ordinary scan that
+    never writes a ready file, and every run stalls until the ready timeout.
+    """
     if getattr(sys, "frozen", False):
-        return [sys.executable]
-    return [sys.executable, "-c", "from metis.interface.main import main; main()"]
+        return [sys.executable, "--web-worker"]
+    return [
+        sys.executable,
+        "-c",
+        "from metis.interface.main import main; main()",
+        "--web-worker",
+    ]
 
 
 class RunManager:
@@ -78,7 +89,7 @@ class RunManager:
         data_dir: Path,
         max_concurrent: int = 4,
         worker_command: Sequence[str] | None = None,
-        ready_timeout: float = 60.0,
+        ready_timeout: float = 180.0,
     ) -> None:
         self._data_dir = data_dir
         self._max_concurrent = max_concurrent
@@ -138,9 +149,15 @@ class RunManager:
             live = client.snapshot().vulnerabilities
             if live:
                 return list(live)
-        path = run.workdir / "vulnerabilities.json"
-        if not path.is_file():
+        # The engine writes reports into its own run directory (metis_runs/<name>/)
+        # because the worker's cwd is the run workdir. Older layouts wrote it at
+        # the root, so both are accepted and the newest wins.
+        candidates = [run.workdir / "vulnerabilities.json"]
+        candidates.extend(run.workdir.glob("metis_runs/*/vulnerabilities.json"))
+        existing = [path for path in candidates if path.is_file()]
+        if not existing:
             return []
+        path = max(existing, key=lambda item: item.stat().st_mtime)
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
