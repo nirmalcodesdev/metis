@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Download, GitBranch, Square, Trash2, X } from "lucide-react";
-import { deleteRun, sendCommand, stopRun, type Me } from "./api";
+import { ArrowLeft, Download, GitBranch, Monitor, Square, Trash2, X } from "lucide-react";
+import { deleteRun, fetchBrowserUrl, sendCommand, stopRun, type Me } from "./api";
 import { useRunStream } from "./hooks/useRunStream";
 import { AgentTree } from "./components/chat/AgentTree";
 import { Composer } from "./components/chat/Composer";
@@ -13,6 +13,8 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [gone, setGone] = useState(false);
+  const [browserBusy, setBrowserBusy] = useState(false);
+  const [browserNote, setBrowserNote] = useState<string | null>(null);
 
   const agents = run?.agents ?? [];
   const rootId = useMemo(
@@ -99,6 +101,35 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
               <Square size={13} />
             </button>
           )}
+          <button
+            type="button"
+            className="grid h-8 w-8 place-items-center rounded-md text-[var(--color-muted)] hover:bg-white/5 hover:text-white disabled:opacity-40"
+            aria-label="Open browser desktop"
+            title={browserNote ?? "Open the sandbox browser in a new tab"}
+            disabled={browserBusy}
+            onClick={async () => {
+              setBrowserBusy(true);
+              setBrowserNote(null);
+              try {
+                const result = await fetchBrowserUrl(runId);
+                if (result.url) {
+                  window.open(result.url, "_blank", "noopener,noreferrer");
+                } else {
+                  setBrowserNote(
+                    "No desktop yet — the sandbox publishes one once its browser starts."
+                  );
+                }
+              } catch (exception) {
+                setBrowserNote(
+                  exception instanceof Error ? exception.message : "Could not open the browser."
+                );
+              } finally {
+                setBrowserBusy(false);
+              }
+            }}
+          >
+            <Monitor size={14} />
+          </button>
           <a
             href={`/api/runs/${runId}/export`}
             className="grid h-8 w-8 place-items-center rounded-md text-[var(--color-muted)] hover:bg-white/5 hover:text-white"
@@ -189,6 +220,14 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
           {error && (
             <p className="border-b border-red-500/20 bg-red-500/5 px-4 py-2 text-[12px] text-red-300">
               {error}
+            </p>
+          )}
+          {browserNote && (
+            <p
+              role="status"
+              className="border-b border-[var(--color-line)] bg-white/[0.02] px-4 py-2 text-[12px] text-[var(--color-muted)]"
+            >
+              {browserNote}
             </p>
           )}
           <div className="min-h-0 flex-1 overflow-y-auto">

@@ -7,12 +7,15 @@ pages, not the routes under ``/api``.
 
 from __future__ import annotations
 
+import contextlib
 import html
 import io
 import json
 import logging
 import mimetypes
 import os
+import select
+import socket
 import time
 from contextlib import contextmanager
 from http import HTTPStatus
@@ -65,6 +68,11 @@ from metis.interface.web.engagements import (
     run_engagements,
     update_engagement,
     visible_engagements,
+)
+from metis.interface.web.novnc import (
+    TicketStore,
+    browser_path,
+    target_from_state,
 )
 from metis.interface.web.probe import probe_profile
 from metis.interface.web.profiles import (
@@ -194,6 +202,7 @@ class ConsoleServer(ThreadingHTTPServer):
         self.secure_cookie = secure_cookie
         self.runs = runs
         self.throttle = LoginThrottle()
+        self.tickets = TicketStore()
         super().__init__(address, handler)
 
     @property
@@ -251,6 +260,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._api_engagement_path(path)
         elif path.startswith("/api/runs/"):
             self._api_run_path(path)
+        elif path.startswith("/b/"):
+            # Raw path: the query string is part of the noVNC request.
+            self._proxy_browser(self.path)
         else:
             self._respond(
                 HTTPStatus.NOT_FOUND,
@@ -1044,6 +1056,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._stream_run(run_id)
             elif len(parts) == 4 and parts[3] == "export":
                 self._export_run(run_id)
+            elif len(parts) == 4 and parts[3] == "browser":
+                self._api_browser(run_id)
             else:
                 self._respond_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
         except RunError as exc:
@@ -1062,6 +1076,112 @@ class _Handler(BaseHTTPRequestHandler):
             )
             return None
         return session
+
+    def _proxy_browser(self, path: str) -> None:  # noqa: PLR0912 - one linear pipe
+        """Forward /b/<ticket>/... to the sandbox desktop, bytes and all.
+
+        A raw TCP pipe, because noVNC upgrades to a websocket and any HTTP-level
+        rewriting would break it. The ticket is the credential: it is bound to a
+        run and a user and expires, so a leaked URL stops working.
+        """
+        parts = path.split("/", 3)
+        token = parts[2] if len(parts) > 2 else ""
+        rest = f"/{parts[3]}" if len(parts) > 3 and parts[3] else "/"
+        ticket = self.server.tickets.redeem(token)
+        if ticket is None:
+            self._respond_json(HTTPStatus.NOT_FOUND, {"error": "browser session expired"})
+            return
+        target = ticket.target
+        try:
+            upstream = socket.create_connection((target.host, target.port), timeout=10.0)
+        except OSError as exc:
+            self._respond_json(HTTPStatus.BAD_GATEWAY, {"error": f"desktop unreachable: {exc}"})
+            return
+
+        request_lines = [f"{self.command} {rest} {self.request_version}"]
+        for key, value in self.headers.items():
+            lowered = key.lower()
+            if lowered in {"host", "cookie", "connection", "upgrade", "origin"}:
+                continue
+            request_lines.append(f"{key}: {value}")
+        request_lines.append(f"Host: {target.authority}")
+        # Upgrade requests must survive verbatim or noVNC never connects.
+        for header in ("Upgrade", "Connection", "Origin"):
+            upgrade_value = self.headers.get(header)
+            if upgrade_value:
+                request_lines.append(f"{header}: {upgrade_value}")
+        payload = ("\r\n".join(request_lines) + "\r\n\r\n").encode("latin-1")
+        body = self._read_body()
+        try:
+            upstream.sendall(payload + body)
+        except OSError:
+            upstream.close()
+            self._respond_json(HTTPStatus.BAD_GATEWAY, {"error": "desktop closed the connection"})
+            return
+
+        client = self.connection
+        self.close_connection = True
+        sockets = [client, upstream]
+        deadline = time.monotonic() + 3600.0
+        try:
+            while time.monotonic() < deadline:
+                readable, _, errored = select.select(sockets, [], sockets, 30.0)
+                if errored:
+                    break
+                if not readable:
+                    continue
+                for source in readable:
+                    other = upstream if source is client else client
+                    chunk = source.recv(65536)
+                    if not chunk:
+                        return
+                    other.sendall(chunk)
+        except OSError:
+            return
+        finally:
+            with contextlib.suppress(OSError):
+                upstream.close()
+
+    def _read_body(self) -> bytes:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return b""
+        if length <= 0:
+            return b""
+        return self.rfile.read(length)
+
+    def _api_browser(self, run_id: str) -> None:
+        """Issue a ticket for the run's desktop, if it has one."""
+        session = self._session()
+        if session is None:
+            self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
+            return
+        try:
+            snapshot = self.server.runs.snapshot(run_id)
+        except RunError as exc:
+            self._respond_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            return
+        state = snapshot.get("state") or {}
+        target = target_from_state(state if isinstance(state, dict) else {})
+        if target is None:
+            self._respond_json(
+                HTTPStatus.CONFLICT,
+                {"error": "this run has no browser desktop yet", "url": None},
+            )
+            return
+        with self._database() as connection:
+            links = run_engagements(connection)
+            if not can_see(
+                connection,
+                user_id=session[0].id,
+                role=session[0].role,
+                engagement_id=links.get(run_id),
+            ):
+                self._respond_json(HTTPStatus.NOT_FOUND, {"error": "run not found"})
+                return
+        ticket = self.server.tickets.issue(run_id=run_id, user_id=session[0].id, target=target)
+        self._respond_json(HTTPStatus.OK, {"url": browser_path(ticket)})
 
     def _export_run(self, run_id: str) -> None:
         """Stream the run directory as a zip; artifacts belong to the operator."""

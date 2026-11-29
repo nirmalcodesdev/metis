@@ -606,9 +606,32 @@ async def cleanup(scan_id: str) -> None:
             logger.debug("cleanup(%s): docker_client.close() raised", scan_id, exc_info=True)
 
 
+def novnc_url_template() -> str | None:
+    """Operator-supplied URL template for the browser desktop, if any.
+
+    A self-hosted deployment reaches the desktop through a gateway or tunnel,
+    while the container knows only its loopback port, so the URL has to be
+    rewritten at the source. The template receives ``scheme``, ``host``,
+    ``port`` and ``path``.
+    """
+    raw = os.environ.get("METIS_NOVNC_URL_TEMPLATE", "").strip()
+    return raw or None
+
+
+def format_novnc_url(template: str, *, scheme: str, host: str, port: int) -> str:
+    """Render the desktop URL, refusing a template that loses the host."""
+    rendered = template.format(scheme=scheme, host=host, port=port, path="/vnc.html").strip()
+    if "{host}" in rendered or "{port}" in rendered:
+        raise ValueError("novnc template left an unexpanded placeholder")
+    return rendered
+
+
 async def resolve_novnc_url(session: Any) -> str:
     """Resolve the host-accessible URL for the interactive noVNC browser gateway."""
     endpoint = await session.resolve_exposed_port(_CONTAINER_NOVNC_PORT)
     scheme = "https" if endpoint.tls else "http"
     host = _normalize_host_address(endpoint.host)
+    template = novnc_url_template()
+    if template:
+        return format_novnc_url(template, scheme=scheme, host=host, port=endpoint.port)
     return f"{scheme}://{host}:{endpoint.port}/vnc.html?autoconnect=true&resize=scale"

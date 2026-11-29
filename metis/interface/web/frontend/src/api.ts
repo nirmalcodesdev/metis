@@ -160,6 +160,15 @@ export async function stopRun(csrf: string, id: string): Promise<void> {
   );
 }
 
+export async function fetchBrowserUrl(
+  runId: string
+): Promise<{ url: string | null; error?: string }> {
+  const response = await fetch(`/api/runs/${runId}/browser`, { credentials: "include" });
+  if (response.ok) return (await response.json()) as { url: string | null };
+  if (response.status === 409) return { url: null, error: "no desktop yet" };
+  throw new Error(`browser handoff failed (${response.status})`);
+}
+
 export async function deleteRun(csrf: string, id: string): Promise<void> {
   await json(
     await fetch(`/api/runs/${id}/delete`, {

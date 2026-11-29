@@ -1,25 +1,33 @@
-retention: policy plus a purge that only touches finished runs
+browser handoff: tickets, an authenticating proxy, and a URL template
 
-Closes Phase E with the last guarantee the plan asked for: the operator
-decides how long finished work lives here, and one action enforces it.
+Phase F, first half — the part that removes the unauthenticated port from
+the picture.
 
-Policy: migration 5 adds console_settings, a key/value store for instance
-policy. retention_days is the only key today; empty means "keep
-everything", which is the default so nothing is ever deleted by surprise.
-Validation rejects negatives and absurd windows rather than storing them.
+The problem: the sandbox publishes noVNC on a loopback port with no
+authentication, and resolve_novnc_url handed that raw URL to callers. On a
+VPS that is either unreachable or, worse, reachable by anyone who finds it.
 
-Purge: POST /api/maintenance/purge uses the stored window (or an explicit
-days value) and calls RunManager.purge_finished_before, which considers only
-terminal runs and reuses remove() — so a run whose worker still holds its
-directory is skipped rather than half-deleted. Link rows are removed with
-the run and the action is audited with the count.
+Tickets: TicketStore issues an opaque token bound to one run and one user
+with a one-hour TTL, and can revoke every ticket for a run. The console URL
+is /b/<token>/vnc.html, so the ticket is the whole credential for that tab.
 
-UI: Settings gains a Retention panel — days field, Save, and Purge now.
-Purge is disabled while no window is set, because with retention off it
-would be a button that does nothing.
+Proxy: GET /b/<token>/... opens a TCP connection to the desktop and pipes
+both directions with select. It is deliberately a byte pipe, not an HTTP
+rewrite: noVNC upgrades to a websocket, and anything that reformats the
+request breaks the upgrade. The request line, body and upgrade headers are
+forwarded, Host is rewritten to the desktop's own authority, and Cookie is
+dropped because the sandbox has no business seeing console sessions.
 
-Writing the tests caught an ordering trap: stopping a run only terminates
-the worker while it is still active, so the fixture stops first and backdates
-the timestamp second.
+Source rewrite: METIS_NOVNC_URL_TEMPLATE lets a deployment place the desktop
+behind a gateway or tunnel while the container still reports only a loopback
+port. format_novnc_url refuses a template that leaves a placeholder
+unexpanded, so a misconfiguration fails loudly instead of producing a URL
+with braces in it.
 
-79 backend tests, 40 Playwright specs, ruff and mypy clean.
+GET /api/runs/{id}/browser answers 409 with a null URL when the sandbox has
+not published a desktop yet, and the run page turns that into a plain
+sentence instead of a dead tab.
+
+Tests: 5 browser cases including a real proxy round-trip against a stand-in
+desktop that asserts the path arrived intact and Cookie did not; 4 template
+cases; 44 Playwright specs including the honest no-desktop state.
