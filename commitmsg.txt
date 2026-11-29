@@ -1,26 +1,34 @@
-browser handoff: prove two real desktops at once through the console
+hardening: accessibility gate, backups, build identity, deploy files
 
-Docker is available on this machine, so Phase F's acceptance criterion is now
-tested instead of described.
+Phase G, the parts that can be verified from here.
 
-tests/test_web_browser_docker.py starts two containers from the real sandbox
-image, each running Xvfb + x11vnc + websockify, publishes them on ephemeral
-loopback ports, and drives both through the console at the same time:
+Accessibility: @axe-core/playwright now gates WCAG 2.2 A/AA on login, the
+dashboard, the chat console, settings and the team page, at both widths;
+only serious and critical violations fail. It immediately found two real
+defects, both fixed rather than waived:
+- --color-faint was 4.05:1 on the canvas, under AA for body text; it is now
+  6.16:1 and still reads as the quiet tier.
+- the mobile agent-tree toggle had an aria-label that did not contain its
+  visible text, which breaks voice control ("click Open agent tree" could
+  not match). The intent moved into a visually hidden span.
 
-- GET /b/<ticket>/vnc.html returns 200 with the noVNC page for both tickets;
-- a websocket handshake to /b/<ticket>/websockify returns 101 through the
-  proxy — the part a plain HTTP proxy breaks and the reason the proxy is a
-  byte pipe rather than a rewriting layer.
+Backups: `metis web backup`/`restore` archive the database through SQLite's
+own backup API (so a live WAL cannot skew it) together with secrets.key,
+because ciphertext without the key is a brick. Restore refuses archives with
+no manifest and refuses members that would escape the target — both covered
+by tests, including a hostile archive.
 
-The test is marked `docker` and skips itself when Docker or the image is
-missing, so a developer without Docker still gets a green suite. Run it with
-`pytest -m docker`.
+Build identity: /api/health reports the commit, the newest module mtime and
+uptime, and Settings shows the same with a warning when the loaded code is
+older than the working tree. This is the failure mode that looked like a
+missing /settings route earlier; it is now visible instead of inferred.
 
-Also in this commit: the per-run subdomain route, keeping only the domain
-case-insensitive because lowercasing the ticket label silently broke every
-lookup, and the desktop now opens as a panel beside the transcript with a
-pop-out link instead of a stray tab.
+Deploy: systemd unit, Caddyfile with the DNS-01 wildcard for *.b.<domain>,
+deploy.sh with a --check mode, and a README that separates what the tests
+verify from what has never been run on a host.
 
-Verification: 90 backend tests (-m "not docker"), 1 docker acceptance test
-passing against two live containers, 44 Playwright specs, ruff and mypy clean
-on the web package.
+Also: the Playwright harness uses `uv run --no-sync`, because a rebuild fails
+while a console is running and holds metis.exe open.
+
+96 backend tests, 52 Playwright specs including 8 axe checks, ruff and mypy
+clean.

@@ -16,7 +16,9 @@ const PASSWORD = "metis-e2e-console-2026";
 export const credentials = { email: EMAIL, password: PASSWORD };
 
 function metis(args: string[]) {
-  return [PY, "run", "metis", ...args];
+  // --no-sync: the gate must not reinstall the package, which fails while a
+  // console is running and holds metis.exe open on Windows.
+  return [PY, "run", "--no-sync", "metis", ...args];
 }
 
 async function assertPortFree(port: number) {

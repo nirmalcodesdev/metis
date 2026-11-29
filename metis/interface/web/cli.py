@@ -11,6 +11,7 @@ from pathlib import Path
 from rich.console import Console
 
 from metis.interface.web.auth import AuthError, count_users, create_user
+from metis.interface.web.backup import BackupError, create_backup, restore_backup
 from metis.interface.web.db import connect, migrate
 from metis.interface.web.runs import RunManager
 from metis.interface.web.server import serve
@@ -20,9 +21,13 @@ DEFAULT_PORT = 8787
 
 
 def run_web(argv: list[str]) -> int:
-    """Entry point for ``metis web [init]``. Returns a process exit code."""
+    """Entry point for ``metis web [init|backup|restore]``."""
     if argv and argv[0] == "init":
         return _run_init(argv[1:])
+    if argv and argv[0] == "backup":
+        return _run_backup(argv[1:])
+    if argv and argv[0] == "restore":
+        return _run_restore(argv[1:])
     return _run_serve(argv)
 
 
@@ -93,6 +98,46 @@ def _run_init(argv: list[str]) -> int:
     console.print(f"[green]Console initialised[/] at [bold]{data_dir}[/]")
     console.print(f"Owner: {user.email} ({user.role})")
     console.print("Start it with: [cyan]metis web --data-dir " + str(data_dir) + "[/]")
+    return 0
+
+
+def _run_backup(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="metis web backup", description="Archive the console database and key."
+    )
+    parser.add_argument("--data-dir", default=None, help="Console data directory.")
+    parser.add_argument("--out", required=True, help="Destination .tar.gz path.")
+    args = parser.parse_args(argv)
+    data_dir = _data_dir(args.data_dir)
+    try:
+        info = create_backup(data_dir, Path(args.out).expanduser().resolve())
+    except BackupError as exc:
+        Console().print(f"[bold red]{exc}[/]")
+        return 1
+    Console().print(
+        f"[green]Backup written[/] {args.out} (schema v{info.schema}, "
+        f"key={'yes' if info.has_key else 'no'}, {info.run_dirs} run dir(s) not copied)"
+    )
+    return 0
+
+
+def _run_restore(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="metis web restore", description="Restore a console backup into a data directory."
+    )
+    parser.add_argument("--data-dir", default=None, help="Console data directory.")
+    parser.add_argument("--from", dest="source", required=True, help="Archive to restore.")
+    args = parser.parse_args(argv)
+    data_dir = _data_dir(args.data_dir)
+    try:
+        info = restore_backup(Path(args.source).expanduser().resolve(), data_dir)
+    except BackupError as exc:
+        Console().print(f"[bold red]{exc}[/]")
+        return 1
+    Console().print(
+        f"[green]Restored[/] into {data_dir} (schema v{info.schema}, "
+        f"key={'yes' if info.has_key else 'no'})"
+    )
     return 0
 
 

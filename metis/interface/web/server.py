@@ -47,6 +47,7 @@ from metis.interface.web.auth import (
     resolve_session,
     revoke_session,
 )
+from metis.interface.web.build_info import describe
 from metis.interface.web.console_settings import (
     SettingsError,
     get_retention_days,
@@ -206,7 +207,14 @@ class ConsoleServer(ThreadingHTTPServer):
         self.throttle = LoginThrottle()
         self.tickets = TicketStore()
         self.browser_base_domain = browser_base_domain or None
+        self._build = describe(Path(__file__).resolve().parent)
         super().__init__(address, handler)
+
+    def build_info(self) -> dict[str, object]:
+        """What this process loaded, so a stale console is visible."""
+        info: dict[str, object] = dict(self._build.as_dict())
+        info["stale_seconds"] = round(self._build.stale_by(Path(__file__).resolve().parent), 1)
+        return info
 
     @property
     def data_dir(self) -> Path:
@@ -247,7 +255,14 @@ class _Handler(BaseHTTPRequestHandler):
         elif path == "/dashboard":
             self._render_dashboard()
         elif path == "/api/health":
-            self._respond_json(HTTPStatus.OK, {"status": "ok", "schema": SCHEMA_VERSION})
+            self._respond_json(
+                HTTPStatus.OK,
+                {
+                    "status": "ok",
+                    "schema": SCHEMA_VERSION,
+                    "build": self.server.build_info(),
+                },
+            )
         elif path == "/api/me":
             self._api_me()
         elif path == "/api/runs":

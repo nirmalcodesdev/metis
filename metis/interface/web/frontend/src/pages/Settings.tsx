@@ -15,6 +15,7 @@ import {
 import { ProfileForm } from "../components/settings/ProfileForm";
 import { EnvPanel } from "../components/settings/EnvPanel";
 import { RetentionPanel } from "../components/settings/RetentionPanel";
+import { BuildStamp } from "../components/settings/BuildStamp";
 import { FIELD_SPECS, KIND_HINT, KIND_LABEL } from "../components/settings/specs";
 
 const KINDS: ProfileKind[] = ["llm", "proxy", "mailbox"];
@@ -223,6 +224,8 @@ export default function Settings({ me }: { me: Me }) {
           Deleting the <code className="font-mono">secrets.key</code> file makes every stored
           secret unrecoverable; profiles must then be re-entered.
         </p>
+
+        <BuildStamp />
       </div>
     </div>
   );

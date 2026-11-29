@@ -1,0 +1,39 @@
+[Unit]
+Description=Metis web console
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=metis
+Group=metis
+WorkingDirectory=/opt/metis
+# Keys and run directories live here; back this up (database + secrets.key travel together).
+Environment=METIS_WEB_DATA=/var/lib/metis/console
+Environment=METIS_BROWSER_BASE_DOMAIN=example.com
+Environment=RUST_LOG=info
+ExecStart=/opt/metis/.venv/bin/metis web \
+    --data-dir /var/lib/metis/console \
+    --host 127.0.0.1 \
+    --port 8787 \
+    --secure-cookies \
+    --max-concurrent 4
+Restart=on-failure
+RestartSec=3s
+# The gateway is a single writer: two copies on the same data dir will corrupt
+# sessions and run state.
+KillMode=mixed
+TimeoutStopSec=30
+
+# Hardening: it needs the Docker socket to run sandboxes, and nothing else.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/metis
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target

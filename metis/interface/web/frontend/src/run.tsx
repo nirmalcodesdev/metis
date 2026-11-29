@@ -69,11 +69,13 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
             type="button"
             onClick={() => setDrawer(true)}
             className="flex h-8 min-w-0 items-center gap-1.5 rounded-md border border-[var(--color-line)] px-2 text-[11.5px] text-[var(--color-muted)] lg:hidden"
-            aria-label="Open agent tree"
             aria-expanded={drawer}
           >
             <GitBranch size={12} />
             <span className="max-w-[7rem] truncate">{names.get(selected) ?? "agents"}</span>
+            {/* The accessible name must contain the visible text, so the
+                intent lives in a hidden span instead of an aria-label. */}
+            <span className="sr-only">Open agent tree</span>
           </button>
           <div className="min-w-0 flex-1">
             <div className="truncate font-mono text-[13px]">{run?.target ?? runId}</div>

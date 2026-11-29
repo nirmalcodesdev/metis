@@ -1,0 +1,51 @@
+# Metis console edge configuration.
+#
+# Two hostnames matter:
+#   console.example.com        the console itself
+#   <ticket>.b.example.com     one per running browser desktop
+#
+# The wildcard needs a DNS-01 challenge: HTTP-01 cannot issue for *.b.example.com.
+# Replace the email, domains and the DNS provider block before deploying.
+
+{
+	email ops@example.com
+	# Uncomment to test against Let's Encrypt staging first.
+	# acme_ca https://acme-staging-v02.api.letsencrypt.org/directory
+}
+
+(common) {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+}
+
+console.example.com {
+	import common
+	reverse_proxy 127.0.0.1:8787 {
+		# SSE must not be buffered or the transcript stalls.
+		flush_interval -1
+		transport http {
+			read_timeout 0
+		}
+	}
+}
+
+# One subdomain per browser ticket. The ticket in the hostname is the
+# credential, so this route carries no cookie and needs no session.
+*.b.example.com {
+	import common
+	tls {
+		dns cloudflare {env.CF_DNS_API_TOKEN}
+	}
+	reverse_proxy 127.0.0.1:8787 {
+		# noVNC upgrades to a websocket; buffering breaks it.
+		flush_interval -1
+		transport http {
+			read_timeout 0
+			write_timeout 0
+		}
+	}
+}

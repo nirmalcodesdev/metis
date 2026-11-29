@@ -290,6 +290,25 @@ export async function purgeRuns(
   );
 }
 
+export interface BuildInfo {
+  version: string;
+  commit: string | null;
+  code_mtime: number | null;
+  started_at: number;
+  uptime_seconds: number;
+  stale_seconds?: number;
+}
+
+export async function fetchHealth(): Promise<{
+  status: string;
+  schema: number;
+  build: BuildInfo;
+}> {
+  return json(
+    await fetch("/api/health", { credentials: "include" })
+  );
+}
+
 export async function fetchProfiles(): Promise<Profile[]> {
   const payload = await json<{ profiles: Profile[]; kinds: ProfileKind[] }>(
     await fetch("/api/profiles", { credentials: "include" })
