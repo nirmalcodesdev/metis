@@ -19,15 +19,16 @@ test("owner creates an account and sees the one-time password once", async ({ pa
   await page.getByRole("button", { name: "Create" }).click();
 
   await expect(page.getByText(`Account created for`)).toBeVisible();
-  const shown = await page.locator("code").first().innerText();
+  const shown = await page.getByText(/^metis-/).first().innerText();
   expect(shown.startsWith("metis-")).toBe(true);
 
   // The password is issued once; a reload must not reveal it again.
   await page.reload();
   await expect(page.getByRole("heading", { name: "Team" })).toBeVisible();
-  await expect(page.locator("code").filter({ hasText: shown })).toHaveCount(0);
+  await expect(page.getByText(shown)).toHaveCount(0);
 
-  const row = page.getByRole("listitem").filter({ hasText: email });
+  const accounts = page.getByRole("region", { name: "Accounts" });
+  const row = accounts.getByRole("listitem").filter({ hasText: email });
   await expect(row).toBeVisible();
   await expect(row.getByRole("combobox")).toHaveValue("operator");
 });

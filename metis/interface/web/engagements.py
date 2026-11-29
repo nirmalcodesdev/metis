@@ -196,6 +196,67 @@ def engagement_runs(connection: sqlite3.Connection, engagement_id: str) -> list[
     return [str(row["run_id"]) for row in rows]
 
 
+# -- membership -------------------------------------------------------------
+
+#: Roles that see every engagement regardless of membership.
+PRIVILEGED_ROLES = frozenset({"owner", "admin"})
+
+
+def members(connection: sqlite3.Connection, engagement_id: str) -> list[str]:
+    rows = connection.execute(
+        "SELECT user_id FROM engagement_members WHERE engagement_id = ? ORDER BY added_at",
+        (engagement_id,),
+    ).fetchall()
+    return [str(row["user_id"]) for row in rows]
+
+
+def add_member(connection: sqlite3.Connection, engagement_id: str, user_id: str) -> None:
+    get_engagement(connection, engagement_id)
+    exists = connection.execute("SELECT 1 FROM users WHERE id = ?", (user_id,)).fetchone()
+    if exists is None:
+        raise EngagementError("account not found")
+    connection.execute(
+        """
+        INSERT INTO engagement_members (engagement_id, user_id, added_at) VALUES (?, ?, ?)
+        ON CONFLICT(engagement_id, user_id) DO NOTHING
+        """,
+        (engagement_id, user_id, utc_now()),
+    )
+    connection.commit()
+
+
+def remove_member(connection: sqlite3.Connection, engagement_id: str, user_id: str) -> None:
+    connection.execute(
+        "DELETE FROM engagement_members WHERE engagement_id = ? AND user_id = ?",
+        (engagement_id, user_id),
+    )
+    connection.commit()
+
+
+def visible_engagements(
+    connection: sqlite3.Connection, *, user_id: str, role: str
+) -> set[str] | None:
+    """Engagement ids this user may see; ``None`` means unrestricted."""
+    if role in PRIVILEGED_ROLES:
+        return None
+    rows = connection.execute(
+        "SELECT engagement_id FROM engagement_members WHERE user_id = ?", (user_id,)
+    ).fetchall()
+    return {str(row["engagement_id"]) for row in rows}
+
+
+def can_see(
+    connection: sqlite3.Connection, *, user_id: str, role: str, engagement_id: str | None
+) -> bool:
+    """Whether a run with this engagement is visible to the user."""
+    visible = visible_engagements(connection, user_id=user_id, role=role)
+    if visible is None:
+        return True
+    # An unassigned run belongs to nobody in particular, so only privileged
+    # roles see it. That keeps an orphaned scan from leaking to every viewer.
+    return engagement_id is not None and engagement_id in visible
+
+
 __all__ = [
     "Engagement",
     "EngagementError",

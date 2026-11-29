@@ -4,10 +4,13 @@ import {
   createAccount,
   fetchAccounts,
   fetchAudit,
+  fetchEngagements,
   resetAccountPassword,
+  setEngagementMember,
   updateAccount,
   type Account,
   type AuditEntry,
+  type Engagement,
   type Me,
 } from "../api";
 
@@ -15,6 +18,7 @@ const ROLES = ["owner", "admin", "operator", "viewer"] as const;
 
 export default function Admin({ me }: { me: Me }) {
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [engagements, setEngagements] = useState<Engagement[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [email, setEmail] = useState("");
@@ -24,9 +28,14 @@ export default function Admin({ me }: { me: Me }) {
 
   const refresh = async () => {
     try {
-      const [loadedAccounts, loadedAudit] = await Promise.all([fetchAccounts(), fetchAudit(60)]);
+      const [loadedAccounts, loadedAudit, loadedEngagements] = await Promise.all([
+        fetchAccounts(),
+        fetchAudit(60),
+        fetchEngagements(),
+      ]);
       setAccounts(loadedAccounts);
       setAudit(loadedAudit);
+      setEngagements(loadedEngagements);
       setError(null);
     } catch (exception) {
       setError(exception instanceof Error ? exception.message : "Could not load accounts.");
@@ -211,6 +220,86 @@ export default function Admin({ me }: { me: Me }) {
               </li>
             ))}
           </ul>
+        </section>
+
+        <section className="panel mb-4 overflow-hidden" aria-label="Engagement access">
+          <div className="border-b border-[var(--color-line)] px-4 py-3">
+            <h2 className="text-sm font-medium">Engagement access</h2>
+            <p className="mt-0.5 text-[11.5px] text-[var(--color-faint)]">
+              Operators and viewers see only engagements they are members of. Owners and admins
+              see everything.
+            </p>
+          </div>
+          {engagements.length === 0 ? (
+            <p className="px-4 py-5 text-[12.5px] text-[var(--color-faint)]">
+              Create an engagement to grant access to it.
+            </p>
+          ) : (
+            <ul className="divide-y divide-[var(--color-line)]">
+              {engagements.map((engagement) => {
+                const memberIds = engagement.members ?? [];
+                return (
+                  <li key={engagement.id} className="px-4 py-3" aria-label={engagement.name}>
+                    <div className="mb-1.5 flex items-center gap-2">
+                      <span className="truncate text-[13px]">{engagement.name}</span>
+                      <span className="shrink-0 font-mono text-[10.5px] text-[var(--color-faint)]">
+                        {engagement.run_count} runs
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {memberIds.map((userId) => {
+                        const account = accounts.find((item) => item.id === userId);
+                        const label = account?.email ?? userId;
+                        return (
+                          <span
+                            key={userId}
+                            className="flex items-center gap-1 rounded border border-[var(--color-line)] bg-white/[0.04] px-1.5 py-0.5 text-[11px]"
+                          >
+                            {label}
+                            <button
+                              type="button"
+                              aria-label={`Remove ${label} from ${engagement.name}`}
+                              className="text-[var(--color-faint)] hover:text-red-300"
+                              onClick={async () => {
+                                await setEngagementMember(me.csrf, engagement.id, userId, false);
+                                await refresh();
+                              }}
+                            >
+                              ×
+                            </button>
+                          </span>
+                        );
+                      })}
+                      <select
+                        aria-label={`Add a member to ${engagement.name}`}
+                        className="rounded border border-[var(--color-line)] bg-transparent px-1.5 py-0.5 text-[11.5px] text-[var(--color-muted)]"
+                        value=""
+                        onChange={async (event) => {
+                          if (!event.target.value) return;
+                          await setEngagementMember(
+                            me.csrf,
+                            engagement.id,
+                            event.target.value,
+                            true
+                          );
+                          await refresh();
+                        }}
+                      >
+                        <option value="">Add member…</option>
+                        {accounts
+                          .filter((account) => !memberIds.includes(account.id))
+                          .map((account) => (
+                            <option key={account.id} value={account.id}>
+                              {account.email}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </section>
 
         <section className="panel overflow-hidden" aria-label="Audit log">

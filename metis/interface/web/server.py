@@ -46,14 +46,19 @@ from metis.interface.web.auth import (
 from metis.interface.web.db import SCHEMA_VERSION, connect, open_database
 from metis.interface.web.engagements import (
     EngagementError,
+    add_member,
+    can_see,
     create_engagement,
     delete_engagement,
     engagement_runs,
     get_engagement,
     link_run,
     list_engagements,
+    members,
+    remove_member,
     run_engagements,
     update_engagement,
+    visible_engagements,
 )
 from metis.interface.web.probe import probe_profile
 from metis.interface.web.profiles import (
@@ -440,30 +445,43 @@ class _Handler(BaseHTTPRequestHandler):
         self._respond_json(HTTPStatus.OK, {"csrf": csrf}, cookies=cookies)
 
     def _api_runs(self) -> None:
-        if self._session() is None:
+        session = self._session()
+        if session is None:
             self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
             return
         with self._database() as connection:
             links = run_engagements(connection)
+            visible = visible_engagements(connection, user_id=session[0].id, role=session[0].role)
         runs = self.server.runs.summaries()
         for run in runs:
             run["engagement_id"] = links.get(str(run.get("id")))
+        if visible is not None:
+            runs = [run for run in runs if run.get("engagement_id") in visible]
         self._respond_json(HTTPStatus.OK, {"runs": runs})
 
     # -- engagements -----------------------------------------------------
 
     def _api_engagements(self) -> None:
-        if self._session() is None:
+        session = self._session()
+        if session is None:
             self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
             return
         with self._database() as connection:
             records = [record.as_dict() for record in list_engagements(connection)]
             links = run_engagements(connection)
+            visible = visible_engagements(connection, user_id=session[0].id, role=session[0].role)
+        if visible is not None:
+            records = [record for record in records if str(record["id"]) in visible]
         counts: dict[str, int] = {}
         for engagement_id in links.values():
             counts[engagement_id] = counts.get(engagement_id, 0) + 1
+        with self._database() as connection:
+            member_map = {
+                record.id: members(connection, record.id) for record in list_engagements(connection)
+            }
         for record in records:
             record["run_count"] = counts.get(str(record["id"]), 0)
+            record["members"] = member_map.get(str(record["id"]), [])
         self._respond_json(HTTPStatus.OK, {"engagements": records})
 
     def _api_create_engagement(self) -> None:
@@ -500,17 +518,36 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             with self._database() as connection:
                 engagement = get_engagement(connection, engagement_id)
+                session = self._session()
+                assert session is not None  # checked above
+                if not can_see(
+                    connection,
+                    user_id=session[0].id,
+                    role=session[0].role,
+                    engagement_id=engagement.id,
+                ):
+                    # Same answer as a missing engagement: existence is not a leak.
+                    self._respond_json(HTTPStatus.NOT_FOUND, {"error": "engagement not found"})
+                    return
                 run_ids = engagement_runs(connection, engagement.id)
+                member_ids = members(connection, engagement.id)
         except EngagementError as exc:
             self._respond_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
             return
         if len(parts) == 4 and parts[3] == "findings":
             self._respond_json(HTTPStatus.OK, self._findings(run_ids))
             return
+        if len(parts) == 4 and parts[3] == "members":
+            self._respond_json(
+                HTTPStatus.OK, {"engagement_id": engagement.id, "members": member_ids}
+            )
+            return
         if len(parts) != 3:
             self._respond_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
             return
-        self._respond_json(HTTPStatus.OK, engagement.as_dict())
+        record = engagement.as_dict()
+        record["members"] = member_ids
+        self._respond_json(HTTPStatus.OK, record)
 
     # -- accounts and audit ----------------------------------------------
 
@@ -778,8 +815,9 @@ class _Handler(BaseHTTPRequestHandler):
         self._respond_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
 
     def _api_all_findings(self) -> None:
-        """Findings across every run, or scoped by ?engagement_id=."""
-        if self._session() is None:
+        """Findings across every visible run, or scoped by ?engagement_id=."""
+        session = self._session()
+        if session is None:
             self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
             return
         query = parse_qs(urlsplit(self.path).query)
@@ -793,6 +831,12 @@ class _Handler(BaseHTTPRequestHandler):
                     return
             else:
                 run_ids = [str(run["id"]) for run in self.server.runs.summaries()]
+            visible = visible_engagements(
+                connection, user_id=session[0].id, role=session[0].role
+            )
+            links = run_engagements(connection)
+        if visible is not None:
+            run_ids = [run_id for run_id in run_ids if links.get(run_id) in visible]
         self._respond_json(HTTPStatus.OK, self._findings(run_ids))
 
     def _findings(self, run_ids: list[str]) -> dict[str, object]:
@@ -834,7 +878,7 @@ class _Handler(BaseHTTPRequestHandler):
         findings.sort(key=lambda item: order.get(str(item["severity"]), len(order)))
         return {"findings": findings, "counts": counts, "runs": per_run}
 
-    def _api_engagement_action(self, path: str) -> None:
+    def _api_engagement_action(self, path: str) -> None:  # noqa: PLR0911 - one branch per verb
         session = self._authorize("engagement:write")
         if session is None:
             return
@@ -864,6 +908,35 @@ class _Handler(BaseHTTPRequestHandler):
                 with self._database() as connection:
                     delete_engagement(connection, engagement_id)
                 self._respond_json(HTTPStatus.OK, {"deleted": engagement_id})
+                return
+            if action in {"add_member", "remove_member"}:
+                # Running scans does not imply granting access to an engagement.
+                if not can(session[0], "member:write"):
+                    self._respond_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"error": f"{session[0].role} may not member:write"},
+                    )
+                    return
+                user_id = str(body.get("user_id") or "")
+                if not user_id:
+                    self._respond_json(HTTPStatus.BAD_REQUEST, {"error": "user_id is required"})
+                    return
+                with self._database() as connection:
+                    if action == "add_member":
+                        add_member(connection, engagement_id, user_id)
+                    else:
+                        remove_member(connection, engagement_id, user_id)
+                    current = members(connection, engagement_id)
+                    audit(
+                        connection,
+                        action=f"engagement.{action}",
+                        outcome="ok",
+                        actor=session[0],
+                        object_type="engagement",
+                        object_id=engagement_id,
+                        detail=f"user={user_id}",
+                    )
+                self._respond_json(HTTPStatus.OK, {"members": current})
                 return
         except EngagementError as exc:
             message = str(exc)

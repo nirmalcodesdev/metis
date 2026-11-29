@@ -43,6 +43,8 @@ def test_permission_matrix_matches_the_plan() -> None:
     assert can(_user("admin"), "profile:write") is True
     assert can(_user("operator"), "run:write") is True
     assert can(_user("operator"), "profile:write") is False
+    assert can(_user("operator"), "member:write") is False
+    assert can(_user("admin"), "member:write") is True
     assert can(_user("viewer"), "run:write") is False
     assert can(_user("viewer"), "audit:read") is False
     # Anything unlisted is denied rather than allowed by default.
@@ -51,6 +53,7 @@ def test_permission_matrix_matches_the_plan() -> None:
         "run:write",
         "engagement:write",
         "profile:write",
+        "member:write",
         "user:read",
         "user:write",
         "audit:read",

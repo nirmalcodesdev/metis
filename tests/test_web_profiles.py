@@ -50,10 +50,10 @@ def store(tmp_path: Path) -> Iterator[sqlite3.Connection]:
 # -- storage ----------------------------------------------------------------
 
 
-def test_schema_reaches_version_three(store: sqlite3.Connection) -> None:
-    assert SCHEMA_VERSION == 3
+def test_schema_reaches_the_profile_migration(store: sqlite3.Connection) -> None:
+    assert SCHEMA_VERSION >= 3
     row = store.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()
-    assert int(row[0]) == 3
+    assert int(row[0]) == SCHEMA_VERSION
 
 
 def test_secret_is_encrypted_at_rest(store: sqlite3.Connection, tmp_path: Path) -> None:

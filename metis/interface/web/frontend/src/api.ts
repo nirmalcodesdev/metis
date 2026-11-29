@@ -32,6 +32,7 @@ export interface Engagement {
   created_at: string;
   updated_at: string;
   run_count: number;
+  members?: string[];
 }
 
 export interface Finding {
@@ -360,6 +361,23 @@ export async function updateEngagement(
       body: JSON.stringify(input),
     })
   );
+}
+
+export async function setEngagementMember(
+  csrf: string,
+  engagementId: string,
+  userId: string,
+  add: boolean
+): Promise<string[]> {
+  const payload = await json<{ members: string[] }>(
+    await fetch(`/api/engagements/${engagementId}/${add ? "add_member" : "remove_member"}`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({ user_id: userId }),
+    })
+  );
+  return payload.members;
 }
 
 export async function deleteEngagement(csrf: string, id: string): Promise<void> {

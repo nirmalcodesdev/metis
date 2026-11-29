@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _SCHEMA_TABLE = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -115,6 +115,19 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
         CREATE UNIQUE INDEX idx_profiles_one_default
             ON profiles(kind) WHERE is_default = 1
         """,
+    ),
+    4: (
+        # Logical isolation for a trusted team: a member sees an engagement and
+        # its runs; everyone else does not, unless they hold a privileged role.
+        """
+        CREATE TABLE engagement_members (
+            engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            added_at TEXT NOT NULL,
+            PRIMARY KEY (engagement_id, user_id)
+        )
+        """,
+        "CREATE INDEX idx_engagement_members_user ON engagement_members(user_id)",
     ),
 }
 

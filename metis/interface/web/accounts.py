@@ -24,6 +24,7 @@ PERMISSIONS: dict[str, frozenset[str]] = {
     "run:write": frozenset({"owner", "admin", "operator"}),
     "engagement:write": frozenset({"owner", "admin", "operator"}),
     "profile:write": frozenset({"owner", "admin"}),
+    "member:write": frozenset({"owner", "admin"}),
     "user:read": frozenset({"owner", "admin"}),
     "user:write": frozenset({"owner"}),
     "audit:read": frozenset({"owner", "admin"}),

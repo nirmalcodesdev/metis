@@ -1,0 +1,28 @@
+membership: a viewer sees only their engagement
+
+Completes the acceptance test Phase E was written against.
+
+Schema 4 adds engagement_members. Owners and admins see everything; every
+other role sees an engagement only if they are a member of it, and an
+unassigned run belongs to nobody in particular, so it stays invisible to
+them. That rule is explicit in can_see() rather than implied by join order.
+
+Enforced on every read path, not just the list: /api/runs filters by the
+run's engagement, /api/engagements filters the rail, /api/findings filters
+its run set, and GET /api/engagements/{id} answers 404 for a non-member —
+the same answer as a missing engagement, because existence is not a leak.
+Writing the membership test found that /api/findings ignored the scope
+entirely; that leak is fixed here.
+
+Membership management sits behind a new member:write permission (owner and
+admin). Operators can run scans inside an engagement but cannot grant
+access to it, which the test asserts with a 403.
+
+UI: /admin gains an "Engagement access" panel — member chips with removal,
+and an add dropdown listing accounts that are not yet members.
+
+Also fixes a race in test_web_protocol: it waited for the state revision and
+then immediately read the agents collection, which arrives in its own frame.
+It now waits for the condition it asserts.
+
+75 backend tests, 36 Playwright specs, ruff and mypy clean.

@@ -139,6 +139,10 @@ def test_handshake_state_and_collections(pair: tuple[socket.socket, socket.socke
     client = _start_client(client_socket)
     try:
         _wait_for(lambda: client.snapshot().revision == 1)
+        # Collections land in their own frames, so wait for them rather than
+        # assuming they arrived with the state revision.
+        _wait_for(lambda: [agent["id"] for agent in client.snapshot().agents] == ["root"])
+        _wait_for(lambda: client.snapshot().event_cursor == 2)
         snapshot = client.snapshot()
         assert snapshot.state["scan_state"] == "running"
         assert [agent["id"] for agent in snapshot.agents] == ["root"]
