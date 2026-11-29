@@ -1,34 +1,22 @@
-hardening: accessibility gate, backups, build identity, deploy files
+hardening: mutation limits and a visual baseline
 
-Phase G, the parts that can be verified from here.
+Rate limits: POST /api/* is metered per account with a fixed window
+(60 mutations a minute by default). A throttled client gets 429 with a
+Retry-After header instead of silently slowing the gateway. Reads stay
+unmetered, because a console you cannot inspect while a client misbehaves is
+worse than no limit at all, and unauthenticated requests are left to the 401
+path so they cannot spend someone else's budget.
 
-Accessibility: @axe-core/playwright now gates WCAG 2.2 A/AA on login, the
-dashboard, the chat console, settings and the team page, at both widths;
-only serious and critical violations fail. It immediately found two real
-defects, both fixed rather than waived:
-- --color-faint was 4.05:1 on the canvas, under AA for body text; it is now
-  6.16:1 and still reads as the quiet tier.
-- the mobile agent-tree toggle had an aria-label that did not contain its
-  visible text, which breaks voice control ("click Open agent tree" could
-  not match). The intent moved into a visually hidden span.
+The limit is configurable with METIS_MUTATION_LIMIT; the Playwright harness
+sets it high because all its specs share one owner account and would trip a
+production-sized budget mid-run. That is a test-harness concern, not a
+weakening of the default.
 
-Backups: `metis web backup`/`restore` archive the database through SQLite's
-own backup API (so a live WAL cannot skew it) together with secrets.key,
-because ciphertext without the key is a brick. Restore refuses archives with
-no manifest and refuses members that would escape the target — both covered
-by tests, including a hostile archive.
+Visual baseline: the sign-in page and the expired-ticket page now have
+committed screenshots at both widths. They are the two screens with no
+data-dependent content, so a diff means the design moved rather than that a
+previous test left different runs behind. Baselines are per-platform
+(-win32) and regenerated with --update-snapshots.
 
-Build identity: /api/health reports the commit, the newest module mtime and
-uptime, and Settings shows the same with a warning when the loaded code is
-older than the working tree. This is the failure mode that looked like a
-missing /settings route earlier; it is now visible instead of inferred.
-
-Deploy: systemd unit, Caddyfile with the DNS-01 wildcard for *.b.<domain>,
-deploy.sh with a --check mode, and a README that separates what the tests
-verify from what has never been run on a host.
-
-Also: the Playwright harness uses `uv run --no-sync`, because a rebuild fails
-while a console is running and holds metis.exe open.
-
-96 backend tests, 52 Playwright specs including 8 axe checks, ruff and mypy
-clean.
+Verification: 99 backend tests (-m "not docker"), 56 Playwright specs
+(including 8 axe and 4 visual), 1 docker acceptance test, ruff and mypy clean.

@@ -17,6 +17,7 @@ import os
 import select
 import socket
 import time
+from collections.abc import Mapping
 from contextlib import contextmanager
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
@@ -89,13 +90,14 @@ from metis.interface.web.profiles import (
     public,
     update_profile,
 )
+from metis.interface.web.ratelimit import RateLimiter
 from metis.interface.web.runs import CapacityError, RunError, RunManager
 from metis.interface.web.security import new_token, tokens_equal
 
 
 if TYPE_CHECKING:
     import sqlite3
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
     from typing import Any
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -207,6 +209,8 @@ class ConsoleServer(ThreadingHTTPServer):
         self.throttle = LoginThrottle()
         self.tickets = TicketStore()
         self.browser_base_domain = browser_base_domain or None
+        limit = os.environ.get("METIS_MUTATION_LIMIT", "").strip()
+        self.rate = RateLimiter(limit=int(limit)) if limit.isdigit() else RateLimiter()
         self._build = describe(Path(__file__).resolve().parent)
         super().__init__(address, handler)
 
@@ -296,6 +300,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: PLR0912 - one flat route table
         path = urlsplit(self.path).path
+        if path.startswith("/api/") and not self._within_rate():
+            return
         if path == "/login":
             self._handle_login()
         elif path == "/logout":
@@ -1088,6 +1094,25 @@ class _Handler(BaseHTTPRequestHandler):
         except RunError as exc:
             self._respond_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
 
+    def _within_rate(self) -> bool:
+        """Meter one mutation; answers 429 itself when the account is over.
+
+        An unauthenticated request is left to the handler, which answers 401:
+        metering it here would spend the budget of a session that does not exist.
+        """
+        session = self._session()
+        if session is None:
+            return True
+        allowed, retry_after = self.server.rate.hit(session[0].id)
+        if allowed:
+            return True
+        self._respond_json(
+            HTTPStatus.TOO_MANY_REQUESTS,
+            {"error": "too many changes; slow down", "retry_after": retry_after},
+            headers={"Retry-After": str(int(retry_after) or 1)},
+        )
+        return False
+
     def _authorize(self, permission: str) -> tuple[User, str] | None:
         """Session plus permission, responding 401/403 itself on failure."""
         session = self._session()
@@ -1495,6 +1520,7 @@ class _Handler(BaseHTTPRequestHandler):
         content_type: str = "text/html; charset=utf-8",
         cookies: Sequence[str] = (),
         location: str | None = None,
+        extra_headers: Mapping[str, str] | None = None,
     ) -> None:
         payload = body.encode("utf-8")
         self.send_response(status)
@@ -1503,6 +1529,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         if location is not None:
             self.send_header("Location", location)
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
         for cookie in cookies:
             self.send_header("Set-Cookie", cookie)
         for name, value in _SECURITY_HEADERS.items():
@@ -1515,13 +1543,19 @@ class _Handler(BaseHTTPRequestHandler):
         self._respond(HTTPStatus.SEE_OTHER, cookies=cookies, location=location)
 
     def _respond_json(
-        self, status: HTTPStatus, payload: dict[str, object], *, cookies: Sequence[str] = ()
+        self,
+        status: HTTPStatus,
+        payload: dict[str, object],
+        *,
+        cookies: Sequence[str] = (),
+        headers: Mapping[str, str] | None = None,
     ) -> None:
         self._respond(
             status,
             body=json.dumps(payload, separators=(",", ":")),
             content_type="application/json; charset=utf-8",
             cookies=cookies,
+            extra_headers=headers,
         )
 
     def log_message(self, fmt: str, *args: object) -> None:

@@ -95,7 +95,7 @@ export default async function globalSetup() {
   const server: ChildProcess = spawn(serveCmd, serveArgs, {
     cwd: ROOT,
     stdio: "ignore",
-    env: { ...process.env, PYTHONUNBUFFERED: "1" },
+    env: { ...process.env, PYTHONUNBUFFERED: "1", METIS_MUTATION_LIMIT: "2000" },
   });
   server.unref();
 
