@@ -8,7 +8,7 @@ async function signIn(page: Page) {
   await page.getByLabel("Email").fill(EMAIL);
   await page.getByLabel("Password").fill(PASSWORD);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("heading", { name: "Runs" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
 }
 
 test("rejects a wrong password without leaving the form", async ({ page }) => {
@@ -22,7 +22,7 @@ test("rejects a wrong password without leaving the form", async ({ page }) => {
 
 test("signs in and lists runs", async ({ page }) => {
   await signIn(page);
-  await expect(page.getByRole("heading", { name: "Runs" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Metis" })).toHaveCount(0);
 });
 
@@ -30,14 +30,14 @@ test("starts a scan and opens its chat console", async ({ page }) => {
   const target = `https://e2e-${Date.now()}.example.com`;
   await signIn(page);
 
+  await page.locator('a[href^="/scan"]:visible').first().click();
   await page.getByLabel("Target").fill(target);
   await page.getByLabel("Instructions").fill("Smoke test from the Playwright gate.");
   await page.getByRole("button", { name: "Start scan" }).click();
 
   await expect(page.getByRole("alert")).toHaveCount(0);
-  const link = page.getByRole("link", { name: target });
-  await expect(link).toBeVisible({ timeout: 15_000 });
-  await link.click();
+  // Starting a scan lands in its console directly.
+  await expect(page).toHaveURL(/\/runs\/[0-9a-f]+$/, { timeout: 15_000 });
 
   await expect(page).toHaveURL(/\/runs\/[0-9a-f]+$/);
   await expect(page.locator("header").first()).toContainText(target);
@@ -50,10 +50,11 @@ test("starts a scan and opens its chat console", async ({ page }) => {
 test("reaches the agent tree at any width", async ({ page }) => {
   const target = `https://tree-${Date.now()}.example.com`;
   await signIn(page);
+  await page.locator('a[href^="/scan"]:visible').first().click();
   await page.getByLabel("Target").fill(target);
   await page.getByRole("button", { name: "Start scan" }).click();
   await expect(page.getByRole("alert")).toHaveCount(0);
-  await page.getByRole("link", { name: target }).click();
+  await expect(page).toHaveURL(/\/runs\/[0-9a-f]+$/, { timeout: 15_000 });
 
   const tree = page.getByRole("navigation", { name: "Agent tree" });
   const narrow = (page.viewportSize()?.width ?? 0) < 1024;
@@ -69,10 +70,11 @@ test("reaches the agent tree at any width", async ({ page }) => {
 test("survives a reload on a deep run URL", async ({ page }) => {
   const target = `https://reload-${Date.now()}.example.com`;
   await signIn(page);
+  await page.locator('a[href^="/scan"]:visible').first().click();
   await page.getByLabel("Target").fill(target);
   await page.getByRole("button", { name: "Start scan" }).click();
   await expect(page.getByRole("alert")).toHaveCount(0);
-  await page.getByRole("link", { name: target }).click();
+  await expect(page).toHaveURL(/\/runs\/[0-9a-f]+$/, { timeout: 15_000 });
   const url = page.url();
   await page.reload();
   await expect(page).toHaveURL(url);

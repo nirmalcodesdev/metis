@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Download, GitBranch, Monitor, Square, Trash2, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Download, GitBranch, Monitor, Square, Trash2, X } from "lucide-react";
 import { deleteRun, sendCommand, stopRun, type Me } from "./api";
 import { useRunStream } from "./hooks/useRunStream";
 import { AgentTree } from "./components/chat/AgentTree";
@@ -27,7 +27,8 @@ function elapsed(createdAt?: string): string {
 }
 
 export default function RunPage({ me, runId }: { me: Me; runId: string }) {
-  const { run, blocks, live } = useRunStream(runId);
+  const { run, blocks, live, total, hasEarlier, loadEarlier, loadingEarlier } =
+    useRunStream(runId);
   const [selected, setSelected] = useState("");
   const [drawer, setDrawer] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -71,6 +72,12 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
   const selectedAgent = agents.find((agent) => agent.id === selected);
   const waitingForUser = selectedAgent?.status === "waiting";
   const status = run?.status ?? "loading";
+  const findings = run?.vulnerabilities ?? [];
+  const severity = findings.reduce<Record<string, number>>((counts, finding) => {
+    const level = String(finding.severity ?? "info").toLowerCase();
+    counts[level] = (counts[level] ?? 0) + 1;
+    return counts;
+  }, {});
 
   const send = async (text: string) => {
     setError(null);
@@ -204,6 +211,28 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
             {browserNote}
           </p>
         )}
+        {(run?.error || findings.length > 0) && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[var(--color-line)] px-4 py-1.5 text-[11.5px]">
+            {run?.error && (
+              <span className="flex min-w-0 items-center gap-1.5 text-red-300">
+                <AlertTriangle size={11} className="shrink-0" />
+                <span className="truncate">{run.error}</span>
+              </span>
+            )}
+            {findings.length > 0 && (
+              <span className="flex items-center gap-2 text-[var(--color-muted)]">
+                <span className="text-[var(--color-faint)]">findings</span>
+                {(["critical", "high", "medium", "low"] as const)
+                  .filter((level) => severity[level])
+                  .map((level) => (
+                    <span key={level} className="font-mono">
+                      {severity[level]} {level}
+                    </span>
+                  ))}
+              </span>
+            )}
+          </div>
+        )}
       </header>
 
       {drawer && (
@@ -272,7 +301,9 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
             <AgentTree agents={agents} selected={selected} onSelect={setSelected} counts={counts} />
           </div>
           <div className="border-t border-[var(--color-line)] px-3 py-2 font-mono text-[10.5px] text-[var(--color-faint)]">
-            {visible.length} blocks
+            {visible.length === blocks.length
+              ? `${blocks.length} blocks`
+              : `${visible.length} of ${blocks.length} blocks`}
           </div>
         </aside>
 
@@ -282,7 +313,17 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
               {error}
             </p>
           )}
-          <Transcript blocks={visible} names={names} live={live} waitingForUser={waitingForUser} />
+          <Transcript
+            blocks={visible}
+            names={names}
+            live={live}
+            waitingForUser={waitingForUser}
+            total={total}
+            loaded={blocks.length}
+            hasEarlier={hasEarlier}
+            loadingEarlier={loadingEarlier}
+            onLoadEarlier={loadEarlier}
+          />
           <Composer
             agentName={names.get(selected) ?? "root"}
             onSend={send}

@@ -5,7 +5,7 @@ async function signIn(page: Page) {
   await page.getByLabel("Email").fill("owner@e2e.local");
   await page.getByLabel("Password").fill("metis-e2e-console-2026");
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("heading", { name: "Runs" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
 }
 
 async function openSettings(page: Page) {

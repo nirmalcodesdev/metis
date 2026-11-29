@@ -8,7 +8,6 @@ import {
   fetchRuns,
   signIn,
   signOut,
-  startRun,
   updateEngagement,
   type Engagement,
   type FindingsPayload,
@@ -19,6 +18,7 @@ import { EngagementRail } from "./components/EngagementRail";
 import { FindingsBoard } from "./components/FindingsBoard";
 import Settings from "./pages/Settings";
 import Admin from "./pages/Admin";
+import Scan from "./pages/Scan";
 import RunPage from "./run";
 
 const ACTIVE = new Set(["starting", "running"]);
@@ -121,109 +121,6 @@ function Login({ onSignedIn }: { onSignedIn: () => void }) {
   );
 }
 
-function NewRun({
-  me,
-  engagementId,
-  onCreated,
-}: {
-  me: Me;
-  engagementId: string | null;
-  onCreated: () => void;
-}) {
-  const [target, setTarget] = useState("");
-  const [mode, setMode] = useState("deep");
-  const [budget, setBudget] = useState("");
-  const [instruction, setInstruction] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      await startRun(me.csrf, { target, instruction, mode, budget, engagementId: engagementId ?? undefined });
-      setTarget("");
-      setInstruction("");
-      onCreated();
-    } catch (exception) {
-      setError(exception instanceof Error ? exception.message : "Could not start the scan.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <form id="new-scan" onSubmit={submit} className="panel scroll-mt-20 p-4 sm:p-5">
-      <div className="mb-1 flex items-center gap-2 text-sm font-medium">
-        <Plus size={14} /> New scan
-      </div>
-      <p className="mb-4 text-xs text-[var(--color-muted)]">
-        One worker and one sandbox per scan. Budget is a hard ceiling in USD.
-      </p>
-      {error && (
-        <p role="alert" className="mb-3 rounded-md border border-red-500/20 bg-red-500/5 px-3 py-2 text-[13px] text-red-300">
-          {error}
-        </p>
-      )}
-      <label className="field-label" htmlFor="target">
-        Target
-      </label>
-      <input
-        id="target"
-        className="field mb-3 font-mono text-[13px]"
-        placeholder="https://example.com or ./path"
-        required
-        value={target}
-        onChange={(event) => setTarget(event.target.value)}
-      />
-      <div className="mb-3 grid grid-cols-2 gap-3">
-        <div>
-          <label className="field-label" htmlFor="mode">
-            Mode
-          </label>
-          <select
-            id="mode"
-            className="field"
-            value={mode}
-            onChange={(event) => setMode(event.target.value)}
-          >
-            <option value="quick">Quick</option>
-            <option value="standard">Standard</option>
-            <option value="deep">Deep</option>
-          </select>
-        </div>
-        <div>
-          <label className="field-label" htmlFor="budget">
-            Budget
-          </label>
-          <input
-            id="budget"
-            className="field font-mono text-[13px]"
-            inputMode="decimal"
-            placeholder="10"
-            value={budget}
-            onChange={(event) => setBudget(event.target.value)}
-          />
-        </div>
-      </div>
-      <label className="field-label" htmlFor="instruction">
-        Instructions <span className="text-[var(--color-faint)]">optional</span>
-      </label>
-      <textarea
-        id="instruction"
-        className="field mb-4 min-h-[72px] resize-y"
-        placeholder="Scope, credentials, or focus areas."
-        value={instruction}
-        onChange={(event) => setInstruction(event.target.value)}
-      />
-      <button className="btn w-full" disabled={busy}>
-        {busy ? "Starting…" : "Start scan"}
-      </button>
-    </form>
-  );
-}
-
 function RunItem({ run }: { run: Run }) {
   const cost = run.usage?.cost ?? 0;
   const started = run.created_at.replace("T", " ").replace("Z", "");
@@ -317,7 +214,7 @@ function Console({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
     await signOut(me.csrf);
     onSignedOut();
   };
-
+  const newScanHref = "/scan" + (selected ? "?engagement=" + selected : "");
   const counts = runs.reduce((map, run) => {
     if (run.engagement_id) map.set(run.engagement_id, (map.get(run.engagement_id) ?? 0) + 1);
     return map;
@@ -410,6 +307,12 @@ function Console({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
           </nav>
           <div className="mt-auto border-t border-[var(--color-line)] p-3">
             <a
+              href={newScanHref}
+              className="mb-1 flex items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-[var(--color-muted)] hover:bg-white/[0.04]"
+            >
+              <Plus size={13} /> New scan
+            </a>
+            <a
               href="/admin"
               className="mb-1 flex items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-[var(--color-muted)] hover:bg-white/[0.04]"
             >
@@ -430,23 +333,30 @@ function Console({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
 
         <main className="min-w-0 flex-1">
           <header className="sticky top-0 z-10 hidden h-14 items-center justify-between border-b border-[var(--color-line)] bg-[var(--color-canvas)]/90 px-6 backdrop-blur md:flex">
-            <h1 className="text-sm font-medium">{current ? current.name : "Runs"}</h1>
-            <span className="text-xs text-[var(--color-faint)]">
-              {visibleRuns.length} {visibleRuns.length === 1 ? "run" : "runs"}
-            </span>
+            <h1 className="text-sm font-medium">{current ? current.name : "Dashboard"}</h1>
+            <div className="flex items-center gap-3">
+              <span className="text-xs text-[var(--color-faint)]">
+                {visibleRuns.length} {visibleRuns.length === 1 ? "run" : "runs"}
+              </span>
+              <a className="btn !px-2.5 !py-1.5 text-[12px]" href={newScanHref}>
+                <Plus size={13} /> New scan
+              </a>
+            </div>
           </header>
 
           <div className="px-4 py-5 sm:px-6 sm:py-6">
             <div className="mb-4 flex items-baseline justify-between md:hidden">
-              <h1 className="text-[15px] font-medium">{current ? current.name : "Runs"}</h1>
-              <span className="text-xs text-[var(--color-faint)]">{visibleRuns.length} total</span>
+              <h1 className="text-[15px] font-medium">{current ? current.name : "Dashboard"}</h1>
+              <a className="btn !px-2.5 !py-1.5 text-[12px]" href={newScanHref}>
+                <Plus size={13} /> New scan
+              </a>
             </div>
             {error && (
               <p role="alert" className="mb-4 rounded-md border border-red-500/20 bg-red-500/5 px-3 py-2 text-[13px] text-red-300">
                 {error}
               </p>
             )}
-            <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_320px] xl:items-start">
+            <div className="grid gap-5">
               <section className="min-w-0" aria-label="Runs">
                 <div className="panel overflow-hidden">
                   {visibleRuns.length === 0 ? (
@@ -456,6 +366,9 @@ function Console({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
                       <p className="mx-auto mt-1 max-w-[38ch] text-xs text-[var(--color-faint)]">
                         Start a scan to watch agents, spend, and findings land here in real time.
                       </p>
+                      <a className="btn mt-4 !px-3 !py-1.5 text-[12.5px]" href={newScanHref}>
+                        <Plus size={13} /> Start a scan
+                      </a>
                     </div>
                   ) : (
                     <ul className="divide-y divide-[var(--color-line)]">
@@ -466,9 +379,6 @@ function Console({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
                   )}
                 </div>
               </section>
-              <div className="min-w-0 xl:sticky xl:top-20">
-                <NewRun me={me} engagementId={selected} onCreated={() => void refresh()} />
-              </div>
             </div>
 
             <div className="mt-5">
@@ -500,5 +410,6 @@ export default function App() {
   if (match) return <RunPage me={me} runId={match[1]} />;
   if (window.location.pathname === "/settings") return <Settings me={me} />;
   if (window.location.pathname === "/admin") return <Admin me={me} />;
+  if (window.location.pathname === "/scan") return <Scan me={me} />;
   return <Console me={me} onSignedOut={() => setMe(null)} />;
 }

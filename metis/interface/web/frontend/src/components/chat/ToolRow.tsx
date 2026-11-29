@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Check, ChevronRight, Copy, Loader2 } from "lucide-react";
 import type { ToolDetail } from "../../lib/blocks";
 
@@ -7,6 +7,8 @@ const VERBS: Record<string, string> = {
   terminal: "Ran",
   run_command: "Ran",
   exec: "Ran",
+  exec_command: "Ran",
+  bash: "Ran",
   web_search: "Searched",
   search: "Searched",
   fetch: "Fetched",
@@ -22,8 +24,11 @@ const VERBS: Record<string, string> = {
   agents_graph: "Agent",
   spawn_agent: "Spawned agent",
   send_message: "Messaged agent",
+  send_message_to_agent: "Messaged agent",
   wait_for_agent: "Waited for agent",
+  wait_for_agents: "Waited for agents",
   finish_agent: "Finished agent",
+  stop_agent: "Stopped agent",
   create_todo: "Added todo",
   update_todo: "Updated todo",
   mark_todo_done: "Completed todo",
@@ -94,6 +99,18 @@ const STATUS_LABEL: Record<ToolDetail["status"], string> = {
 export function ToolRow({ tool }: { tool: ToolDetail }) {
   const [open, setOpen] = useState(tool.status === "failed");
   const [copied, setCopied] = useState(false);
+  const wasFailed = useRef(tool.status === "failed");
+  const touched = useRef(false);
+
+  // A row almost always mounts as "running" and fails later via a merge, so
+  // the initial state above never fires: open on the running -> failed edge,
+  // unless the reader deliberately closed it already.
+  useEffect(() => {
+    const failed = tool.status === "failed";
+    if (failed && !wasFailed.current && !touched.current) setOpen(true);
+    wasFailed.current = failed;
+  }, [tool.status]);
+
   const { verb, target } = summarise(tool);
   const output = pretty(tool.result);
   const args = pretty(tool.args);
@@ -108,7 +125,10 @@ export function ToolRow({ tool }: { tool: ToolDetail }) {
     <div className="rounded-md border border-[var(--color-line)]/70 bg-[var(--color-panel)]/45">
       <button
         type="button"
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          touched.current = true;
+          setOpen((value) => !value);
+        }}
         aria-expanded={open}
         className="flex w-full items-baseline gap-2 px-3 py-1.5 text-left"
       >
@@ -147,12 +167,14 @@ export function ToolRow({ tool }: { tool: ToolDetail }) {
               <Copy size={10} /> {copied ? "copied" : "copy"}
             </button>
           </div>
-          <pre className="max-h-72 overflow-auto px-3 pb-2 font-mono text-[11.5px] leading-[1.5] whitespace-pre-wrap text-[var(--color-ink)]/80">
+          <pre className="max-h-72 overflow-auto px-3 pb-2 font-mono text-[11.5px] leading-[1.5] whitespace-pre text-[var(--color-ink)]/80">
             {preview}
-            {hidden > 0 && (
-              <span className="text-[var(--color-faint)]">{`\n… ${hidden} more lines`}</span>
-            )}
           </pre>
+          {hidden > 0 && (
+            <p className="px-3 pb-2 text-[11px] text-[var(--color-faint)]">
+              {`… ${hidden} more lines`}
+            </p>
+          )}
         </div>
       )}
     </div>

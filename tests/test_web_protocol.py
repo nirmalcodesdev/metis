@@ -340,3 +340,93 @@ def test_event_updates_are_republished_to_readers(
         assert later[0]["seq"] == 1
     finally:
         client.close()
+
+
+def test_first_page_from_the_snapshot_cursor_holds_the_newest_change(
+    pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """A reader seeding from snapshot().event_cursor must not miss the head.
+
+    The insertion counter and the change counter diverge the moment anything
+    updates: seeding from insertions replayed a stale window (e50..e249) that
+    did not contain e0, the event that had just changed, so a reloaded page
+    could open on the middle of a run and never reach its end.
+    """
+    client_socket, worker_socket = pair
+
+    def worker() -> None:
+        _send_frame(worker_socket, _hello())
+        _recv_frame(worker_socket)
+        _send_frame(
+            worker_socket,
+            _bootstrap("events", [{"id": f"e{index}"} for index in range(300)]),
+        )
+        for _ in range(50):
+            _send_frame(
+                worker_socket,
+                _delta(
+                    "events",
+                    [
+                        {
+                            "op": "upsert",
+                            "item": {"id": "e0", "type": "tool", "data": {"status": "running"}},
+                        }
+                    ],
+                ),
+            )
+        threading.Event().wait(1.5)
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    client = _start_client(client_socket)
+    try:
+        _wait_for(lambda: client.snapshot().event_cursor == 350)
+        snapshot = client.snapshot()
+        page, _ = client.event_page(max(0, snapshot.event_cursor - 200))
+        # e0 changed most recently, so it is the newest item of the first page.
+        assert page[-1]["id"] == "e0"
+    finally:
+        client.close()
+
+
+def test_event_history_walks_a_deep_run_backwards(
+    pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """A deep run is readable from its start, not just its tail.
+
+    The stream seeds only the last 200 changes. event_history(before) returns
+    the window just before the reader's oldest loaded event plus the run total,
+    until it reports that nothing older exists.
+    """
+    client_socket, worker_socket = pair
+
+    def worker() -> None:
+        _send_frame(worker_socket, _hello())
+        _recv_frame(worker_socket)
+        _send_frame(
+            worker_socket,
+            _bootstrap("events", [{"id": f"e{index}"} for index in range(600)]),
+        )
+        threading.Event().wait(1.5)
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    client = _start_client(client_socket)
+    try:
+        _wait_for(lambda: client.event_total() == 600)
+        head, _ = client.event_page(max(0, client.snapshot().event_cursor - 200))
+        assert len(head) == 200
+        loaded = {event["id"] for event in head}
+        before = min(event["seq"] for event in head)
+        pages = 0
+        while before:
+            events, before, total = client.event_history(before)
+            assert total == 600
+            seqs = [event["seq"] for event in events]
+            assert seqs == sorted(seqs)  # oldest first, ready to prepend
+            loaded.update(event["id"] for event in events)
+            pages += 1
+        assert pages == 3  # 401..600, 201..400, 1..200, then an empty page
+        assert loaded == {f"e{index}" for index in range(600)}
+    finally:
+        client.close()

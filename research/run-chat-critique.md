@@ -44,7 +44,7 @@ If only one thing is fixed: finding 1. The page currently opens on a stale slice
 
 ### 3. The tool verb map does not match the engine's tool names [a]
 
-**Location:** `src/components/chat/ToolRow.tsx:5-33` (`VERBS`), consumed at `:118-126`; real names in `metis/interface/tui/internal/render/registry.go:66-127`.
+**Location:** `src/components/chat/ToolRow.tsx:5-32` (`VERBS`), consumed at `:112-131`; real names in `metis/interface/tui/internal/render/registry.go:66-127`.
 
 **Problem.** `VERBS` was written against guessed names. It contains `shell`, `terminal`, `run_command`, `exec`, `read_file`, `write_file`, `edit_file`, `http_request`, `send_message`, `wait_for_agent`, `finish_agent` - none of which the engine emits. The real names are `exec_command`, `write_stdin`, `view_image`, `wait_for_user`, `respond_to_user`, `finish_scan`, `list_reports`, `list_requests`, `view_request`, `repeat_request`, `record_coverage`, `get_threat_model`, `send_message_to_agent`, `wait_for_agents`, `agent_finish`. `summarise` falls back to `VERBS[tool.name] ?? tool.name`, so the most common call in a pentest renders verbatim as "exec_command"; delegation reads "send_message_to_agent".
 
@@ -64,7 +64,7 @@ If only one thing is fixed: finding 1. The page currently opens on a stale slice
 
 ### 5. `aria-live` on the whole log plus `aria-busy` for the whole run is the classic anti-pattern [e]
 
-**Location:** `src/components/chat/Transcript.tsx:94-102`.
+**Location:** `src/components/chat/Transcript.tsx:80-87`.
 
 **Problem.** The container now carries `role="log" aria-live="polite" aria-relevant="additions text" aria-busy={live}`. `live` stays true for the entire scan, so `aria-busy` tells assistive tech to withhold updates until the run ends. If it does announce, `aria-relevant="additions text"` on a log whose streaming text nodes are *mutated* (not appended as new nodes) means the growing paragraph can be re-read on each token batch.
 
@@ -74,7 +74,7 @@ If only one thing is fixed: finding 1. The page currently opens on a stale slice
 
 ### 6. Pinned scrolling follows new blocks but not growing ones [d]
 
-**Location:** `src/components/chat/Transcript.tsx:41-54`.
+**Location:** `src/components/chat/Transcript.tsx:36-52`.
 
 **Problem.** The autoscroll effect depends on `[blocks.length, pinned]` and computes `grown = blocks.length - lastCount.current`. A streaming assistant message keeps the same block count while its content grows. If the reader is pinned, no scroll happens, so the tail slides below the fold; `pinned` stays true, so the "Jump to latest" pill never appears either.
 
@@ -84,19 +84,19 @@ If only one thing is fixed: finding 1. The page currently opens on a stale slice
 
 ## 3. Worth considering
 
-**W1. Still no turn or burst grouping [a].** `src/components/chat/Transcript.tsx:104-110` maps blocks one-to-one and `Block.tsx:76-80` returns a `ToolRow` per tool block. The new rows are compact and scannable, but a burst of 40 calls is still 40 bordered rows (about 42px each with the 12px gap): roughly 1,700px with no summary line, no collapse, and no "turn" container connecting an assistant message to the calls it prompted. Suggested fix: keep the block model, add a grouping pass over consecutive `tool` blocks for the same agent within a turn, and render a summary header ("18 calls, 2 failed, 40s") that expands to the rows.
+**W1. Still no turn or burst grouping [a].** `src/components/chat/Transcript.tsx:90-97` maps blocks one-to-one and `Block.tsx:55-58` returns a `ToolRow` per tool block. The new rows are compact and scannable, but a burst of 40 calls is still 40 bordered rows (about 42px each with the 12px gap): roughly 1,700px with no summary line, no collapse, and no "turn" container connecting an assistant message to the calls it prompted. Suggested fix: keep the block model, add a grouping pass over consecutive `tool` blocks for the same agent within a turn, and render a summary header ("18 calls, 2 failed, 40s") that expands to the rows.
 
-**W2. Tabular output is still reflowed [b].** `ToolRow.tsx:175` puts `whitespace-pre-wrap` on the `<pre>`. Aligned output - `ls -la`, nmap, HTTP headers, diffs - wraps and misaligns. Use `whitespace-pre` with `overflow-x-auto`, as `Markdown.tsx:36-39` already does. While there, move `… N more lines` (`ToolRow.tsx:177-180`) out of the `<pre>`; it is currently selectable text inside the copyable region.
+**W2. Tabular output is still reflowed [b].** `ToolRow.tsx:150` puts `whitespace-pre-wrap` on the `<pre>`. Aligned output - `ls -la`, nmap, HTTP headers, diffs - wraps and misaligns. Use `whitespace-pre` with `overflow-x-auto`, as `Markdown.tsx:36-39` already does. While there, move `… N more lines` (`ToolRow.tsx:153`) out of the `<pre>`; it is currently selectable text inside the copyable region.
 
-**W3. No time anchors [b].** `RawEvent.timestamp` exists (`lib/blocks.ts:6`) and `Block` drops it. A long scan cannot be correlated with the proxy log, and staleness is invisible. Put a time on the expanded tool header and a relative time on the group/summary line; keep per-block timestamps out of the scan path.
+**W3. No time anchors [b].** `RawEvent.timestamp` exists (`lib/blocks.ts:5`) and `Block` drops it. A long scan cannot be correlated with the proxy log, and staleness is invisible. Put a time on the expanded tool header and a relative time on the group/summary line; keep per-block timestamps out of the scan path.
 
-**W4. Failure auto-expand only works at mount [d].** `ToolRow.tsx:107` initialises `open` from `tool.status === "failed"`, but a row almost always mounts as "running" and becomes "failed" via a merge, so the intended auto-open never fires. Add an effect that opens on the running -> failed transition, and does not re-open if the reader closed it.
+**W4. Failure auto-expand only works at mount [d].** `ToolRow.tsx:95` initialises `open` from `tool.status === "failed"`, but a row almost always mounts as "running" and becomes "failed" via a merge, so the intended auto-open never fires. Add an effect that opens on the running -> failed transition, and does not re-open if the reader closed it.
 
-**W5. Nested scroll and copy affordances [d].** `ToolRow.tsx:174` (`max-h-72 overflow-auto`) sits inside the transcript scroller, so a wheel gesture over a long result scrolls the result, not the scan. Prefer no inner scroller when expanded (the 12-line preview already handles the collapsed case), or accept the inner scroll only for results over ~40 lines. The new copy button is a real improvement; extend it to `Markdown` code blocks, which still have none.
+**W5. Nested scroll and copy affordances [d].** `ToolRow.tsx:150` (`max-h-72 overflow-auto`) sits inside the transcript scroller, so a wheel gesture over a long result scrolls the result, not the scan. Prefer no inner scroller when expanded (the 12-line preview already handles the collapsed case), or accept the inner scroll only for results over ~40 lines. The new copy button is a real improvement; extend it to `Markdown` code blocks, which still have none.
 
-**W6. Re-render cost on every delta [performance].** `lib/blocks.ts:120-126` (`mergeBlocks`) rebuilds a Map and sorts up to 1500 blocks on every SSE batch, and `Transcript` re-renders every `Block` with no `memo` (`Block.tsx:66`). Streaming updates now arrive per batch (the gateway republishes changed events), so this runs continuously during a scan. Memoise `Block`/`ToolRow`, merge incrementally, and virtualize past ~200 visible blocks.
+**W6. Re-render cost on every delta [performance].** `lib/blocks.ts:121-127` (`mergeBlocks`) rebuilds a Map and sorts up to 1500 blocks on every SSE batch, and `Transcript` re-renders every `Block` with no `memo` (`Block.tsx:55`). Streaming updates now arrive per batch (the gateway republishes changed events), so this runs continuously during a scan. Memoise `Block`/`ToolRow`, merge incrementally, and virtualize past ~200 visible blocks.
 
-**W7. Empty and error states still collapse [c].** `useRunStream.ts:22` still swallows the fetch error (`catch(() => setRun(null))`), and `Transcript.tsx:60-64` renders "No activity yet" whenever `live` is false - so a 404, a 500 and a finished empty run look identical, with no retry. Separately, `waitingForUser` is derived from the selected agent only (`run.tsx:72`), so a waiting child is invisible unless selected; and the backend sets an agent to `waiting` after every successful send (`controller.py:525`), so the banner can persist while the agent is working. Split connection state from run state, and drive the waiting banner from the `wait_for_user` event rather than the agent status.
+**W7. Empty and error states still collapse [c].** `useRunStream.ts:18` still swallows the fetch error (`catch(() => setRun(null))`), and `Transcript.tsx:57-71` renders "No activity yet" whenever `live` is false - so a 404, a 500 and a finished empty run look identical, with no retry. Separately, `waitingForUser` is derived from the selected agent only (`run.tsx:72`), so a waiting child is invisible unless selected; and the backend sets an agent to `waiting` after every successful send (`controller.py:525`), so the banner can persist while the agent is working. Split connection state from run state, and drive the waiting banner from the `wait_for_user` event rather than the agent status.
 
 **W8. The composer still cannot grow [b].** `Composer.tsx:38-51` keeps `rows={1}` with `max-h-40` and no autosize, so the multi-line scope and credential instructions the product asks for scroll inside a 38px box. Autosize to content up to about ten rows. The hint at `:61-63` is now more accurate than before (the field enables on `waitingForUser`), but "a message to a paused scan resumes it" should be state-dependent.
 
@@ -105,13 +105,13 @@ If only one thing is fixed: finding 1. The page currently opens on a stale slice
 - Contrast is fine: `--color-faint` (#8a919c) measures about 5.9:1 on `--color-panel` and 6.2:1 on canvas; the 10px size is the issue, not the colour (`index.css:9-11`).
 - `Markdown` still maps h1-h3 to `<p>` (`Markdown.tsx:15-17`): visually restrained, semantically flat, so a long agent report has no heading outline for screen-reader navigation.
 - `AgentTree` still names every collapse control "Expand"/"Collapse" (`AgentTree.tsx:109`) and emits `sr-only` text like "last child2" (`:143`), a role concatenated with a depth number.
-- `animate-pulse` and `animate-spin` (`Transcript.tsx:56`, `:112`; `ToolRow.tsx:68`) have no `motion-reduce` guard.
+- `animate-pulse` and `animate-spin` (`Transcript.tsx:63`, `:105`; `ToolRow.tsx:76`) have no `motion-reduce` guard.
 - The header prints `$0.00` before the run loads (`run.tsx:127`) and never shows budget remaining, which is the number an operator watches during a paid scan.
-- `useRunStream.ts:41` (`useMemo(() => blocks, [blocks])`) is a no-op; `run.tsx:275` labels the count "blocks", which is implementation vocabulary, not operator vocabulary.
+- `useRunStream.ts:44` (`useMemo(() => blocks, [blocks])`) is a no-op; `run.tsx:275` labels the count "blocks", which is implementation vocabulary, not operator vocabulary.
 
 ## 5. Scope and not covered
 
-**What the working tree already fixes.** The rewrite landed during this pass and addresses several defects from the pre-rewrite page: tool events now read `data.tool_name` with `status`/`args`/`result` (`lib/blocks.ts:70-94`); changed events are merged by id instead of appended (`mergeBlocks`, `useRunStream.ts:29-30`); the transcript uses a pinned-scroll model with a "Jump to latest" pill (`Transcript.tsx:41-79`); the agent tree now filters the transcript by default with an explicit merged view (`run.tsx:64-69`); a live region exists (`Transcript.tsx:98-101`); and the tool row gained a verb, target, status icon and copy button (`ToolRow.tsx`). Those are no longer findings.
+**What the working tree already fixes.** The rewrite landed during this pass and addresses several defects from the pre-rewrite page: tool events now read `data.tool_name` with `status`/`args`/`result` (`lib/blocks.ts:65-98`); changed events are merged by id instead of appended (`mergeBlocks`, `useRunStream.ts:29-30`); the transcript uses a pinned-scroll model with a "Jump to latest" pill (`Transcript.tsx:36-52`, `:112-123`); the agent tree now filters the transcript by default with an explicit merged view (`run.tsx:64-69`); a live region exists (`Transcript.tsx:82-85`); and the tool row gained a verb, target, status icon and copy button (`ToolRow.tsx`). Those are no longer findings.
 
 **Claims checked.** Twelve data and state claims traced from the page to its producer: the tool field names, both event cursors, the SSE seed, the 200-item page limit, run statuses, send routing, the `wait_for_user` representation, and the error fields.
 

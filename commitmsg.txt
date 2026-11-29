@@ -1,37 +1,35 @@
-run page: rebuild the transcript as an event-compiled log
+console: split dashboard and scan, and make a deep run readable
 
-The old page rendered every event as a chat bubble and could not tell a tool
-from a message, so a scan read as a wall of JSON. Rebuilt against what the TUI
-actually does and what production agent consoles do.
+Two pages instead of one crowded screen: the dashboard is an overview (runs,
+findings) and starting a scan has its own page at /scan.
 
-Data: the gateway now republishes changed events. A tool row going
-running -> completed is the same id with a new body, but event_page keyed only
-on insertion order, so updates never left the worker; every tool stayed
-"running" and streamed messages froze at their first frame. A second counter
-tracks last change, pages carry (seq, rev), and the client merges by id while
-keeping transcript order. Covered by a protocol test that asserts an update is
-readable past the first publish.
+Scan page: target, mode, budget, engagement and LLM profile, with the
+authorisation note where it belongs - before the decision, not in a sidebar
+widget. It opens the run console directly on success, so there is no list
+round-trip to miss, and the engagement travels in the query string so a scan
+started from an engagement is still filed there.
 
-Events: tool rows are keyed on data.tool_name, not data.name. The producer
-never sent "name", so every tool fell into one generic branch — the root cause
-of the JSON dumps.
+Reading a long run backwards (critique must-fix 2): the stream only ever seeded
+the last 200 changes, so a finished deep scan was unreachable past its tail.
+GET /api/runs/<id>/events?before=<seq> now returns the window before the
+reader's oldest event plus the run total; the page seeds a contiguous tail by
+sequence (a change window is scattered - it mixes new events with old rows that
+merely updated - so its oldest item is not a cursor you can walk back from), and
+the transcript shows "Load earlier - showing N of M" until the history is whole.
 
-Transcript: full-width blocks with an author rail, no bubbles; 68ch measure for
-prose; tool calls as one line (verb, target, status) that expands to args and
-result with copy; thinking folded to "Thought for 8.4s · +N lines"; failures
-auto-expanded; system noise de-emphasised. Scrolling pins to the bottom only
-while you are already there, with a "Jump to latest · N new" pill, which is the
-behaviour that matters during a long scan.
+Cursor fix (must-fix 1): snapshot() handed out the insertion counter while
+event_page() pages on the change counter, so a fresh load could open on a stale
+slice of the run.
 
-Per-agent: the TUI shows one agent at a time. The web now filters by the tree
-selection and offers an explicit "merged" toggle instead of silently showing
-everything.
+Also from the critique: a strip under the header carries run.error and finding
+counts by severity (must-fix 4); aria-live comes off the transcript, replaced by
+one politely announced status line (must-fix 5); the verb map covers the engine's
+real tool names, so exec_command no longer renders as raw snake_case (must-fix
+3); the pinned view follows a block that grows while streaming (must-fix 6); tool
+output keeps its alignment (whitespace-pre) and "N more lines" moved out of the
+copyable region; failures auto-open on the running -> failed edge rather than
+only at mount; the footer distinguishes shown from loaded blocks.
 
-Also: aria-live log region for the transcript, status chip with elapsed, cost
-and agent count in the header, and a waiting-for-your-reply marker when the
-agent parks.
-
-Verified with a scripted protocol worker (real frames, no LLM key): streaming
-prose, a completed nmap row, a failed request auto-expanded, and the follow-up
-message all render correctly; screenshots reviewed at 1440 and tablet width.
-56 Playwright specs and 103 backend tests green.
+Verified: 102 console tests, 56 Playwright specs, and a scripted protocol worker
+replaying a finished 640-event scan - 240 of 640 on load, three pages back to the
+first event (screenshots/backpage-*.png).

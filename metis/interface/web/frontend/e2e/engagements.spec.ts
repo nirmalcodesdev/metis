@@ -5,7 +5,7 @@ async function signIn(page: Page) {
   await page.getByLabel("Email").fill("owner@e2e.local");
   await page.getByLabel("Password").fill("metis-e2e-console-2026");
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("heading", { name: "Runs" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
 }
 
 /** The rail is inline from md up; below that it lives in a drawer. */
@@ -39,13 +39,20 @@ test("creates an engagement and scopes a scan to it", async ({ page }) => {
 
   await expect(page.getByRole("heading", { name })).toBeVisible();
 
+  await page.locator('a[href^="/scan"]:visible').first().click();
   await page.getByLabel("Target").fill(target);
   await page.getByRole("button", { name: "Start scan" }).click();
   await expect(page.getByRole("alert")).toHaveCount(0);
-  await expect(page.getByRole("link", { name: target })).toBeVisible({ timeout: 15_000 });
+  // The scan page opens the console directly.
+  await expect(page).toHaveURL(/\/runs\/[0-9a-f]+$/, { timeout: 15_000 });
 
-  // Scoping is real: the run disappears from "All runs" only when a different
-  // engagement is selected, and comes back with the right owner.
+  // Back on the dashboard the run is filed under the engagement it came from,
+  // and is still visible in the unscoped list.
+  await page.goto("/");
+  await openRail(page);
+  await page.getByRole("button", { name: new RegExp(`^${name}`) }).click();
+  await expect(page.getByRole("link", { name: target })).toBeVisible();
+
   await openRail(page);
   await page.getByRole("button", { name: /All runs/ }).click();
   await expect(page.getByRole("link", { name: target })).toBeVisible();

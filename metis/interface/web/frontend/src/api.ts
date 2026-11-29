@@ -134,6 +134,25 @@ export async function fetchRun(id: string): Promise<Run> {
   return json<Run>(await fetch(`/api/runs/${id}`, { credentials: "include" }));
 }
 
+export interface RunEventsPage {
+  events: RawEvent[];
+  before: number;
+  total: number;
+}
+
+/** Older transcript events for one run; ``before`` is the oldest loaded seq. */
+export async function fetchRunEvents(
+  id: string,
+  before: number,
+  limit = 200
+): Promise<RunEventsPage> {
+  return json<RunEventsPage>(
+    await fetch(`/api/runs/${id}/events?before=${before}&limit=${limit}`, {
+      credentials: "include",
+    })
+  );
+}
+
 export async function sendCommand(
   csrf: string,
   id: string,
@@ -460,6 +479,7 @@ export async function startRun(
     mode: string;
     budget: string;
     engagementId?: string;
+    llmProfileId?: string;
   }
 ): Promise<Run> {
   return json<Run>(
@@ -473,6 +493,7 @@ export async function startRun(
         mode: input.mode,
         budget: input.budget === "" ? null : Number(input.budget),
         engagement_id: input.engagementId || null,
+        llm_profile_id: input.llmProfileId || null,
       }),
     })
   );

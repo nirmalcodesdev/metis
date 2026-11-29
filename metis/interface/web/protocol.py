@@ -51,6 +51,8 @@ class RunSnapshot:
     agents: list[dict[str, Any]] = field(default_factory=list)
     events: list[dict[str, Any]] = field(default_factory=list)
     vulnerabilities: list[dict[str, Any]] = field(default_factory=list)
+    #: The cursor to page from: it counts changes, because a stream must replay
+    #: events that were updated, not only events that were appended.
     event_cursor: int = 0
 
 
@@ -327,7 +329,10 @@ class ProtocolClient:
         with self._state_lock:
             events = list(self._items["events"].values())
             sequences = dict(self._event_seq)
-            cursor = self._event_cursor
+            # Hand out the change cursor: event_page() compares against it, and
+            # seeding a stream from the insertion counter silently replays a
+            # stale slice of the run.
+            cursor = self._change_cursor
         ordered = sorted(events, key=lambda item: sequences.get(str(item.get("id")), 0))
         return RunSnapshot(
             revision=self._revision,
@@ -363,6 +368,40 @@ class ProtocolClient:
         return [
             {**item, "seq": seq, "rev": changed} for changed, seq, item in page
         ], next_cursor
+
+    def event_total(self) -> int:
+        """How many distinct events this run has emitted so far."""
+        with self._state_lock:
+            return len(self._items["events"])
+
+    def event_history(
+        self, before: int, *, limit: int = 200
+    ) -> tuple[list[dict[str, Any]], int, int]:
+        """Return ``(events, next_before, total)`` - the newest events older than ``before``.
+
+        ``before`` is an insertion-*sequence* cursor: a reader passes the seq of
+        its oldest loaded event and gets the window just before it, oldest
+        first. The stream alone only ever seeds the last 200 changes, so without
+        this a deep run is unreachable past its tail.
+        """
+        with self._state_lock:
+            total = len(self._items["events"])
+            pairs = sorted(
+                (seq, item_id)
+                for item_id in self._items["events"]
+                if (seq := self._event_seq.get(item_id, 0)) and seq < before
+            )
+            page = pairs[-limit:]
+            events = [
+                {
+                    **self._items["events"][item_id],
+                    "seq": seq,
+                    "rev": self._event_changed.get(item_id, 0),
+                }
+                for seq, item_id in page
+            ]
+        next_before = page[0][0] if page else 0
+        return events, next_before, total
 
 
 __all__ = ["CommandError", "ProtocolClient", "ProtocolError", "RunSnapshot"]

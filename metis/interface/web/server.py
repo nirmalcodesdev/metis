@@ -249,7 +249,7 @@ class _Handler(BaseHTTPRequestHandler):
         elif path.startswith("/assets/"):
             if not self._serve_static(path.lstrip("/")):
                 self._respond_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
-        elif path.startswith("/runs/") or path in {"/settings", "/admin"}:
+        elif path.startswith("/runs/") or path in {"/settings", "/admin", "/scan"}:
             if not self._serve_static("index.html"):
                 self._respond_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
         elif path == "/api/csrf":
@@ -1085,6 +1085,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._respond_json(HTTPStatus.OK, self.server.runs.snapshot(run_id))
             elif len(parts) == 4 and parts[3] == "stream":
                 self._stream_run(run_id)
+            elif len(parts) == 4 and parts[3] == "events":
+                self._api_run_events(run_id)
             elif len(parts) == 4 and parts[3] == "export":
                 self._export_run(run_id)
             elif len(parts) == 4 and parts[3] == "browser":
@@ -1093,6 +1095,32 @@ class _Handler(BaseHTTPRequestHandler):
                 self._respond_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
         except RunError as exc:
             self._respond_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+
+    def _api_run_events(self, run_id: str) -> None:
+        """Older transcript events, for reading a deep run backwards.
+
+        The stream only seeds the last 200 changes; the page asks for the window
+        before its oldest loaded event until ``before`` comes back as 0.
+        """
+        query = parse_qs(urlsplit(self.path).query)
+        try:
+            before = max(0, int(query.get("before", ["0"])[0]))
+            limit = int(query.get("limit", ["200"])[0])
+        except ValueError:
+            self._respond_json(HTTPStatus.BAD_REQUEST, {"error": "bad_cursor"})
+            return
+        try:
+            payload = self.server.runs.event_history(
+                run_id,
+                # before <= 0 means "start from the newest event": a reader seeds
+                # a contiguous tail by sequence, then walks it backwards.
+                before if before > 0 else (1 << 62),
+                limit=max(1, min(limit, 500)),
+            )
+        except RunError as exc:
+            self._respond_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            return
+        self._respond_json(HTTPStatus.OK, payload)
 
     def _within_rate(self) -> bool:
         """Meter one mutation; answers 429 itself when the account is over.
@@ -1410,7 +1438,10 @@ class _Handler(BaseHTTPRequestHandler):
                 if client is not None:
                     events, cursor = client.event_page(cursor)
                     if events:
-                        self._sse("events", {"events": events, "cursor": cursor})
+                        self._sse(
+                            "events",
+                            {"events": events, "cursor": cursor, "total": client.event_total()},
+                        )
                 if payload.get("status") in _TERMINAL_RUN_STATES:
                     self._sse("end", {"status": payload.get("status")})
                     return

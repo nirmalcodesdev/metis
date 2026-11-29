@@ -117,6 +117,13 @@ def test_command_round_trip(manager: RunManager) -> None:
     assert result == {"sent": True}
 
 
+def test_event_history_stays_empty_without_events(manager: RunManager) -> None:
+    """Back-pagination answers honestly when the run has no events yet."""
+    run = manager.create(target="https://example.test", mode="quick")
+    _wait_for(lambda: manager.summary(run.id)["status"] == "running")
+    assert manager.event_history(run.id, 1) == {"events": [], "before": 0, "total": 0}
+
+
 def test_capacity_is_enforced(tmp_path: Path) -> None:
     instance = RunManager(
         data_dir=tmp_path,

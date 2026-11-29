@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDown } from "lucide-react";
 import type { Block as BlockModel } from "../../lib/blocks";
 import { Block } from "./Block";
@@ -14,16 +14,29 @@ export function Transcript({
   names,
   live,
   waitingForUser,
+  total,
+  loaded,
+  hasEarlier,
+  loadingEarlier,
+  onLoadEarlier,
 }: {
   blocks: BlockModel[];
   names: Map<string, string>;
   live: boolean;
   waitingForUser: boolean;
+  total: number;
+  /** Blocks held in memory; the label is honest even when an agent filter is on. */
+  loaded: number;
+  hasEarlier: boolean;
+  loadingEarlier: boolean;
+  onLoadEarlier: () => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const [pinned, setPinned] = useState(true);
   const [unread, setUnread] = useState(0);
   const lastCount = useRef(blocks.length);
+  const lastHeight = useRef(0);
+  const prepending = useRef(false);
 
   const scrollToEnd = useCallback((behavior: ScrollBehavior = "smooth") => {
     const node = scroller.current;
@@ -33,17 +46,30 @@ export function Transcript({
     setPinned(true);
   }, []);
 
-  useEffect(() => {
+  // Keyed on the blocks array, not its length: a streaming message keeps the
+  // count while its text grows, and the pinned view must still follow it.
+  useLayoutEffect(() => {
+    const node = scroller.current;
+    if (!node) return;
     const grown = blocks.length - lastCount.current;
-    lastCount.current = blocks.length;
-    if (grown <= 0) return;
-    if (pinned) {
-      const node = scroller.current;
-      if (node) node.scrollTop = node.scrollHeight;
-    } else {
+    const wasPrepending = prepending.current;
+    prepending.current = false;
+    if (wasPrepending && lastHeight.current) {
+      // Older events landed above: keep the reader's line where it was.
+      node.scrollTop += node.scrollHeight - lastHeight.current;
+    } else if (pinned) {
+      node.scrollTop = node.scrollHeight;
+    } else if (grown > 0) {
       setUnread((value) => value + grown);
     }
-  }, [blocks.length, pinned]);
+    lastCount.current = blocks.length;
+    lastHeight.current = node.scrollHeight;
+  }, [blocks, pinned]);
+
+  const requestEarlier = () => {
+    prepending.current = true;
+    onLoadEarlier();
+  };
 
   const onScroll = () => {
     const node = scroller.current;
@@ -76,17 +102,38 @@ export function Transcript({
 
   return (
     <div className="relative min-h-0 flex-1">
+      {/* One polite status line, not the whole log: announcing every token makes
+          a screen reader unusable during a scan. */}
+      <p className="sr-only" aria-live="polite">
+        {waitingForUser
+          ? "The agent is waiting for your reply"
+          : live
+            ? "The run is live"
+            : ""}
+      </p>
       <div
         ref={scroller}
         onScroll={onScroll}
         role="log"
-        aria-live="polite"
-        aria-relevant="additions text"
-        aria-busy={live}
+        aria-live="off"
         aria-label="Run transcript"
         className="h-full overflow-y-auto"
       >
         <div className="mx-auto w-full max-w-[820px] space-y-3 px-4 py-6 sm:px-6">
+          {hasEarlier && (
+            <div className="flex justify-center pb-1">
+              <button
+                type="button"
+                onClick={requestEarlier}
+                disabled={loadingEarlier}
+                className="rounded-full border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-1 text-[11.5px] text-[var(--color-muted)] hover:text-white disabled:opacity-60"
+              >
+                {loadingEarlier
+                  ? "Loading earlier…"
+                  : `Load earlier · showing ${loaded} of ${total}`}
+              </button>
+            </div>
+          )}
           {blocks.map((block) => (
             <Block
               key={block.id}

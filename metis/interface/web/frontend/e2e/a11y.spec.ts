@@ -33,7 +33,7 @@ test("runs dashboard has no serious accessibility violations", async ({ page }) 
   await page.getByLabel("Email").fill("owner@e2e.local");
   await page.getByLabel("Password").fill("metis-e2e-console-2026");
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("heading", { name: "Runs" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
 
   const violations = await audit(page);
   expect(describeViolations(violations)).toBe("");
@@ -45,9 +45,10 @@ test("the chat console has no serious accessibility violations", async ({ page }
   await page.getByLabel("Email").fill("owner@e2e.local");
   await page.getByLabel("Password").fill("metis-e2e-console-2026");
   await page.getByRole("button", { name: "Sign in" }).click();
+  await page.locator('a[href^="/scan"]:visible').first().click();
   await page.getByLabel("Target").fill(target);
   await page.getByRole("button", { name: "Start scan" }).click();
-  await page.getByRole("link", { name: target }).click();
+  await expect(page).toHaveURL(/\/runs\/[0-9a-f]+$/, { timeout: 15_000 });
 
   const violations = await audit(page);
   expect(describeViolations(violations)).toBe("");
@@ -60,7 +61,7 @@ test("settings and team pages have no serious accessibility violations", async (
   await page.getByRole("button", { name: "Sign in" }).click();
   // Navigating away before the login POST lands cancels it and leaves us on
   // the sign-in page, which is what happened the first time this was written.
-  await expect(page.getByRole("heading", { name: "Runs" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
 
   await page.goto("/settings");
   await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
