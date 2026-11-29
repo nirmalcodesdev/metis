@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import sys
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -19,6 +22,7 @@ from metis.interface.web.novnc import (
     browser_path,
     parse_target,
     target_from_state,
+    token_from_host,
 )
 from metis.interface.web.runs import RunManager
 from metis.interface.web.server import ConsoleServer, serve
@@ -26,7 +30,6 @@ from metis.interface.web.server import ConsoleServer, serve
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
 
 from tests.test_web_api import PASSWORD, _call, _login
 
@@ -94,8 +97,7 @@ def desktop() -> Iterator[tuple[ThreadingHTTPServer, int]]:
         thread.join(timeout=5.0)
 
 
-@pytest.fixture
-def console(tmp_path: Path) -> Iterator[tuple[ConsoleServer, int]]:
+def _serve(tmp_path: Path, *, base_domain: str | None = None) -> ConsoleServer:
     db_path = tmp_path / "console.db"
     connection = connect(db_path)
     try:
@@ -115,13 +117,18 @@ def console(tmp_path: Path) -> Iterator[tuple[ConsoleServer, int]]:
         worker_command=[sys.executable, "-c", "import time; time.sleep(30)"],
         ready_timeout=30.0,
     )
-    httpd = serve(db_path=db_path, port=0, runs=manager)
+    return serve(db_path=db_path, port=0, runs=manager, browser_base_domain=base_domain)
+
+
+@pytest.fixture
+def console(tmp_path: Path) -> Iterator[tuple[ConsoleServer, int]]:
+    httpd = _serve(tmp_path)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     try:
         yield httpd, int(httpd.server_address[1])
     finally:
-        manager.shutdown()
+        httpd.runs.shutdown()
         httpd.shutdown()
         httpd.server_close()
         thread.join(timeout=5.0)
@@ -152,17 +159,6 @@ def test_browser_endpoint_issues_a_proxy_url(console: tuple[ConsoleServer, int],
     assert missing.status == 409
     assert missing.json()["url"] is None
 
-    # The worker publishes its desktop URL in state; simulate that.
-    run = httpd.runs.get(run_id)
-    snapshot = run.client
-    if snapshot is not None:  # pragma: no cover - a worker only exists with Docker
-        pytest.skip("worker attached; state is owned by the engine")
-
-    issue = _call(
-        port, "GET", f"/api/runs/{run_id}/browser", headers={"Cookie": f"mc_session={session}"}
-    )
-    assert issue.status == 409
-
     ticket = httpd.tickets.issue(
         run_id=run_id,
         user_id="owner",
@@ -187,3 +183,52 @@ def test_browser_endpoint_requires_a_session(console: tuple[ConsoleServer, int])
     _, port = console
     response = _call(port, "GET", "/api/runs/whatever/browser")
     assert response.status == 401
+
+
+# -- subdomain routing ------------------------------------------------------
+
+
+def test_subdomain_token_parsing() -> None:
+    token = "aBcDeFgHiJkLmNoPqRsTuVwX"  # noqa: S105 - a label, not a credential
+    assert token_from_host(f"{token}.b.example.test", "example.test") == token
+    # A port on the Host header is not part of the label.
+    assert token_from_host(f"{token}.b.example.test:443", "example.test") == token
+    # Case is preserved: the ticket is case-sensitive.
+    assert token_from_host(f"{token}.b.EXAMPLE.test", "example.test") == token
+    # Wrong domain, nested label, or a short label are all rejected.
+    assert token_from_host(f"{token}.b.other.test", "example.test") is None
+    assert token_from_host(f"x.{token}.b.example.test", "example.test") is None
+    assert token_from_host("short.b.example.test", "example.test") is None
+    assert token_from_host(f"{token}.b.example.test", None) is None
+
+
+def test_wildcard_host_route_proxies_the_desktop(desktop) -> None:
+    """A <ticket>.b.<domain> request reaches the desktop without a path prefix."""
+    _, desktop_port = desktop
+    tmp = Path(tempfile.mkdtemp())
+    httpd = _serve(tmp, base_domain="example.test")
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        ticket = httpd.tickets.issue(
+            run_id="run-x",
+            user_id="owner",
+            target=parse_target(f"http://127.0.0.1:{desktop_port}"),
+        )
+        connection = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=5)
+        connection.request(
+            "GET",
+            "/vnc.html?autoconnect=true",
+            headers={"Host": f"{ticket.token}.b.example.test"},
+        )
+        response = connection.getresponse()
+        body = response.read()
+        connection.close()
+        assert response.status == 200
+        payload = json.loads(body)
+        assert payload["path"] == "/vnc.html?autoconnect=true"
+    finally:
+        httpd.runs.shutdown()
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5.0)

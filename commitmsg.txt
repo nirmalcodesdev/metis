@@ -1,33 +1,25 @@
-browser handoff: tickets, an authenticating proxy, and a URL template
+browser handoff: per-run subdomains and an in-page desktop
 
-Phase F, first half — the part that removes the unauthenticated port from
-the picture.
+Finishes the transport half of Phase F.
 
-The problem: the sandbox publishes noVNC on a loopback port with no
-authentication, and resolve_novnc_url handed that raw URL to callers. On a
-VPS that is either unreachable or, worse, reachable by anyone who finds it.
+Wildcard route: when --browser-base-domain (or METIS_BROWSER_BASE_DOMAIN) is
+set, GET /api/runs/{id}/browser returns
+https://<ticket>.b.<domain>/vnc.html instead of the gateway's own path. One
+subdomain per ticket means two desktops can be open at once without cookies
+fighting over a single name, and the wildcard certificate covers every future
+run. The Host dispatcher feeds both routes into the same proxy, so there is
+one code path, not two.
 
-Tickets: TicketStore issues an opaque token bound to one run and one user
-with a one-hour TTL, and can revoke every ticket for a run. The console URL
-is /b/<token>/vnc.html, so the ticket is the whole credential for that tab.
+A bug worth recording: token_from_host lowercased the whole host before
+slicing the label, which destroyed the case-sensitive ticket and made every
+subdomain request 404. Only the domain is compared case-insensitively now,
+and a test pins the mixed-case round trip.
 
-Proxy: GET /b/<token>/... opens a TCP connection to the desktop and pipes
-both directions with select. It is deliberately a byte pipe, not an HTTP
-rewrite: noVNC upgrades to a websocket, and anything that reformats the
-request breaks the upgrade. The request line, body and upgrade headers are
-forwarded, Host is rewritten to the desktop's own authority, and Cookie is
-dropped because the sandbox has no business seeing console sessions.
+Console: the desktop opens as a panel beside the transcript rather than a
+stray tab, with a link to pop it out. With no published desktop the panel
+states that plainly instead of showing an empty frame.
 
-Source rewrite: METIS_NOVNC_URL_TEMPLATE lets a deployment place the desktop
-behind a gateway or tunnel while the container still reports only a loopback
-port. format_novnc_url refuses a template that leaves a placeholder
-unexpanded, so a misconfiguration fails loudly instead of producing a URL
-with braces in it.
+The path route (/b/<ticket>/) remains the tunnel fallback for deployments
+without wildcard DNS, which is what a laptop-friendly VPS setup needs.
 
-GET /api/runs/{id}/browser answers 409 with a null URL when the sandbox has
-not published a desktop yet, and the run page turns that into a plain
-sentence instead of a dead tab.
-
-Tests: 5 browser cases including a real proxy round-trip against a stand-in
-desktop that asserts the path arrived intact and Cookie did not; 4 template
-cases; 44 Playwright specs including the honest no-desktop state.
+90 backend tests, 44 Playwright specs, ruff and mypy clean.

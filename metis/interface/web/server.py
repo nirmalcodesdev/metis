@@ -73,6 +73,7 @@ from metis.interface.web.novnc import (
     TicketStore,
     browser_path,
     target_from_state,
+    token_from_host,
 )
 from metis.interface.web.probe import probe_profile
 from metis.interface.web.profiles import (
@@ -197,12 +198,14 @@ class ConsoleServer(ThreadingHTTPServer):
         db_path: Path,
         secure_cookie: bool,
         runs: RunManager,
+        browser_base_domain: str | None = None,
     ) -> None:
         self.db_path = db_path
         self.secure_cookie = secure_cookie
         self.runs = runs
         self.throttle = LoginThrottle()
         self.tickets = TicketStore()
+        self.browser_base_domain = browser_base_domain or None
         super().__init__(address, handler)
 
     @property
@@ -217,8 +220,15 @@ class _Handler(BaseHTTPRequestHandler):
 
     # -- routing ---------------------------------------------------------
 
-    def do_GET(self) -> None:  # noqa: PLR0912 - one flat route table  # noqa: PLR0912 - one flat route table
+    def do_GET(self) -> None:  # noqa: PLR0912 - one flat route table
         path = urlsplit(self.path).path
+        # A per-run subdomain carries the ticket in the host, so one proxy
+        # serves both the path route and the wildcard route.
+        host_token = token_from_host(self.headers.get("Host", ""), self.server.browser_base_domain)
+        if host_token is not None:
+            raw = self.path if self.path.startswith("/") else f"/{self.path}"
+            self._proxy_browser(f"/b/{host_token}{raw}")
+            return
         if path == "/":
             if self._serve_static("index.html"):
                 return
@@ -1181,7 +1191,13 @@ class _Handler(BaseHTTPRequestHandler):
                 self._respond_json(HTTPStatus.NOT_FOUND, {"error": "run not found"})
                 return
         ticket = self.server.tickets.issue(run_id=run_id, user_id=session[0].id, target=target)
-        self._respond_json(HTTPStatus.OK, {"url": browser_path(ticket)})
+        base = self.server.browser_base_domain
+        if base:
+            # One subdomain per ticket: two desktops, two tabs, no cookie clash.
+            url = f"https://{ticket.token}.b.{base}/vnc.html?autoconnect=true&resize=scale&path=websockify"
+        else:
+            url = browser_path(ticket)
+        self._respond_json(HTTPStatus.OK, {"url": url, "mode": "subdomain" if base else "path"})
 
     def _export_run(self, run_id: str) -> None:
         """Stream the run directory as a zip; artifacts belong to the operator."""
@@ -1504,6 +1520,7 @@ def serve(
     port: int = 8787,
     secure_cookie: bool = False,
     runs: RunManager | None = None,
+    browser_base_domain: str | None = None,
 ) -> ConsoleServer:
     """Bind the console server. The caller owns ``serve_forever`` and shutdown."""
     open_database(db_path).close()
@@ -1514,6 +1531,7 @@ def serve(
         db_path=db_path,
         secure_cookie=secure_cookie,
         runs=manager,
+        browser_base_domain=browser_base_domain,
     )
 
 

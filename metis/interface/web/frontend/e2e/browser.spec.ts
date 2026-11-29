@@ -12,16 +12,19 @@ async function openFirstRun(page: Page): Promise<void> {
   await page.getByRole("link", { name: target }).click();
 }
 
-test("browser button reports the honest state when no desktop exists", async ({ page }) => {
+test("browser button opens an in-page panel, not a stray tab", async ({ page }) => {
   await openFirstRun(page);
 
   const button = page.getByRole("button", { name: "Open browser desktop" });
-  await expect(button).toBeVisible();
   await button.click();
 
-  // Without Docker there is no published desktop; the console must say so
-  // rather than opening a dead tab.
-  await expect(page.getByRole("status")).toContainText("No desktop yet");
+  const panel = page.getByRole("complementary", { name: "Browser desktop" });
+  await expect(panel).toBeVisible();
+  // Without Docker there is no published desktop; the panel says so in place.
+  await expect(panel.getByRole("status")).toContainText("No desktop yet");
+
+  await panel.getByRole("button", { name: "Close browser desktop" }).click();
+  await expect(panel).toHaveCount(0);
 });
 
 test("the proxy refuses an unknown ticket", async ({ page }) => {

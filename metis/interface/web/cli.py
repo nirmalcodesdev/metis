@@ -117,6 +117,14 @@ def _run_serve(argv: list[str]) -> int:
         action="store_true",
         help="Mark cookies Secure; use when TLS terminates in front of the gateway.",
     )
+    parser.add_argument(
+        "--browser-base-domain",
+        default=None,
+        help=(
+            "Serve each run's browser desktop on <ticket>.b.<domain>; omit to use "
+            "the gateway's own /b/<ticket>/ path."
+        ),
+    )
     args = parser.parse_args(argv)
     console = Console()
 
@@ -135,6 +143,7 @@ def _run_serve(argv: list[str]) -> int:
         port=args.port,
         secure_cookie=args.secure_cookies,
         runs=RunManager(data_dir=data_dir, max_concurrent=args.max_concurrent),
+        browser_base_domain=args.browser_base_domain or os.environ.get("METIS_BROWSER_BASE_DOMAIN"),
     )
     host = str(httpd.server_address[0])
     port = int(httpd.server_address[1])

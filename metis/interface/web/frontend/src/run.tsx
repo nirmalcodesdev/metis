@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Download, GitBranch, Monitor, Square, Trash2, X } from "lucide-react";
-import { deleteRun, fetchBrowserUrl, sendCommand, stopRun, type Me } from "./api";
+import { deleteRun, sendCommand, stopRun, type Me } from "./api";
 import { useRunStream } from "./hooks/useRunStream";
+import { BrowserPanel } from "./components/chat/BrowserPanel";
 import { AgentTree } from "./components/chat/AgentTree";
 import { Composer } from "./components/chat/Composer";
 import { Transcript } from "./components/chat/Transcript";
@@ -13,8 +14,8 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [gone, setGone] = useState(false);
-  const [browserBusy, setBrowserBusy] = useState(false);
   const [browserNote, setBrowserNote] = useState<string | null>(null);
+  const [browserOpen, setBrowserOpen] = useState(false);
 
   const agents = run?.agents ?? [];
   const rootId = useMemo(
@@ -105,27 +106,11 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
             type="button"
             className="grid h-8 w-8 place-items-center rounded-md text-[var(--color-muted)] hover:bg-white/5 hover:text-white disabled:opacity-40"
             aria-label="Open browser desktop"
-            title={browserNote ?? "Open the sandbox browser in a new tab"}
-            disabled={browserBusy}
-            onClick={async () => {
-              setBrowserBusy(true);
+            title={browserNote ?? "Show the sandbox browser beside the transcript"}
+            disabled={false}
+            onClick={() => {
               setBrowserNote(null);
-              try {
-                const result = await fetchBrowserUrl(runId);
-                if (result.url) {
-                  window.open(result.url, "_blank", "noopener,noreferrer");
-                } else {
-                  setBrowserNote(
-                    "No desktop yet — the sandbox publishes one once its browser starts."
-                  );
-                }
-              } catch (exception) {
-                setBrowserNote(
-                  exception instanceof Error ? exception.message : "Could not open the browser."
-                );
-              } finally {
-                setBrowserBusy(false);
-              }
+              setBrowserOpen((value) => !value);
             }}
           >
             <Monitor size={14} />
@@ -241,6 +226,7 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
             disabled={!active}
           />
         </main>
+        <BrowserPanel runId={runId} open={browserOpen} onClose={() => setBrowserOpen(false)} />
       </div>
     </div>
   );

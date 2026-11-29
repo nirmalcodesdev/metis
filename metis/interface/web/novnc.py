@@ -106,6 +106,26 @@ def parse_target(url: str) -> Target:
     )
 
 
+def token_from_host(host_header: str, base_domain: str | None) -> str | None:
+    """Extract the ticket from ``<token>.b.<base>``, if that is this host.
+
+    A per-run subdomain keeps two desktops in two tabs without cookies fighting
+    over one name, and the wildcard certificate covers every future run. Only
+    the domain is compared case-insensitively: the ticket is case-sensitive and
+    lowercasing it here would break every lookup.
+    """
+    if not base_domain or not host_header:
+        return None
+    host = host_header.split(":", 1)[0].strip()
+    suffix = f".b.{base_domain.strip().lstrip('.')}"
+    if not host.lower().endswith(suffix.lower()):
+        return None
+    label = host[: -len(suffix)]
+    if not label or "." in label or len(label) < 20:
+        return None
+    return label
+
+
 def browser_path(ticket: Ticket) -> str:
     """URL the console shows; the ticket is the whole credential."""
     return (
@@ -122,4 +142,5 @@ __all__ = [
     "browser_path",
     "parse_target",
     "target_from_state",
+    "token_from_host",
 ]
