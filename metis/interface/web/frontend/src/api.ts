@@ -247,6 +247,40 @@ export async function fetchAudit(limit = 100): Promise<AuditEntry[]> {
   return payload.entries;
 }
 
+export interface SettingsPayload {
+  retention_days: number | null;
+}
+
+export async function fetchSettings(): Promise<SettingsPayload> {
+  return json<SettingsPayload>(await fetch("/api/settings", { credentials: "include" }));
+}
+
+export async function saveSettings(
+  csrf: string,
+  retentionDays: number | null
+): Promise<SettingsPayload> {
+  return json<SettingsPayload>(
+    await fetch("/api/settings", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({ retention_days: retentionDays }),
+    })
+  );
+}
+
+export async function purgeRuns(
+  csrf: string
+): Promise<{ removed: string[]; days?: number; message?: string }> {
+  return json(
+    await fetch("/api/maintenance/purge", {
+      method: "POST",
+      credentials: "include",
+      headers: { "X-CSRF-Token": csrf },
+    })
+  );
+}
+
 export async function fetchProfiles(): Promise<Profile[]> {
   const payload = await json<{ profiles: Profile[]; kinds: ProfileKind[] }>(
     await fetch("/api/profiles", { credentials: "include" })

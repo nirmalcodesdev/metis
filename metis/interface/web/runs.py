@@ -285,6 +285,31 @@ class RunManager:
         except (CommandError, ProtocolError) as exc:
             raise RunError(str(exc)) from exc
 
+    def purge_finished_before(self, cutoff: float) -> list[str]:
+        """Delete terminal runs created before ``cutoff`` (epoch seconds).
+
+        Active runs are never touched: retention is about finished work, not
+        about interrupting a scan somebody is watching.
+        """
+        with self._lock:
+            candidates = list(self._runs.values())
+        removed: list[str] = []
+        for run in candidates:
+            if run.status not in _TERMINAL:
+                continue
+            try:
+                created = time.mktime(time.strptime(run.created_at, "%Y-%m-%dT%H:%M:%SZ"))
+            except ValueError:
+                continue
+            if created >= cutoff:
+                continue
+            try:
+                self.remove(run.id)
+            except RunError:
+                continue
+            removed.append(run.id)
+        return removed
+
     def remove(self, run_id: str) -> None:
         """Stop the worker, forget the run, and delete its directory.
 

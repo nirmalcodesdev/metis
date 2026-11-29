@@ -14,6 +14,7 @@ import {
 } from "../api";
 import { ProfileForm } from "../components/settings/ProfileForm";
 import { EnvPanel } from "../components/settings/EnvPanel";
+import { RetentionPanel } from "../components/settings/RetentionPanel";
 import { FIELD_SPECS, KIND_HINT, KIND_LABEL } from "../components/settings/specs";
 
 const KINDS: ProfileKind[] = ["llm", "proxy", "mailbox"];
@@ -215,6 +216,8 @@ export default function Settings({ me }: { me: Me }) {
         <div className="mb-4">
           <EnvPanel entries={env} error={envError} />
         </div>
+
+        <RetentionPanel csrf={me.csrf} />
 
         <p className="text-[11px] text-[var(--color-faint)]">
           Deleting the <code className="font-mono">secrets.key</code> file makes every stored

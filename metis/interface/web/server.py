@@ -13,6 +13,7 @@ import json
 import logging
 import mimetypes
 import os
+import time
 from contextlib import contextmanager
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
@@ -42,6 +43,11 @@ from metis.interface.web.auth import (
     issue_session,
     resolve_session,
     revoke_session,
+)
+from metis.interface.web.console_settings import (
+    SettingsError,
+    get_retention_days,
+    set_retention_days,
 )
 from metis.interface.web.db import SCHEMA_VERSION, connect, open_database
 from metis.interface.web.engagements import (
@@ -202,7 +208,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     # -- routing ---------------------------------------------------------
 
-    def do_GET(self) -> None:  # noqa: PLR0912 - one flat route table
+    def do_GET(self) -> None:  # noqa: PLR0912 - one flat route table  # noqa: PLR0912 - one flat route table
         path = urlsplit(self.path).path
         if path == "/":
             if self._serve_static("index.html"):
@@ -239,6 +245,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._api_users()
         elif path == "/api/audit":
             self._api_audit()
+        elif path == "/api/settings":
+            self._api_get_settings()
         elif path.startswith("/api/engagements/"):
             self._api_engagement_path(path)
         elif path.startswith("/api/runs/"):
@@ -249,7 +257,7 @@ class _Handler(BaseHTTPRequestHandler):
                 body=_page("Not found", '<h1>Not found</h1><p class="sub">No such page.</p>'),
             )
 
-    def do_POST(self) -> None:
+    def do_POST(self) -> None:  # noqa: PLR0912 - one flat route table
         path = urlsplit(self.path).path
         if path == "/login":
             self._handle_login()
@@ -267,6 +275,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._api_create_user()
         elif path.startswith("/api/users/"):
             self._api_user_action(path)
+        elif path == "/api/settings":
+            self._api_set_settings()
+        elif path == "/api/maintenance/purge":
+            self._api_purge()
         elif path.startswith("/api/engagements/"):
             self._api_engagement_action(path)
         elif path.startswith("/api/runs/"):
@@ -676,6 +688,79 @@ class _Handler(BaseHTTPRequestHandler):
             entries = recent_audit(connection, limit=limit)
         self._respond_json(HTTPStatus.OK, {"entries": entries})
 
+    def _api_get_settings(self) -> None:
+        if self._authorize("audit:read") is None:
+            return
+        with self._database() as connection:
+            retention = get_retention_days(connection)
+        self._respond_json(HTTPStatus.OK, {"retention_days": retention})
+
+    def _api_set_settings(self) -> None:
+        session = self._authorize("data:delete")
+        if session is None:
+            return
+        if not self._csrf_ok(session[1]):
+            self._respond_json(HTTPStatus.FORBIDDEN, {"error": "invalid_csrf"})
+            return
+        body = self._read_json()
+        if "retention_days" not in body:
+            self._respond_json(HTTPStatus.BAD_REQUEST, {"error": "retention_days is required"})
+            return
+        try:
+            with self._database() as connection:
+                retention = set_retention_days(connection, body.get("retention_days"))
+                audit(
+                    connection,
+                    action="settings.retention",
+                    outcome="ok",
+                    actor=session[0],
+                    object_type="settings",
+                    detail=f"retention_days={retention}",
+                )
+        except SettingsError as exc:
+            self._respond_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+        self._respond_json(HTTPStatus.OK, {"retention_days": retention})
+
+    def _api_purge(self) -> None:
+        """Delete finished runs past the retention window."""
+        session = self._authorize("data:delete")
+        if session is None:
+            return
+        if not self._csrf_ok(session[1]):
+            self._respond_json(HTTPStatus.FORBIDDEN, {"error": "invalid_csrf"})
+            return
+        body = self._read_json()
+        with self._database() as connection:
+            days = body.get("days")
+            if days is None:
+                days = get_retention_days(connection)
+            else:
+                try:
+                    days = int(days)
+                except (TypeError, ValueError):
+                    self._respond_json(HTTPStatus.BAD_REQUEST, {"error": "days must be a number"})
+                    return
+            links = run_engagements(connection)
+        if not days:
+            self._respond_json(HTTPStatus.OK, {"removed": [], "message": "retention is disabled"})
+            return
+        cutoff = time.time() - int(days) * 86400
+        removed = self.server.runs.purge_finished_before(cutoff)
+        with self._database() as connection:
+            for run_id in removed:
+                connection.execute("DELETE FROM run_links WHERE run_id = ?", (run_id,))
+            connection.commit()
+            audit(
+                connection,
+                action="maintenance.purge",
+                outcome="ok",
+                actor=session[0],
+                object_type="run",
+                detail=f"removed={len(removed)} days={days} linked={len(links)}",
+            )
+        self._respond_json(HTTPStatus.OK, {"removed": removed, "days": days})
+
     # -- environment lock ------------------------------------------------
 
     _ENV_NAMES: tuple[str, ...] = (
@@ -831,9 +916,7 @@ class _Handler(BaseHTTPRequestHandler):
                     return
             else:
                 run_ids = [str(run["id"]) for run in self.server.runs.summaries()]
-            visible = visible_engagements(
-                connection, user_id=session[0].id, role=session[0].role
-            )
+            visible = visible_engagements(connection, user_id=session[0].id, role=session[0].role)
             links = run_engagements(connection)
         if visible is not None:
             run_ids = [run_id for run_id in run_ids if links.get(run_id) in visible]
