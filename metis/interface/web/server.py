@@ -539,19 +539,12 @@ class _Handler(BaseHTTPRequestHandler):
         self._respond_json(HTTPStatus.OK, {"csrf": csrf}, cookies=cookies)
 
     def _api_runs(self) -> None:
+        """Every scan is visible to every signed-in user; roles gate actions."""
         session = self._session()
         if session is None:
             self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
             return
-        with self._database() as connection:
-            links = run_engagements(connection)
-            visible = visible_engagements(connection, user_id=session[0].id, role=session[0].role)
-        runs = self.server.runs.summaries()
-        for run in runs:
-            run["engagement_id"] = links.get(str(run.get("id")))
-        if visible is not None:
-            runs = [run for run in runs if run.get("engagement_id") in visible]
-        self._respond_json(HTTPStatus.OK, {"runs": runs})
+        self._respond_json(HTTPStatus.OK, {"runs": self.server.runs.summaries()})
 
     # -- engagements -----------------------------------------------------
 
@@ -982,26 +975,22 @@ class _Handler(BaseHTTPRequestHandler):
         self._respond_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
 
     def _api_all_findings(self) -> None:
-        """Findings across every visible run, or scoped by ?engagement_id=."""
+        """Findings across every scan, or scoped by the legacy grouping parameter."""
         session = self._session()
         if session is None:
             self._respond_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthenticated"})
             return
         query = parse_qs(urlsplit(self.path).query)
         wanted = (query.get("engagement_id") or [""])[0]
-        with self._database() as connection:
-            if wanted:
+        if wanted:
+            with self._database() as connection:
                 try:
                     run_ids = engagement_runs(connection, wanted)
                 except EngagementError as exc:
                     self._respond_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
                     return
-            else:
-                run_ids = [str(run["id"]) for run in self.server.runs.summaries()]
-            visible = visible_engagements(connection, user_id=session[0].id, role=session[0].role)
-            links = run_engagements(connection)
-        if visible is not None:
-            run_ids = [run_id for run_id in run_ids if links.get(run_id) in visible]
+        else:
+            run_ids = [str(run["id"]) for run in self.server.runs.summaries()]
         self._respond_json(HTTPStatus.OK, self._findings(run_ids))
 
     def _findings(self, run_ids: list[str]) -> dict[str, object]:
@@ -1287,16 +1276,6 @@ class _Handler(BaseHTTPRequestHandler):
                 {"error": "this run has no browser desktop yet", "url": None},
             )
             return
-        with self._database() as connection:
-            links = run_engagements(connection)
-            if not can_see(
-                connection,
-                user_id=session[0].id,
-                role=session[0].role,
-                engagement_id=links.get(run_id),
-            ):
-                self._respond_json(HTTPStatus.NOT_FOUND, {"error": "run not found"})
-                return
         ticket = self.server.tickets.issue(run_id=run_id, user_id=session[0].id, target=target)
         base = self.server.browser_base_domain
         if base:

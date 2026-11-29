@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { signIn, startScan } from "./helpers";
+import { signIn, startRun } from "./helpers";
 
 const EMAIL = "owner@e2e.local";
 const PASSWORD = "metis-e2e-console-2026";
@@ -17,7 +17,7 @@ test("rejects a wrong password without leaving the form", async ({ page }) => {
 test("signs in and lists runs", async ({ page }) => {
   await signIn(page);
   await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
-  await expect(page.getByRole("region", { name: "Recent runs" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Recent scans" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Summary" })).toBeVisible();
 });
 
@@ -26,7 +26,7 @@ test("starts a scan and opens its chat console", async ({ page }) => {
   await signIn(page);
 
   await page.locator('a[href^="/scan"]:visible').first().click();
-  await startScan(page, target, "Smoke test from the Playwright gate.");
+  await startRun(page, target, "Smoke test from the Playwright gate.");
 
   await expect(page.getByRole("alert")).toHaveCount(0);
   // Starting a scan lands in its console directly.
@@ -44,7 +44,7 @@ test("reaches the agent tree at any width", async ({ page }) => {
   const target = `https://tree-${Date.now()}.example.com`;
   await signIn(page);
   await page.locator('a[href^="/scan"]:visible').first().click();
-  await startScan(page, target);
+  await startRun(page, target);
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page).toHaveURL(/\/runs\/[0-9a-f]+$/, { timeout: 15_000 });
 
@@ -65,7 +65,7 @@ test("survives a reload on a deep run URL", async ({ page }) => {
   const target = `https://reload-${Date.now()}.example.com`;
   await signIn(page);
   await page.locator('a[href^="/scan"]:visible').first().click();
-  await startScan(page, target);
+  await startRun(page, target);
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page).toHaveURL(/\/runs\/[0-9a-f]+$/, { timeout: 15_000 });
   const url = page.url();

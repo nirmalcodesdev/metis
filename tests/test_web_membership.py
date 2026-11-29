@@ -1,4 +1,8 @@
-"""Per-engagement membership: a member sees their engagement, nobody else's."""
+"""
+The legacy grouping API. Scan visibility is global: every signed-in user sees
+every scan; roles gate what they may do, not what they may see. Grouping
+membership still exists server-side for API compatibility and is tested here.
+"""
 
 from __future__ import annotations
 
@@ -140,48 +144,45 @@ def _login_as(port: int, email: str) -> tuple[str, str]:
     return session, str(me.json()["csrf"])
 
 
-def test_operator_sees_only_their_engagement(console: tuple[ConsoleServer, int]) -> None:
+def test_scans_are_visible_to_every_signed_in_role(console: tuple[ConsoleServer, int]) -> None:
+    """Every scan is visible to every signed-in role; membership gates nothing."""
     _, port = console
     owner_session, owner_csrf = _login(port)
 
-    acme = _post(
-        port, "/api/engagements", {"name": "Acme"}, session=owner_session, csrf=owner_csrf
-    ).json()
-    beta = _post(
-        port, "/api/engagements", {"name": "Beta"}, session=owner_session, csrf=owner_csrf
-    ).json()
-
     acme_run = _post(
-        port,
-        "/api/runs",
-        {"target": "https://acme.test", "engagement_id": acme["id"]},
-        session=owner_session,
-        csrf=owner_csrf,
+        port, "/api/runs", {"target": "https://acme.test"}, session=owner_session, csrf=owner_csrf
     ).json()
     beta_run = _post(
-        port,
-        "/api/runs",
-        {"target": "https://beta.test", "engagement_id": beta["id"]},
-        session=owner_session,
-        csrf=owner_csrf,
+        port, "/api/runs", {"target": "https://beta.test"}, session=owner_session, csrf=owner_csrf
     ).json()
-    orphan = _post(
+    orphan_run = _post(
         port, "/api/runs", {"target": "https://orphan.test"}, session=owner_session, csrf=owner_csrf
     ).json()
+    every_id = {acme_run["id"], beta_run["id"], orphan_run["id"]}
 
     operator_session, operator_csrf = _login_as(port, "operator@example.test")
 
-    # Before membership the operator sees nothing at all.
-    empty = _call(port, "GET", "/api/runs", headers={"Cookie": f"mc_session={operator_session}"})
-    assert empty.json()["runs"] == []
+    # No membership involved anywhere: the operator sees every scan.
+    listed = _call(port, "GET", "/api/runs", headers={"Cookie": f"mc_session={operator_session}"})
+    assert {item["id"] for item in listed.json()["runs"]} == every_id
 
+    # Findings follow the same rule.
+    findings = _call(
+        port, "GET", "/api/findings", headers={"Cookie": f"mc_session={operator_session}"}
+    ).json()
+    assert every_id <= {item["id"] for item in findings["runs"]}
+
+    # The legacy grouping API still works, but it no longer gates scans.
+    grouping = _post(
+        port, "/api/engagements", {"name": "Acme"}, session=owner_session, csrf=owner_csrf
+    ).json()
     users = _call(
         port, "GET", "/api/users", headers={"Cookie": f"mc_session={owner_session}"}
     ).json()["users"]
     operator_id = next(item["id"] for item in users if item["email"] == "operator@example.test")
     added = _post(
         port,
-        f"/api/engagements/{acme['id']}/add_member",
+        f"/api/engagements/{grouping['id']}/add_member",
         {"user_id": operator_id},
         session=owner_session,
         csrf=owner_csrf,
@@ -189,80 +190,23 @@ def test_operator_sees_only_their_engagement(console: tuple[ConsoleServer, int])
     assert added.status == 200
     assert added.json()["members"] == [operator_id]
 
-    listed = _call(port, "GET", "/api/runs", headers={"Cookie": f"mc_session={operator_session}"})
-    targets = {item["target"] for item in listed.json()["runs"]}
-    assert targets == {"https://acme.test"}
-    assert beta_run["id"] not in {item["id"] for item in listed.json()["runs"]}
-    assert orphan["id"] not in {item["id"] for item in listed.json()["runs"]}
-
-    engagements = _call(
-        port, "GET", "/api/engagements", headers={"Cookie": f"mc_session={operator_session}"}
-    ).json()["engagements"]
-    assert [item["name"] for item in engagements] == ["Acme"]
-
-    # A non-member engagement looks missing rather than forbidden.
-    hidden = _call(
-        port,
-        "GET",
-        f"/api/engagements/{beta['id']}",
-        headers={"Cookie": f"mc_session={operator_session}"},
+    listed_again = _call(
+        port, "GET", "/api/runs", headers={"Cookie": f"mc_session={operator_session}"}
     )
-    assert hidden.status == 404
-    visible = _call(
-        port,
-        "GET",
-        f"/api/engagements/{acme['id']}",
-        headers={"Cookie": f"mc_session={operator_session}"},
-    )
-    assert visible.status == 200
-    assert visible.json()["members"] == [operator_id]
+    assert {item["id"] for item in listed_again.json()["runs"]} == every_id
 
-    # Findings follow the same scope.
-    findings = _call(
-        port, "GET", "/api/findings", headers={"Cookie": f"mc_session={operator_session}"}
-    ).json()
-    run_ids = {item["id"] for item in findings["runs"]}
-    assert acme_run["id"] in run_ids
-    assert beta_run["id"] not in run_ids
-    assert orphan["id"] not in run_ids
-
-    # Owners are unaffected by membership.
-    everything = _call(
-        port, "GET", "/api/runs", headers={"Cookie": f"mc_session={owner_session}"}
-    ).json()["runs"]
-    assert {item["id"] for item in everywhere(acme_run, beta_run, orphan)} <= {
-        item["id"] for item in everything
-    }
-
-    # Removal restores the empty view, and the action is audited.
-    removed = _post(
-        port,
-        f"/api/engagements/{acme['id']}/remove_member",
-        {"user_id": operator_id},
-        session=owner_session,
-        csrf=owner_csrf,
-    )
-    assert removed.json()["members"] == []
-    after = _call(port, "GET", "/api/runs", headers={"Cookie": f"mc_session={operator_session}"})
-    assert after.json()["runs"] == []
-
-    audit_entries = _call(
-        port, "GET", "/api/audit?limit=20", headers={"Cookie": f"mc_session={owner_session}"}
-    ).json()["entries"]
-    actions = {entry["action"] for entry in audit_entries}
-    assert "engagement.add_member" in actions
-    assert "engagement.remove_member" in actions
-
-    # The operator still may not manage membership themselves.
+    # Operators still may not manage grouping membership themselves.
     refused = _post(
         port,
-        f"/api/engagements/{acme['id']}/add_member",
+        f"/api/engagements/{grouping['id']}/add_member",
         {"user_id": operator_id},
         session=operator_session,
         csrf=operator_csrf,
     )
     assert refused.status == 403
 
-
-def everywhere(*runs: dict[str, object]) -> list[dict[str, object]]:
-    return list(runs)
+    # Grouping mutations are still audited.
+    audit_entries = _call(
+        port, "GET", "/api/audit?limit=20", headers={"Cookie": f"mc_session={owner_session}"}
+    ).json()["entries"]
+    assert "engagement.add_member" in {entry["action"] for entry in audit_entries}

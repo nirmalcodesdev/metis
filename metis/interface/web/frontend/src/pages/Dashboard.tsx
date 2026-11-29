@@ -1,44 +1,37 @@
 import { useEffect, useMemo, useState } from "react";
 import { Activity, ArrowRight, Radar, ShieldAlert, Wallet } from "lucide-react";
 import {
-  fetchEngagements,
   fetchFindings,
+  fetchProfiles,
   fetchRuns,
-  type Engagement,
   type FindingsPayload,
   type Me,
+  type Profile,
   type Run,
 } from "../api";
+import { LaunchDialog } from "../components/LaunchDialog";
 import { Shell } from "../shell/Shell";
 import { EmptyState, SEVERITIES, SectionHeader, SeverityChip, StatCard, StatusChip } from "../ui/kit";
 import { ago, money, plural } from "../lib/format";
 
-function RunRow({ run, engagement }: { run: Run; engagement?: Engagement }) {
+function ScanRow({ run }: { run: Run }) {
   const findings = run.vulnerabilities?.length ?? 0;
   return (
     <a
       href={`/runs/${run.id}`}
-      className="group grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 border-b border-[var(--color-line)] px-3 py-2.5 transition-colors duration-120 last:border-b-0 hover:bg-white/[0.035] sm:grid-cols-[minmax(0,1fr)_9rem_6rem_4.5rem]"
+      className="group grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 border-b border-[var(--color-line)] px-3 py-2.5 transition-colors duration-120 last:border-b-0 hover:bg-white/[0.035] sm:grid-cols-[minmax(0,1fr)_6rem_4.5rem]"
     >
       <div className="min-w-0">
         <div className="flex items-center gap-2">
           <span className="truncate font-mono text-[12.5px] text-[var(--color-ink)]">{run.target}</span>
           <StatusChip status={run.status} />
         </div>
-        <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[var(--color-faint)]">
-          <span className="tabular">{ago(run.created_at)} ago</span>
-          <span aria-hidden>·</span>
-          <span className="truncate">{engagement?.name ?? "unassigned"}</span>
-        </div>
+        <p className="mt-0.5 text-[11px] text-[var(--color-faint)]">
+          {run.mode}
+          {run.duration ? ` · ${run.duration}` : ""} · started {ago(run.created_at)} ago
+        </p>
       </div>
-      <span className="hidden text-[11.5px] text-[var(--color-muted)] sm:block">
-        {run.mode}
-        {run.duration ? ` · ${run.duration}` : ""}
-      </span>
-      <span className="tabular hidden text-right text-[12px] text-[var(--color-muted)] sm:block">
-        {money(run.usage?.cost)}
-      </span>
-      <span className="flex items-center justify-end gap-2">
+      <span className="hidden text-right text-[11.5px] text-[var(--color-muted)] sm:block">
         {findings > 0 ? (
           <span className="tabular inline-flex items-center gap-1 rounded-md border border-amber-500/25 bg-amber-500/[0.07] px-1.5 py-0.5 text-[11px] text-amber-200">
             <ShieldAlert size={11} aria-hidden />
@@ -47,6 +40,11 @@ function RunRow({ run, engagement }: { run: Run; engagement?: Engagement }) {
         ) : (
           <span className="text-[11px] text-[var(--color-faint)]">—</span>
         )}
+      </span>
+      <span className="flex items-center justify-end gap-2">
+        <span className="tabular hidden text-[12px] text-[var(--color-muted)] sm:block">
+          {money(run.usage?.cost)}
+        </span>
         <ArrowRight
           size={13}
           aria-hidden
@@ -57,56 +55,47 @@ function RunRow({ run, engagement }: { run: Run; engagement?: Engagement }) {
   );
 }
 
+/** Stats-only overview: the numbers, the latest scans, the latest findings. */
 export default function Dashboard({ me }: { me: Me }) {
-  const engagementId = new URLSearchParams(window.location.search).get("engagement") ?? "";
   const [runs, setRuns] = useState<Run[]>([]);
-  const [engagements, setEngagements] = useState<Engagement[]>([]);
+  const [profiles, setProfiles] = useState<Profile[]>([]);
   const [findings, setFindings] = useState<FindingsPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [level, setLevel] = useState<string>("all");
+  const [launching, setLaunching] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    const load = async () => {
-      try {
-        const [loadedRuns, loadedEngagements, loadedFindings] = await Promise.all([
-          fetchRuns(),
-          fetchEngagements(),
-          fetchFindings(engagementId || null),
-        ]);
+    Promise.all([fetchRuns(), fetchFindings(), fetchProfiles()])
+      .then(([loadedRuns, loadedFindings, loadedProfiles]) => {
         if (cancelled) return;
         setRuns(loadedRuns);
-        setEngagements(loadedEngagements);
         setFindings(loadedFindings);
+        setProfiles(loadedProfiles);
         setError(null);
-      } catch (exception) {
+      })
+      .catch((exception: unknown) => {
         if (!cancelled) {
           setError(exception instanceof Error ? exception.message : "Could not load the dashboard.");
         }
-      } finally {
+      })
+      .finally(() => {
         if (!cancelled) setLoading(false);
-      }
-    };
-    void load();
+      });
     return () => {
       cancelled = true;
     };
-  }, [engagementId]);
+  }, []);
 
-  const scoped = useMemo(
-    () => (engagementId ? runs.filter((run) => run.engagement_id === engagementId) : runs),
-    [runs, engagementId]
-  );
-  const active = scoped.filter((run) => run.status === "running" || run.status === "starting");
-  const failed = scoped.filter((run) => run.status === "failed");
-  const spend = scoped.reduce((total, run) => total + (run.usage?.cost ?? 0), 0);
-  const engagement = engagements.find((item) => item.id === engagementId);
-  const engagementNames = useMemo(
-    () => new Map(engagements.map((item) => [item.id, item])),
-    [engagements]
-  );
-  const recent = scoped.slice().reverse().slice(0, 12);
-  const [level, setLevel] = useState<string>("all");
+  const newestFirst = useMemo(() => runs.slice().reverse(), [runs]);
+  const active = runs.filter((run) => run.status === "running" || run.status === "starting");
+  const failed = runs.filter((run) => run.status === "failed");
+  const spend = runs.reduce((total, run) => total + (run.usage?.cost ?? 0), 0);
+  const completed = runs.filter((run) => run.status === "completed").length;
+  const finished = completed + failed.length;
+  const successRate = finished === 0 ? null : Math.round((completed / finished) * 100);
+  const recent = newestFirst.slice(0, 8);
   const shownFindings = (findings?.findings ?? [])
     .filter((finding) => level === "all" || finding.severity === level)
     .slice(0, 10);
@@ -115,34 +104,34 @@ export default function Dashboard({ me }: { me: Me }) {
     <Shell
       me={me}
       active="dashboard"
-      title={engagement ? engagement.name : "Dashboard"}
-      subtitle={
-        engagement
-          ? [engagement.client, engagement.scope].filter(Boolean).join(" · ") || "Engagement"
-          : `${plural(scoped.length, "run")} · ${plural(engagements.length, "engagement")}`
-      }
+      title="Dashboard"
+      subtitle={`${plural(runs.length, "scan")} on this instance`}
       actions={
-        <a
-          href={engagementId ? `/scan?engagement=${engagementId}` : "/scan"}
+        <button
+          type="button"
           className="btn"
-          aria-label="New scan"
+          onClick={() => setLaunching(true)}
+          aria-label="Start scan"
         >
           <Activity size={13} />
-          <span className="hidden sm:inline">New scan</span>
-        </a>
+          <span className="hidden sm:inline">Start scan</span>
+        </button>
       }
     >
       <div className="mx-auto w-full max-w-[1180px] space-y-6 px-4 py-5 sm:px-6">
         {error && (
-          <p role="alert" className="rounded-lg border border-red-500/25 bg-red-500/[0.06] px-3 py-2 text-[12.5px] text-red-200">
+          <p
+            role="alert"
+            className="rounded-lg border border-red-500/25 bg-red-500/[0.06] px-3 py-2 text-[12.5px] text-red-200"
+          >
             {error}
           </p>
         )}
 
         <section aria-label="Summary" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <StatCard
-            label="Runs"
-            value={scoped.length}
+            label="Scans"
+            value={runs.length}
             icon={<Radar size={13} />}
             hint={`${active.length} active · ${failed.length} failed`}
           />
@@ -179,50 +168,47 @@ export default function Dashboard({ me }: { me: Me }) {
             label="Spend"
             value={money(spend)}
             icon={<Wallet size={13} />}
-            hint={spend === 0 ? "No billable usage yet" : `Across ${plural(scoped.length, "run")}`}
+            hint={spend === 0 ? "No billable usage yet" : `Across ${plural(runs.length, "scan")}`}
           />
           <StatCard
-            label="Engagements"
-            value={engagements.filter((item) => item.status === "active").length}
+            label="Success rate"
+            value={successRate === null ? "—" : `${successRate}%`}
             icon={<Activity size={13} />}
-            hint={`${engagements.filter((item) => item.status === "archived").length} archived`}
+            tone={successRate !== null && successRate < 80 ? "warn" : "default"}
+            hint={finished === 0 ? "No finished scans yet" : `${completed} completed · ${failed.length} failed`}
           />
         </section>
 
-        <section aria-label="Recent runs">
+        <section aria-label="Recent scans">
           <SectionHeader
-            title="Recent runs"
-            hint="Newest first. Click a run to open its console."
+            title="Recent scans"
+            hint="Newest first. The full detail lives on the Scans page."
+            actions={
+              <a href="/scan" className="text-[11.5px] text-[var(--color-muted)] hover:text-[var(--color-ink)]">
+                All scans →
+              </a>
+            }
           />
           <div className="panel overflow-hidden">
-            {loading && scoped.length === 0 ? (
-              <EmptyState title="Loading runs…" />
+            {loading && runs.length === 0 ? (
+              <EmptyState title="Loading scans…" />
             ) : recent.length === 0 ? (
               <EmptyState
                 icon={<Radar size={18} />}
-                title="No runs yet"
-                hint="Start a scan and its agents, spend and findings land here."
+                title="No scans yet"
+                hint="Start one directly: pick targets, an optional window, and the agent takes it from there."
                 action={
-                  <a href="/scan" className="btn btn-ghost !min-h-8 text-[12px]">
-                    Open scan launcher
-                  </a>
+                  <button
+                    type="button"
+                    className="btn btn-ghost !min-h-8 text-[12px]"
+                    onClick={() => setLaunching(true)}
+                  >
+                    Start your first scan
+                  </button>
                 }
               />
             ) : (
-              <div>
-                <div
-                  aria-hidden
-                  className="hidden grid-cols-[minmax(0,1fr)_9rem_6rem_4.5rem] border-b border-[var(--color-line)] px-3 py-1.5 text-[10.5px] uppercase tracking-[0.07em] text-[var(--color-faint)] sm:grid"
-                >
-                  <span>Target</span>
-                  <span>Scope</span>
-                  <span className="text-right">Cost</span>
-                  <span className="text-right">Alerts</span>
-                </div>
-                {recent.map((run) => (
-                  <RunRow key={run.id} run={run} engagement={engagementNames.get(run.engagement_id ?? "")} />
-                ))}
-              </div>
+              recent.map((run) => <ScanRow key={run.id} run={run} />)
             )}
           </div>
         </section>
@@ -230,16 +216,7 @@ export default function Dashboard({ me }: { me: Me }) {
         <section aria-label="Findings">
           <SectionHeader
             title="Latest findings"
-            hint={
-              engagement
-                ? `Validated reports filed against ${engagement.name}.`
-                : "Validated reports across every visible engagement."
-            }
-            actions={
-              <a href="/scan" className="text-[11.5px] text-[var(--color-muted)] hover:text-[var(--color-ink)]">
-                By engagement →
-              </a>
-            }
+            hint="Validated reports across every scan, newest first."
           />
           <div className="panel overflow-hidden">
             <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--color-line)] px-3 py-2">
@@ -300,6 +277,8 @@ export default function Dashboard({ me }: { me: Me }) {
           </div>
         </section>
       </div>
+
+      <LaunchDialog open={launching} onClose={() => setLaunching(false)} me={me} profiles={profiles} />
     </Shell>
   );
 }

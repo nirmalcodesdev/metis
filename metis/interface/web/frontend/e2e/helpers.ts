@@ -11,10 +11,10 @@ export async function signIn(page: Page) {
 }
 
 /**
- * Open the launch dialog from the scan page, fill the scope and start.
- * The page must already be on /scan.
+ * Open the launch dialog and start a scan directly — there is no folder to
+ * file it into. The page must already be on /scan (or the dashboard).
  */
-export async function startScan(page: Page, targets: string, notes = "") {
+export async function startRun(page: Page, targets: string, notes = "") {
   await page.getByRole("button", { name: "Start scan" }).first().click();
   await fillLaunch(page, targets, notes);
 }

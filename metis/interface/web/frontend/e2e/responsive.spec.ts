@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { startScan } from "./helpers";
+import { startRun } from "./helpers";
 
 async function signIn(page: Page) {
   await page.goto("/");
@@ -26,7 +26,7 @@ test("run console fits the viewport and keeps the composer reachable", async ({ 
   const target = `https://fit-${Date.now()}.example.com`;
   await signIn(page);
   await page.locator('a[href^="/scan"]:visible').first().click();
-  await startScan(page, target);
+  await startRun(page, target);
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page).toHaveURL(/\/runs\/[0-9a-f]+$/, { timeout: 15_000 });
 

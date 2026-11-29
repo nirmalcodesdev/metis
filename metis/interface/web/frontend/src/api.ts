@@ -23,18 +23,6 @@ export interface RunEvent {
   data?: unknown;
 }
 
-export interface Engagement {
-  id: string;
-  name: string;
-  client: string;
-  scope: string;
-  status: "active" | "archived";
-  created_at: string;
-  updated_at: string;
-  run_count: number;
-  members?: string[];
-}
-
 export interface Finding {
   id: string;
   title: string;
@@ -75,7 +63,6 @@ export interface Run {
   error?: string | null;
   agents?: Agent[];
   vulnerabilities?: { id: string; agent_id?: string; severity?: string; title?: string }[];
-  engagement_id?: string | null;
   duration?: string | null;
   targets?: string[];
   instruction?: string;
@@ -404,73 +391,9 @@ export async function deleteProfile(csrf: string, id: string): Promise<void> {
   );
 }
 
-export async function fetchFindings(engagementId?: string | null): Promise<FindingsPayload> {
-  const query = engagementId ? `?engagement_id=${encodeURIComponent(engagementId)}` : "";
+export async function fetchFindings(): Promise<FindingsPayload> {
   return json<FindingsPayload>(
-    await fetch(`/api/findings${query}`, { credentials: "include" })
-  );
-}
-
-export async function fetchEngagements(): Promise<Engagement[]> {
-  const payload = await json<{ engagements: Engagement[] }>(
-    await fetch("/api/engagements", { credentials: "include" })
-  );
-  return payload.engagements;
-}
-
-export async function createEngagement(
-  csrf: string,
-  input: { name: string; client: string; scope: string }
-): Promise<Engagement> {
-  return json<Engagement>(
-    await fetch("/api/engagements", {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-      body: JSON.stringify(input),
-    })
-  );
-}
-
-export async function updateEngagement(
-  csrf: string,
-  id: string,
-  input: Partial<Pick<Engagement, "name" | "client" | "scope" | "status">>
-): Promise<Engagement> {
-  return json<Engagement>(
-    await fetch(`/api/engagements/${id}/update`, {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-      body: JSON.stringify(input),
-    })
-  );
-}
-
-export async function setEngagementMember(
-  csrf: string,
-  engagementId: string,
-  userId: string,
-  add: boolean
-): Promise<string[]> {
-  const payload = await json<{ members: string[] }>(
-    await fetch(`/api/engagements/${engagementId}/${add ? "add_member" : "remove_member"}`, {
-      method: "POST",
-      credentials: "include",
-      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-      body: JSON.stringify({ user_id: userId }),
-    })
-  );
-  return payload.members;
-}
-
-export async function deleteEngagement(csrf: string, id: string): Promise<void> {
-  await json(
-    await fetch(`/api/engagements/${id}/delete`, {
-      method: "POST",
-      credentials: "include",
-      headers: { "X-CSRF-Token": csrf },
-    })
+    await fetch("/api/findings", { credentials: "include" })
   );
 }
 
@@ -482,7 +405,6 @@ export async function startRun(
     duration: string | null;
     instruction: string;
     mode: string;
-    engagementId?: string;
     llmProfileId?: string;
   }
 ): Promise<Run> {
@@ -497,7 +419,6 @@ export async function startRun(
         duration: input.duration,
         instruction: input.instruction,
         mode: input.mode,
-        engagement_id: input.engagementId || null,
         llm_profile_id: input.llmProfileId || null,
       }),
     })
