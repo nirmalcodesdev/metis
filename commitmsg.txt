@@ -1,28 +1,37 @@
-worker: pass --web-worker, or the console never had a worker at all
+run page: rebuild the transcript as an event-compiled log
 
-Every scan in the console stalled until the ready timeout, and the reason was
-one missing flag rather than anything subtle.
+The old page rendered every event as a chat bubble and could not tell a tool
+from a message, so a scan read as a wall of JSON. Rebuilt against what the TUI
+actually does and what production agent consoles do.
 
-main() spawns the scan, then checks args.web_worker to decide whether to serve
-protocol v3 on a socket. The gateway's default worker command never passed
---web-worker, so the child ran an ordinary headless scan: it printed the CLI
-banner, wrote to its own metis_runs/ directory, and never opened a socket or
-wrote .worker-ready.json. The supervisor waited, then failed the run.
+Data: the gateway now republishes changed events. A tool row going
+running -> completed is the same id with a new body, but event_page keyed only
+on insertion order, so updates never left the worker; every tool stayed
+"running" and streamed messages froze at their first frame. A second counter
+tracks last change, pages carry (seq, rev), and the client merges by id while
+keeping transcript order. Covered by a protocol test that asserts an update is
+readable past the first publish.
 
-The fakes in the existing tests supplied their own worker command, which is
-exactly why 100 tests were green while the real path was broken. There is now
-a test asserting the default command contains --web-worker.
+Events: tool rows are keyed on data.tool_name, not data.name. The producer
+never sent "name", so every tool fell into one generic branch — the root cause
+of the JSON dumps.
 
-Verified against the live gateway: a run created over HTTP reached "running",
-and its directory contains .worker-ready.json with no CLI banner.
+Transcript: full-width blocks with an author rail, no bubbles; 68ch measure for
+prose; tool calls as one line (verb, target, status) that expands to args and
+result with copy; thinking folded to "Thought for 8.4s · +N lines"; failures
+auto-expanded; system noise de-emphasised. Scrolling pins to the bottom only
+while you are already there, with a "Jump to latest · N new" pill, which is the
+behaviour that matters during a long scan.
 
-Two follow-on corrections, both found by inspecting a real run directory:
+Per-agent: the TUI shows one agent at a time. The web now filters by the tree
+selection and offers an explicit "merged" toggle instead of silently showing
+everything.
 
-- Findings were read from the work directory root, but the engine writes them
-  to metis_runs/<scan-name>/vulnerabilities.json because the worker's cwd is
-  the workdir. Both layouts are accepted now and the newest file wins.
-- The ready window is 180s, not 60s. Model warm-up happens before the worker
-  announces itself, and it took 19s on this laptop with no network latency;
-  60s would fail honest scans on a cold model.
+Also: aria-live log region for the transcript, status chip with elapsed, cost
+and agent count in the header, and a waiting-for-your-reply marker when the
+agent parks.
 
-102 backend tests green (-m "not docker").
+Verified with a scripted protocol worker (real frames, no LLM key): streaming
+prose, a completed nmap row, a failed request auto-expanded, and the follow-up
+message all render correctly; screenshots reviewed at 1440 and tablet width.
+56 Playwright specs and 103 backend tests green.

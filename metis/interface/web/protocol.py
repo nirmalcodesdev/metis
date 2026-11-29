@@ -74,6 +74,11 @@ class ProtocolClient:
         self._bootstrap: dict[str, list[dict[str, Any]]] = {name: [] for name in _COLLECTIONS}
         self._deltas: dict[str, list[dict[str, Any]]] = {name: [] for name in _COLLECTIONS}
         self._event_seq: dict[str, int] = {}
+        # Events mutate (a tool row goes running -> completed, a message streams).
+        # The insertion sequence alone would never resend them, so a second
+        # counter tracks the last change and drives the browser's paging.
+        self._event_changed: dict[str, int] = {}
+        self._change_cursor = 0
         self._event_cursor = 0
         self._reader: threading.Thread | None = None
         self._closed = threading.Event()
@@ -247,6 +252,7 @@ class ProtocolClient:
             return
         with self._state_lock:
             items = self._items[name]
+            touched: list[str] = []
             for operation in buffer:
                 item_id = str(operation.get("id", ""))
                 if operation.get("op") == "delete":
@@ -255,8 +261,15 @@ class ProtocolClient:
                 item = operation.get("item")
                 if isinstance(item, dict) and item.get("id"):
                     items[str(item["id"])] = item
+                    touched.append(str(item["id"]))
             if name == "events":
                 self._assign_event_sequences()
+                # An upsert is a change even when the id is already known: this is
+                # what lets a tool row leave "running" and a message finish
+                # streaming in the browser.
+                for item_id in touched:
+                    self._change_cursor += 1
+                    self._event_changed[item_id] = self._change_cursor
         buffer.clear()
 
     def _assign_event_sequences(self) -> None:
@@ -268,6 +281,11 @@ class ProtocolClient:
         known = set(events)
         for item_id in [key for key in self._event_seq if key not in known]:
             del self._event_seq[item_id]
+            self._event_changed.pop(item_id, None)
+        for item_id in events:
+            if item_id not in self._event_changed:
+                self._change_cursor += 1
+                self._event_changed[item_id] = self._change_cursor
 
     def _resolve_command(self, message: dict[str, Any]) -> None:
         request_id = message.get("request_id")
@@ -325,17 +343,26 @@ class ProtocolClient:
         return self.event_page(cursor, limit=limit)[0]
 
     def event_page(self, cursor: int, *, limit: int = 200) -> tuple[list[dict[str, Any]], int]:
-        """Return ``(events, next_cursor)`` for one page after ``cursor``."""
+        """Return ``(events, next_cursor)`` for changes after ``cursor``.
+
+        A page carries new events *and* events that changed since the cursor,
+        because a tool row that goes ``running`` -> ``completed`` is the same id
+        with a new body. Each item is annotated with its insertion sequence so
+        the client can keep transcript order while merging updates by id.
+        """
         with self._state_lock:
             pairs = [
-                (sequence, item)
+                (changed, seq, item)
                 for item_id, item in self._items["events"].items()
-                if (sequence := self._event_seq.get(item_id, 0)) > cursor
+                if (changed := self._event_changed.get(item_id, 0)) > cursor
+                and (seq := self._event_seq.get(item_id, 0))
             ]
         pairs.sort(key=lambda pair: pair[0])
         page = pairs[:limit]
         next_cursor = page[-1][0] if page else cursor
-        return [item for _, item in page], next_cursor
+        return [
+            {**item, "seq": seq, "rev": changed} for changed, seq, item in page
+        ], next_cursor
 
 
 __all__ = ["CommandError", "ProtocolClient", "ProtocolError", "RunSnapshot"]

@@ -275,3 +275,68 @@ def test_events_after_cursor_returns_only_newer(pair: tuple[socket.socket, socke
         assert client.events_after(2) == []
     finally:
         client.close()
+
+
+def test_event_updates_are_republished_to_readers(
+    pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """A tool row that goes running -> completed must be visible to a reader.
+
+    The insertion sequence alone never resends an existing id, which left every
+    tool row stuck on "running" in the browser and stopped streamed messages
+    from ever finishing.
+    """
+    client_socket, worker_socket = pair
+
+    def worker() -> None:
+        _send_frame(worker_socket, _hello())
+        _recv_frame(worker_socket)
+        _send_frame(
+            worker_socket,
+            _bootstrap(
+                "events",
+                [{"id": "e1", "type": "tool", "data": {"tool_name": "shell", "status": "running"}}],
+            ),
+        )
+        threading.Event().wait(0.3)
+        _send_frame(
+            worker_socket,
+            _delta(
+                "events",
+                [
+                    {
+                        "op": "upsert",
+                        "item": {
+                            "id": "e1",
+                            "type": "tool",
+                            "data": {"tool_name": "shell", "status": "completed"},
+                        },
+                    }
+                ],
+            ),
+        )
+        threading.Event().wait(1.0)
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    client = _start_client(client_socket)
+    try:
+        _wait_for(lambda: client.snapshot().event_cursor >= 1)
+        cursor = client.snapshot().event_cursor
+        page, _ = client.event_page(0)
+        assert [item["id"] for item in page] == ["e1"]
+        assert page[0]["data"]["status"] == "running"
+
+        # Reading past the first publish must surface the update, not nothing.
+        _wait_for(
+            lambda: any(
+                item["data"].get("status") == "completed"
+                for item in client.event_page(cursor - 1)[0]
+            )
+        )
+        later, _ = client.event_page(cursor - 1)
+        assert later[0]["data"]["status"] == "completed"
+        # Insertion order is preserved for the transcript.
+        assert later[0]["seq"] == 1
+    finally:
+        client.close()
