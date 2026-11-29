@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _SCHEMA_TABLE = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -138,6 +138,30 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
             updated_at TEXT NOT NULL
         )
         """,
+    ),
+    6: (
+        # The supervisor keeps live runs in memory; this table is the durable
+        # copy, one row per run, rewritten on every status change. Without it a
+        # gateway restart hid every previous scan even though its directory and
+        # findings were still on disk. ``usage`` and ``scan_state`` hold the last
+        # values the worker reported, so a finished run still shows its cost.
+        """
+        CREATE TABLE runs (
+            id TEXT PRIMARY KEY,
+            target TEXT NOT NULL,
+            instruction TEXT NOT NULL DEFAULT '',
+            mode TEXT NOT NULL DEFAULT 'deep',
+            budget REAL,
+            status TEXT NOT NULL,
+            error TEXT,
+            scan_state TEXT,
+            usage TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            created_by TEXT REFERENCES users(id) ON DELETE SET NULL
+        )
+        """,
+        "CREATE INDEX idx_runs_created ON runs(created_at)",
     ),
 }
 

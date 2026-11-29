@@ -14,7 +14,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from pathlib import Path
 
-from metis.interface.web.runs import CapacityError, RunManager, _default_worker_command
+from metis.interface.web.run_store import RunStore
+from metis.interface.web.runs import CapacityError, Run, RunManager, _default_worker_command
 
 
 FAKE_WORKER = r"""
@@ -210,3 +211,133 @@ def test_findings_are_read_from_the_engine_run_directory(tmp_path: Path) -> None
         assert [item["id"] for item in findings] == ["VULN-9"]
     finally:
         manager.shutdown()
+
+
+def test_runs_survive_a_manager_restart(tmp_path: Path) -> None:
+    """A new gateway must list the runs the previous one supervised.
+
+    History used to live only in memory, so restarting the console hid every
+    previous scan from the dashboard even though its directory and findings were
+    still on disk.
+    """
+    first = RunManager(
+        data_dir=tmp_path,
+        max_concurrent=2,
+        worker_command=[sys.executable, "-c", FAKE_WORKER],
+    )
+    try:
+        run = first.create(target="https://survives.test", mode="quick", created_by=None)
+        _wait_for(lambda: first.summary(run.id)["status"] == "running")
+        assert first.summary(run.id)["usage"]["cost"] == 0.5
+    finally:
+        first.shutdown()
+
+    second = RunManager(data_dir=tmp_path, max_concurrent=2)
+    try:
+        summary = second.summary(run.id)
+        assert summary["target"] == "https://survives.test"
+        assert summary["status"] == "stopped"
+        # The last reported cost is part of the record, not of the connection.
+        assert summary["usage"]["cost"] == 0.5
+    finally:
+        second.shutdown()
+
+
+def test_a_row_that_claims_to_be_running_is_marked_interrupted(tmp_path: Path) -> None:
+    """A hard restart leaves "running" rows behind; they must not look live."""
+    workdir = tmp_path / "runs" / "crashed12345"
+    workdir.mkdir(parents=True)
+    RunStore(tmp_path).insert(
+        Run(
+            id="crashed12345",
+            target="https://crashed.test",
+            instruction="",
+            mode="deep",
+            budget=None,
+            created_at="2026-11-29T00:00:00Z",
+            workdir=workdir,
+            status="running",
+        )
+    )
+
+    manager = RunManager(data_dir=tmp_path, max_concurrent=2)
+    try:
+        summary = manager.summary("crashed12345")
+        assert summary["status"] == "failed"
+        assert "interrupted" in str(summary["error"])
+    finally:
+        manager.shutdown()
+
+
+def test_legacy_run_directories_are_adopted(tmp_path: Path) -> None:
+    """Directories from before the run table still belong on the dashboard."""
+    workdir = tmp_path / "runs" / "legacy000001"
+    scan_dir = workdir / "metis_runs" / "legacy-test_ab12"
+    scan_dir.mkdir(parents=True)
+    (scan_dir / "run.json").write_text(
+        json.dumps(
+            {
+                "start_time": "2026-11-28T21:15:02.123456+00:00",
+                "status": "completed",
+                "scan_mode": "quick",
+                "targets_info": [{"original": "https://legacy.test"}],
+                "llm_usage": {"cost": 1.25},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    manager = RunManager(data_dir=tmp_path, max_concurrent=2)
+    try:
+        summary = manager.summary("legacy000001")
+        assert summary["target"] == "https://legacy.test"
+        assert summary["status"] == "completed"
+        assert summary["created_at"] == "2026-11-28T21:15:02Z"
+        assert summary["usage"]["cost"] == 1.25
+    finally:
+        manager.shutdown()
+
+    # Adopted once, then remembered: a second start must not duplicate it.
+    again = RunManager(data_dir=tmp_path, max_concurrent=2)
+    try:
+        assert len(again.summaries()) == 1
+    finally:
+        again.shutdown()
+
+
+def test_an_unfinished_legacy_directory_is_not_claimed_as_completed(tmp_path: Path) -> None:
+    workdir = tmp_path / "runs" / "legacy000002"
+    scan_dir = workdir / "metis_runs" / "legacy-test_cd34"
+    scan_dir.mkdir(parents=True)
+    (scan_dir / "run.json").write_text(
+        json.dumps({"status": "running", "scan_mode": "deep", "targets_info": []}),
+        encoding="utf-8",
+    )
+
+    manager = RunManager(data_dir=tmp_path, max_concurrent=2)
+    try:
+        summary = manager.summary("legacy000002")
+        assert summary["status"] == "failed"
+        assert "no recorded outcome" in str(summary["error"])
+    finally:
+        manager.shutdown()
+
+
+def test_removing_a_run_forgets_its_record(tmp_path: Path) -> None:
+    manager = RunManager(
+        data_dir=tmp_path,
+        max_concurrent=2,
+        worker_command=[sys.executable, "-c", FAKE_WORKER],
+    )
+    try:
+        run = manager.create(target="https://deleted.test", mode="quick")
+        _wait_for(lambda: manager.summary(run.id)["status"] == "running")
+        manager.remove(run.id)
+    finally:
+        manager.shutdown()
+
+    again = RunManager(data_dir=tmp_path, max_concurrent=2)
+    try:
+        assert again.summaries() == []
+    finally:
+        again.shutdown()

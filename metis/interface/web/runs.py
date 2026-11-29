@@ -19,9 +19,11 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from metis.interface.web.protocol import CommandError, ProtocolClient, ProtocolError
+from metis.interface.web.run_store import RunStore
 from metis.interface.web.worker import READY_ENV, TOKEN_ENV
 
 
@@ -61,6 +63,11 @@ class Run:
     changed: threading.Event = field(default_factory=threading.Event)
     log_path: Path | None = None
     extra_env: dict[str, str] = field(default_factory=dict)
+    created_by: str | None = None
+    # Last values the worker reported, kept so a rehydrated run still shows
+    # what it did and what it cost.
+    scan_state: str | None = None
+    usage: dict[str, Any] = field(default_factory=dict)
 
 
 def _default_worker_command() -> list[str]:
@@ -97,6 +104,78 @@ class RunManager:
         self._ready_timeout = ready_timeout
         self._runs: dict[str, Run] = {}
         self._lock = threading.Lock()
+        self._store = RunStore(data_dir)
+        self._restore()
+
+    # -- durability ------------------------------------------------------
+
+    def _restore(self) -> None:
+        """Rebuild the run list from storage, then adopt unrecorded directories.
+
+        Nothing is running in a fresh process, so a row that still claims to be
+        active belongs to an interrupted scan and must say so rather than sit in
+        the dashboard as if it were live forever.
+        """
+        for row in self._store.load():
+            run = Run(
+                id=str(row["id"]),
+                target=str(row["target"]),
+                instruction=str(row["instruction"] or ""),
+                mode=str(row["mode"] or "deep"),
+                budget=row["budget"],
+                created_at=str(row["created_at"]),
+                workdir=self._data_dir / "runs" / str(row["id"]),
+                status=str(row["status"]),
+                error=row["error"],
+                created_by=row["created_by"],
+                scan_state=row["scan_state"],
+                usage=_as_usage(row["usage"]),
+            )
+            if run.status in _ACTIVE:
+                run.status = "failed"
+                run.error = "interrupted: the console restarted while this run was in progress"
+                self._store.update(run)
+            self._runs[run.id] = run
+        self._adopt_orphans()
+
+    def _adopt_orphans(self) -> None:
+        """Import run directories that predate the run table (schema v6)."""
+        runs_dir = self._data_dir / "runs"
+        if not runs_dir.is_dir():
+            return
+        for workdir in sorted(runs_dir.iterdir()):
+            if not workdir.is_dir() or workdir.name in self._runs:
+                continue
+            record = _engine_record(workdir)
+            if record is None:
+                continue
+            run = Run(
+                id=workdir.name,
+                target=record["target"],
+                instruction=record["instruction"],
+                mode=record["mode"],
+                budget=None,
+                created_at=record["created_at"],
+                workdir=workdir,
+                status=record["status"],
+                error=record["error"],
+                usage=record["usage"],
+            )
+            self._runs[run.id] = run
+            self._store.insert(run)
+
+    @staticmethod
+    def _remember_state(run: Run) -> None:
+        """Copy the last reported usage and scan state onto the record."""
+        client = run.client
+        if client is None:
+            return
+        with contextlib.suppress(ProtocolError):
+            state = client.snapshot().state
+            run.scan_state = str(state.get("scan_state") or run.scan_state or "") or None
+            usage = state.get("usage")
+            if isinstance(usage, dict) and usage:
+                run.usage = dict(usage)
 
     # -- queries ---------------------------------------------------------
 
@@ -136,7 +215,6 @@ class RunManager:
         if run.status == "running" and scan_state in {"stopped", "failed", "completed"}:
             record["status"] = scan_state
         return record
-
     def event_history(self, run_id: str, before: int, *, limit: int = 200) -> dict[str, Any]:
         """Back-pagination for the transcript: older events, plus the run total.
 
@@ -189,6 +267,7 @@ class RunManager:
         mode: str = "deep",
         budget: float | None = None,
         extra_env: dict[str, str] | None = None,
+        created_by: str | None = None,
     ) -> Run:
         cleaned = target.strip()
         if not cleaned:
@@ -216,9 +295,11 @@ class RunManager:
                 created_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 workdir=workdir,
                 extra_env=dict(extra_env or {}),
+                created_by=created_by,
             )
             run.log_path = workdir / "worker.log"
             self._runs[run.id] = run
+        self._store.insert(run)
         token = secrets.token_hex(32)
         thread = threading.Thread(
             target=self._attach,
@@ -265,6 +346,7 @@ class RunManager:
             client.start()
             run.client = client
             run.status = "running"
+            self._store.update(run)
             run.changed.set()
             return_code = run.process.wait()
             if run.status not in _TERMINAL:
@@ -276,6 +358,8 @@ class RunManager:
             run.error = str(exc)
             _terminate(run.process)
         finally:
+            self._remember_state(run)
+            self._store.update(run)
             run.changed.set()
             log_handle.close()
 
@@ -356,6 +440,7 @@ class RunManager:
             )
         with self._lock:
             self._runs.pop(run.id, None)
+        self._store.delete(run.id)
 
     @staticmethod
     def _remove_tree(path: Path, attempts: int = 6) -> bool:
@@ -391,6 +476,8 @@ class RunManager:
                 process.wait(timeout=_STOP_GRACE)
             except subprocess.TimeoutExpired:
                 process.kill()
+        self._remember_state(run)
+        self._store.update(run)
         run.changed.set()
 
     def shutdown(self) -> None:
@@ -408,6 +495,7 @@ class RunManager:
     @staticmethod
     def _summary(run: Run) -> dict[str, Any]:
         state = run.client.snapshot().state if run.client is not None else {}
+        usage = state.get("usage") or run.usage or {}
         return {
             "id": run.id,
             "target": run.target,
@@ -417,8 +505,8 @@ class RunManager:
             "status": run.status,
             "error": run.error,
             "created_at": run.created_at,
-            "scan_state": state.get("scan_state"),
-            "usage": state.get("usage") or {},
+            "scan_state": state.get("scan_state") or run.scan_state,
+            "usage": usage,
         }
 
 
@@ -430,6 +518,95 @@ def _terminate(process: subprocess.Popen[bytes] | None) -> None:
         process.wait(timeout=5.0)
     except subprocess.TimeoutExpired:
         process.kill()
+
+
+def _as_usage(raw: object) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return dict(raw)
+    if not isinstance(raw, str) or not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return {}
+    return dict(parsed) if isinstance(parsed, dict) else {}
+
+
+def _parse_time(value: object) -> str | None:
+    """Normalise the engine's ISO timestamp to the console's format."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _dir_time(workdir: Path) -> str:
+    try:
+        stamp = workdir.stat().st_mtime
+    except OSError:
+        stamp = time.time()
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stamp))
+
+
+def _engine_record(workdir: Path) -> dict[str, Any] | None:
+    """Describe a run directory the console itself never recorded.
+
+    Run directories written before schema v6 have no console row; their own
+    ``run.json`` still names the target, mode, start time and outcome, so the
+    dashboard can show them instead of pretending they never happened.
+    """
+    payload: dict[str, Any] = {}
+    candidates = sorted(
+        workdir.glob("metis_runs/*/run.json"),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    for path in candidates:
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(loaded, dict):
+            payload = loaded
+            break
+    if not payload and not (workdir / "worker.log").is_file():
+        return None
+    target = ""
+    for entry in payload.get("targets_info") or []:
+        if not isinstance(entry, dict):
+            continue
+        details = entry.get("details")
+        target = str(
+            entry.get("original")
+            or (details.get("target_url") if isinstance(details, dict) else "")
+            or ""
+        )
+        if target:
+            break
+    status = str(payload.get("status") or "")
+    if status in _TERMINAL:
+        error = None
+    else:
+        # The engine's own record says the scan never finished; the console
+        # cannot know more than that, and must not claim it did.
+        status = "failed"
+        error = "imported from disk: this run has no recorded outcome"
+    usage = payload.get("llm_usage")
+    cost = usage.get("cost") if isinstance(usage, dict) else None
+    return {
+        "target": target or "unknown target",
+        "instruction": str(payload.get("instruction") or ""),
+        "mode": str(payload.get("scan_mode") or "deep"),
+        "created_at": _parse_time(payload.get("start_time")) or _dir_time(workdir),
+        "status": status,
+        "error": error,
+        "usage": {"cost": cost} if isinstance(cost, (int, float)) else {},
+    }
 
 
 __all__ = ["CapacityError", "Run", "RunError", "RunManager"]

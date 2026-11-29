@@ -19,6 +19,7 @@ export function Transcript({
   hasEarlier,
   loadingEarlier,
   onLoadEarlier,
+  archived,
 }: {
   blocks: BlockModel[];
   names: Map<string, string>;
@@ -30,6 +31,8 @@ export function Transcript({
   hasEarlier: boolean;
   loadingEarlier: boolean;
   onLoadEarlier: () => void;
+  /** Terminal run with no events in memory: the transcript did not survive. */
+  archived: boolean;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const [pinned, setPinned] = useState(true);
@@ -90,10 +93,16 @@ export function Transcript({
             }`}
           />
           <p className="text-[13px] text-[var(--color-muted)]">
-            {live ? "Waiting for the first event…" : "No activity yet"}
+            {live
+              ? "Waiting for the first event…"
+              : archived
+                ? "No transcript for this run"
+                : "No activity yet"}
           </p>
           <p className="mx-auto mt-1 max-w-[46ch] text-[12px] text-[var(--color-faint)]">
-            Prose, tool calls and reasoning appear here as the agent works.
+            {archived && !live
+              ? "Transcripts are kept in the gateway's memory. Findings, artifacts and the run record survive a restart; the event log does not."
+              : "Prose, tool calls and reasoning appear here as the agent works."}
           </p>
         </div>
       </div>

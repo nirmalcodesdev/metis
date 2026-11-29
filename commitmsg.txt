@@ -1,0 +1,31 @@
+console: keep run history across restarts (schema v6)
+
+The dashboard forgot every scan when the gateway restarted: runs lived in one
+in-memory dict, so a restart showed "0 runs" while six run directories - and
+their findings - sat on disk. Findings were lost too, because the board is built
+from the same list.
+
+Schema v6 adds a `runs` table: one row per run, rewritten on every status change
+(starting -> running -> completed/failed/stopped) with the last usage and scan
+state the worker reported, so a finished run still shows what it cost. The
+supervisor rehydrates from it at start.
+
+Nothing is running in a fresh process, so a row that still claims to be active
+is an interrupted scan; it is marked failed with "interrupted: the console
+restarted while this run was in progress" rather than sitting in the dashboard
+as if it were live forever.
+
+Run directories that predate the table are adopted once, using the engine's own
+metis_runs/<scan>/run.json for target, mode, start time and outcome - a directory
+whose engine record never finished is imported as failed/"no recorded outcome"
+rather than being claimed as completed. The six existing runs on this instance
+came back this way, with their real targets.
+
+Also: the run page no longer claims "No activity yet" for a run whose transcript
+did not survive; it says the event log is memory-only while the record, findings
+and artifacts persist. The composer's hint follows the same rule instead of
+talking about pausing a finished scan.
+
+Verified: 107 console tests (5 new: restart, interrupted row, legacy adoption,
+unfinished legacy, deletion forgets), 56 Playwright specs, and the live instance
+restarted twice - six runs listed afterwards, with costs and findings.

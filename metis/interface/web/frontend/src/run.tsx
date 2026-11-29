@@ -323,6 +323,7 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
             hasEarlier={hasEarlier}
             loadingEarlier={loadingEarlier}
             onLoadEarlier={loadEarlier}
+            archived={!live && ["completed", "failed", "stopped"].includes(status)}
           />
           <Composer
             agentName={names.get(selected) ?? "root"}

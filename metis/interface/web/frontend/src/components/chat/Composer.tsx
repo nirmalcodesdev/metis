@@ -59,7 +59,9 @@ export function Composer({
           </button>
         </div>
         <p className="mt-1.5 text-[10.5px] text-[var(--color-faint)]">
-          Enter sends · Shift+Enter for a new line · a message to a paused scan resumes it.
+          {disabled
+            ? "This scan is not running; start a new scan to keep going."
+            : "Enter sends · Shift+Enter for a new line · a message to a paused scan resumes it."}
         </p>
       </div>
     </div>

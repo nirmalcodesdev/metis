@@ -1325,6 +1325,7 @@ class _Handler(BaseHTTPRequestHandler):
                 mode=str(mode),
                 budget=budget,
                 extra_env=self._run_env(body),
+                created_by=session[0].id,
             )
         except CapacityError as exc:
             self._respond_json(HTTPStatus.CONFLICT, {"error": str(exc)})
