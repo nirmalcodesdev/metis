@@ -82,17 +82,19 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
   const [findingsOpen, setFindingsOpen] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(false);
   const [clock, setClock] = useState(0);
-  // Agents the operator just stopped. The gateway forwards the command and the
-  // worker reports the new status, but that round trip is invisible for a
-  // moment (and forever on a stub worker), so the rail and composer show the
-  // stop immediately; the override is dropped once the server agrees.
-  const [stopping, setStopping] = useState<Set<string>>(new Set());
+  // Agents the operator just stopped, mapped to the status they had at that
+  // moment. The gateway forwards the command and the worker reports the new
+  // status, but that round trip is invisible for a moment (and forever on a
+  // stub worker), so the rail and composer show the stop immediately. The
+  // override expires as soon as the server reports any different status —
+  // which is also what happens when a message wakes the agent again.
+  const [stopping, setStopping] = useState<Map<string, string>>(new Map());
 
   const rawAgents = useMemo(() => run?.agents ?? [], [run]);
   const agents = useMemo(
     () =>
       rawAgents.map((agent) =>
-        stopping.has(agent.id) && ACTIVE.includes(agent.status ?? "")
+        stopping.get(agent.id) === (agent.status ?? "")
           ? { ...agent, status: "stopped" }
           : agent
       ),
@@ -133,15 +135,16 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
     if (!agents.some((agent) => agent.id === selected)) setSelected(rootId);
   }, [agents, selected, rootId]);
 
-  // Once the worker reports a terminal status (or the agent disappears), the
-  // optimistic override has done its job.
+  // Once the worker reports a different status (terminal, or waiting again
+  // after a message woke it), the optimistic stop has done its job.
   useEffect(() => {
     if (stopping.size === 0) return;
-    const live = new Set(
-      rawAgents.filter((agent) => ACTIVE.includes(agent.status ?? "")).map((agent) => agent.id)
-    );
     setStopping((previous) => {
-      const next = new Set([...previous].filter((id) => live.has(id)));
+      const next = new Map(previous);
+      for (const [id, at] of previous) {
+        const agent = rawAgents.find((candidate) => candidate.id === id);
+        if (!agent || (agent.status ?? "") !== at) next.delete(id);
+      }
       return next.size === previous.size ? previous : next;
     });
   }, [rawAgents, stopping]);
@@ -208,30 +211,40 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
   const stopAgent = async (agentId = selected) => {
     if (!agentId) return;
     // The worker stops the whole subtree (cancel_descendants_graceful), so the
-    // rail reflects that immediately: a stopped root means every agent stopped.
-    const ids = subtreeOf(agentId).filter((id) => !stopping.has(id));
+    // rail reflects that immediately: a stopped root means every live agent
+    // stopped. Agents that already finished keep their outcome.
+    const ids = subtreeOf(agentId).filter((id) => {
+      const agent = rawAgents.find((candidate) => candidate.id === id);
+      return (
+        agent !== undefined && ACTIVE.includes(agent.status ?? "") && !stopping.has(id)
+      );
+    });
     if (ids.length === 0) return;
+    const previous = stopping;
+    const next = new Map(stopping);
+    for (const id of ids) {
+      const agent = rawAgents.find((candidate) => candidate.id === id);
+      next.set(id, agent?.status ?? "running");
+    }
     setError(null);
-    setStopping((previous) => new Set([...previous, ...ids]));
+    setStopping(next);
     try {
       await sendCommand(me.csrf, runId, "agent.stop", { agent_id: agentId });
     } catch (exception) {
-      setStopping((previous) => {
-        const next = new Set(previous);
-        for (const id of ids) next.delete(id);
-        return next;
-      });
+      setStopping(previous);
       setError(exception instanceof Error ? exception.message : "The agent did not stop.");
     }
   };
 
   const stopEverything = async () => {
     if (!window.confirm("Stop this scan? Running agents are cancelled.")) return;
-    const live = rawAgents
-      .filter((agent) => ACTIVE.includes(agent.status ?? ""))
-      .map((agent) => agent.id);
+    const live = rawAgents.filter((agent) => ACTIVE.includes(agent.status ?? ""));
     const previous = stopping;
-    if (live.length > 0) setStopping(new Set([...stopping, ...live]));
+    if (live.length > 0) {
+      const next = new Map(stopping);
+      for (const agent of live) next.set(agent.id, agent.status ?? "running");
+      setStopping(next);
+    }
     setBusy(true);
     try {
       await stopRun(me.csrf, runId);

@@ -58,6 +58,37 @@ async function stubRun(page: Page, id: string, delayMs = 0) {
   });
 }
 
+/** A run whose worker reports root as `waiting` once a message is sent. */
+async function stubResume(page: Page, id: string) {
+  let resumed = false;
+  const base = fixture(id);
+  const withRoot = (status: string) => ({
+    ...base,
+    agents: base.agents.map((agent) => (agent.id === "root" ? { ...agent, status } : agent)),
+  });
+  await page.route(new RegExp(`/api/runs/${id}(/.*)?$`), async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/command") || path.endsWith("/stop")) {
+      resumed = true;
+      return route.fulfill({ json: { ok: true } });
+    }
+    if (path.endsWith("/stream")) {
+      // EventSource reconnects when the body ends, so every tick re-reads the
+      // mutable fixture: after the command the worker reports the agent awake.
+      const payload = withRoot(resumed ? "waiting" : "running");
+      return route.fulfill({
+        status: 200,
+        contentType: "text/event-stream",
+        body: `event: state\ndata: ${JSON.stringify(payload)}\n\n`,
+      });
+    }
+    if (path.endsWith("/events")) {
+      return route.fulfill({ json: { events: [], before: 0, total: 0 } });
+    }
+    return route.fulfill({ json: withRoot(resumed ? "waiting" : "running") });
+  });
+}
+
 test("nested agents render as an indented tree rooted at the initial agent", async ({ page }) => {
   await signIn(page);
   await stubRun(page, "demonested");
@@ -211,6 +242,30 @@ test("stopping the root agent stops its whole subtree", async ({ page }) => {
     await expect(page.locator('[data-status="stopped"]')).toHaveCount(3);
     await expect(page.locator('[data-status="completed"]')).toHaveCount(1);
   }
+});
+
+test("a message resumes a stopped agent in the rail", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 0) < 768, "rail assertion is desktop-only");
+  await signIn(page);
+  await stubResume(page, "demoresume");
+  await page.goto("/runs/demoresume", { waitUntil: "domcontentloaded" });
+
+  const composer = page.locator("footer").filter({ has: page.getByRole("textbox") });
+  await composer.getByRole("button", { name: "Stop coordinator" }).click();
+  await expect(page.locator('[data-agent-row="root"]')).toHaveAttribute("data-status", "stopped");
+
+  await page.getByRole("textbox").fill("continue");
+  await page.getByRole("textbox").press("Enter");
+
+  // The worker reports the agent awake on the next stream tick. The optimistic
+  // stop must yield to the server, or the rail stays frozen on "stopped" and
+  // the operator thinks the resume never happened.
+  await expect(page.locator('[data-agent-row="root"]')).toHaveAttribute("data-status", "waiting", {
+    timeout: 15_000,
+  });
+  await expect(
+    page.locator('[data-agent-row="root"]').getByTitle("coordinator · waiting")
+  ).toBeVisible();
 });
 
 test("the rail and transcript show a loading state until the run arrives", async ({ page }) => {
