@@ -82,8 +82,22 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
   const [findingsOpen, setFindingsOpen] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(false);
   const [clock, setClock] = useState(0);
+  // Agents the operator just stopped. The gateway forwards the command and the
+  // worker reports the new status, but that round trip is invisible for a
+  // moment (and forever on a stub worker), so the rail and composer show the
+  // stop immediately; the override is dropped once the server agrees.
+  const [stopping, setStopping] = useState<Set<string>>(new Set());
 
-  const agents = run?.agents ?? [];
+  const rawAgents = useMemo(() => run?.agents ?? [], [run]);
+  const agents = useMemo(
+    () =>
+      rawAgents.map((agent) =>
+        stopping.has(agent.id) && ACTIVE.includes(agent.status ?? "")
+          ? { ...agent, status: "stopped" }
+          : agent
+      ),
+    [rawAgents, stopping]
+  );
   const rootId = agents.find((agent) => !agent.parent_id)?.id ?? agents[0]?.id ?? "";
   const treeReady = agents.length > 0;
   const status = run?.status ?? "loading";
@@ -115,6 +129,19 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
     if (!agents.some((agent) => agent.id === selected)) setSelected(rootId);
   }, [agents, selected, rootId]);
 
+  // Once the worker reports a terminal status (or the agent disappears), the
+  // optimistic override has done its job.
+  useEffect(() => {
+    if (stopping.size === 0) return;
+    const live = new Set(
+      rawAgents.filter((agent) => ACTIVE.includes(agent.status ?? "")).map((agent) => agent.id)
+    );
+    setStopping((previous) => {
+      const next = new Set([...previous].filter((id) => live.has(id)));
+      return next.size === previous.size ? previous : next;
+    });
+  }, [rawAgents, stopping]);
+
   const names = useMemo(
     () => new Map(agents.map((agent) => [agent.id, agent.name ?? agent.id])),
     [agents]
@@ -138,6 +165,12 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
 
   const selectedAgent = agents.find((agent) => agent.id === selected);
   const waitingForUser = selectedAgent?.status === "waiting";
+  const selectedFinished = Boolean(
+    selectedAgent && ["completed", "stopped", "failed", "crashed"].includes(selectedAgent.status ?? "")
+  );
+  const treeReadyForSend = Boolean(
+    selectedAgent && ["starting", "running", "stopping"].includes(selectedAgent.status ?? "")
+  );
   const path = selected ? agentPath(agents, selected) : [];
   const runningCount = agents.filter((agent) => ACTIVE.includes(agent.status ?? "")).length;
 
@@ -155,15 +188,18 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
   };
 
   const stopAgent = async (agentId = selected) => {
-    if (!agentId) return;
-    setBusy(true);
+    if (!agentId || stopping.has(agentId)) return;
     setError(null);
+    setStopping((previous) => new Set(previous).add(agentId));
     try {
       await sendCommand(me.csrf, runId, "agent.stop", { agent_id: agentId });
     } catch (exception) {
+      setStopping((previous) => {
+        const next = new Set(previous);
+        next.delete(agentId);
+        return next;
+      });
       setError(exception instanceof Error ? exception.message : "The agent did not stop.");
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -406,12 +442,13 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
             agentName={names.get(selected) ?? (treeReady ? "Metis" : "connecting…")}
             agentStatus={selectedAgent?.status ?? run?.status}
             onSend={send}
-            disabled={booting || (!active && !waitingForUser)}
-            onStopAgent={
-              selectedAgent && ACTIVE.includes(selectedAgent.status ?? "")
-                ? () => void stopAgent()
+            disabled={booting || selectedFinished || (!active && !waitingForUser)}
+            disabledReason={
+              selectedFinished
+                ? "This agent has finished — pick another agent in the tree."
                 : undefined
             }
+            onStopAgent={treeReadyForSend ? () => void stopAgent() : undefined}
             stopDisabled={busy}
           />
         </main>

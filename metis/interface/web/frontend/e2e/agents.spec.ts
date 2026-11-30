@@ -35,6 +35,9 @@ function fixture(id: string) {
 async function stubRun(page: Page, id: string, delayMs = 0) {
   await page.route(new RegExp(`/api/runs/${id}(/.*)?$`), async (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/command")) {
+      return route.fulfill({ json: { ok: true } });
+    }
     if (path.endsWith("/stream")) {
       return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
     }
@@ -102,6 +105,34 @@ test("nested agents render as an indented tree rooted at the initial agent", asy
   await expect(path).toContainText("coordinator");
   await expect(path).toContainText("web-app");
   await expect(path).toContainText("sqlmap-worker");
+});
+
+test("the composer's red stop is the only stop while an agent works", async ({ page }) => {
+  await signIn(page);
+  await stubRun(page, "democommand");
+  await page.goto("/runs/democommand", { waitUntil: "domcontentloaded" });
+
+  const narrow = (page.viewportSize()?.width ?? 0) < 768;
+  const composer = page.locator("footer").filter({ has: page.getByRole("textbox") });
+  // While the selected agent works, the primary action is Stop — not a
+  // disabled send button plus a second "Stop agent" control.
+  await expect(composer.getByRole("button", { name: "Stop coordinator" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Send message" })).toHaveCount(0);
+  await expect(page.getByText("Stop agent", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("textbox")).toBeDisabled();
+
+  await composer.getByRole("button", { name: "Stop coordinator" }).click();
+
+  // The stop is reflected immediately: the rail says stopped (wide viewports)
+  // and the composer returns to a send button with an honest reason.
+  if (!narrow) {
+    await expect(
+      page.locator('[data-agent-row="root"]').getByTitle("coordinator · stopped")
+    ).toBeVisible();
+  }
+  await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
+  await expect(page.getByRole("textbox")).toBeDisabled();
+  await expect(page.getByText(/This agent has finished/)).toBeVisible();
 });
 
 test("the rail and transcript show a loading state until the run arrives", async ({ page }) => {
