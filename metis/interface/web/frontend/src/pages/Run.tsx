@@ -19,7 +19,7 @@ import { ReportDialog } from "../components/ReportDialog";
 import type { ReportRecord } from "../components/chat/ToolResult";
 import { Dialog } from "../ui/Dialog";
 import { EmptyState, SeverityChip, StatusChip } from "../ui/kit";
-import { elapsed, money } from "../lib/format";
+import { elapsed, money, countdown, remainingWindow } from "../lib/format";
 
 type Finding = Record<string, unknown>;
 
@@ -112,6 +112,10 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
     counts[level] = (counts[level] ?? 0) + 1;
     return counts;
   }, {});
+  // The scan window is a countdown, not a label: born from created_at + the
+  // requested duration, ticking with the same clock that drives the elapsed time.
+  const now = clock || Date.now();
+  const remaining = remainingWindow(run?.created_at, run?.duration, now);
 
   // A 1s clock so the elapsed timer and live agent lifetimes tick even when no
   // event arrives.
@@ -267,6 +271,17 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
                 <>
                   <span aria-hidden>·</span>
                   <span>window {run.duration}</span>
+                  {active && remaining !== null && (
+                    <>
+                      <span aria-hidden>·</span>
+                      <span
+                        className={`tabular ${remaining <= 300 ? "text-amber-300" : ""}`}
+                        title={`${run.duration} window starting at ${run.created_at ?? "—"}`}
+                      >
+                        {remaining > 0 ? `${countdown(remaining)} left` : "window elapsed"}
+                      </span>
+                    </>
+                  )}
                 </>
               )}
               <span aria-hidden>·</span>
@@ -417,12 +432,6 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
                 <span>{booting ? "loading…" : "no agent selected"}</span>
               )}
             </nav>
-            <span aria-hidden>·</span>
-            <span className="tabular shrink-0 font-mono">
-              {visible.length === blocks.length
-                ? `${blocks.length} blocks`
-                : `${visible.length} of ${blocks.length}`}
-            </span>
           </div>
           <Transcript
             blocks={visible}

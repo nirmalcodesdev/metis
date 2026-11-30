@@ -40,3 +40,38 @@ export function money(value: number | undefined): string {
 export function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
 }
+
+/** Parse a window ("2h", "90m", "1h 30m") into seconds; null when absent. */
+export function parseWindow(value: string | null | undefined): number | null {
+  if (!value) return null;
+  let seconds = 0;
+  for (const match of value.matchAll(/(\d+(?:\.\d+)?)\s*([hms])/gi)) {
+    const amount = Number(match[1]);
+    const unit = match[2].toLowerCase();
+    if (unit === "h") seconds += amount * 3600;
+    else if (unit === "m") seconds += amount * 60;
+    else seconds += amount;
+  }
+  return seconds > 0 ? seconds : null;
+}
+
+/** HH:MM:SS for a countdown; hours are not capped at 24. */
+export function countdown(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const rest = total % 60;
+  return [hours, minutes, rest].map((part) => String(part).padStart(2, "0")).join(":");
+}
+
+/** Seconds left in a run's window, or null when the run has no window. */
+export function remainingWindow(
+  createdAt: string | undefined,
+  duration: string | null | undefined,
+  now: number
+): number | null {
+  const windowSeconds = parseWindow(duration);
+  const started = Date.parse(createdAt ?? "");
+  if (windowSeconds === null || Number.isNaN(started)) return null;
+  return windowSeconds - (now - started) / 1000;
+}

@@ -67,11 +67,26 @@ test("nested agents render as an indented tree rooted at the initial agent", asy
   await expect(tree).toBeVisible();
   await expect(scope.getByRole("treeitem")).toHaveCount(4);
 
+  // The requested window is shown and counts down as HH:MM:SS.
+  const header = page.locator("header").first();
+  await expect(header).toContainText("window 2h");
+  await expect(header).toContainText(/\d{2}:\d{2}:\d{2} left/);
+
+  // The block counter that used to sit beside the agent path is gone.
+  await expect(page.getByRole("navigation", { name: "Agent path" })).not.toContainText(
+    /\d+ of \d+/
+  );
+
   // The hierarchy is real: root at level 1, a child at 2, a grandchild at 3.
   await expect(row("root")).toHaveAttribute("aria-level", "1");
   await expect(row("web")).toHaveAttribute("aria-level", "2");
   await expect(row("sqli")).toHaveAttribute("aria-level", "3");
   await expect(row("api")).toHaveAttribute("aria-level", "2");
+
+  // Each state carries its own badge: running, waiting and completed differ.
+  await expect(row("web")).toHaveAttribute("data-status", "running");
+  await expect(row("sqli")).toHaveAttribute("data-status", "waiting");
+  await expect(row("api")).toHaveAttribute("data-status", "completed");
 
   // The root is the default selection; there is no "All agents" pseudo-row.
   await expect(row("root")).toHaveAttribute("aria-selected", "true");

@@ -1,5 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Square } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  CircleCheck,
+  CirclePause,
+  CircleSlash,
+  CircleX,
+  Clock,
+  LoaderCircle,
+  Square,
+  type LucideIcon,
+} from "lucide-react";
 import type { Agent } from "../../api";
 
 /**
@@ -20,22 +31,33 @@ interface TreeNode {
 
 const LIVE = new Set(["starting", "running", "waiting", "budget_paused"]);
 
-const STATUS: Record<string, { dot: string; label: string }> = {
-  running: { dot: "bg-emerald-400 ring-3 ring-emerald-400/15", label: "running" },
-  starting: { dot: "animate-pulse bg-amber-300", label: "starting" },
-  waiting: { dot: "animate-pulse bg-amber-300", label: "waiting" },
-  budget_paused: { dot: "bg-amber-300", label: "paused" },
-  completed: { dot: "bg-emerald-500/45", label: "completed" },
-  stopped: { dot: "bg-[var(--color-faint)]", label: "stopped" },
-  failed: { dot: "bg-red-400", label: "failed" },
-  crashed: { dot: "bg-red-400", label: "crashed" },
+interface StatusSpec {
+  icon: LucideIcon;
+  tone: string;
+  spin?: boolean;
+  label: string;
+}
+
+/** Shape *and* colour per state: completed reads at a glance next to running. */
+const STATUS: Record<string, StatusSpec> = {
+  running: { icon: LoaderCircle, tone: "text-emerald-400", spin: true, label: "running" },
+  starting: { icon: LoaderCircle, tone: "text-sky-300", spin: true, label: "starting" },
+  waiting: { icon: Clock, tone: "text-amber-300", label: "waiting" },
+  budget_paused: { icon: CirclePause, tone: "text-orange-300", label: "paused" },
+  completed: { icon: CircleCheck, tone: "text-emerald-500/80", label: "completed" },
+  stopped: { icon: CircleSlash, tone: "text-zinc-500", label: "stopped" },
+  failed: { icon: CircleX, tone: "text-red-400", label: "failed" },
+  crashed: { icon: CircleX, tone: "text-red-400", label: "crashed" },
 };
 
-function statusOf(agent: Agent) {
-  return STATUS[agent.status ?? ""] ?? {
-    dot: "bg-[var(--color-faint)]",
-    label: agent.status ?? "pending",
-  };
+function statusOf(agent: Agent): StatusSpec {
+  return (
+    STATUS[agent.status ?? ""] ?? {
+      icon: CircleSlash,
+      tone: "text-[var(--color-faint)]",
+      label: agent.status ?? "pending",
+    }
+  );
 }
 
 /** Lifetime of an agent: live for running ones, final for everyone else. */
@@ -261,6 +283,7 @@ export function AgentTree({
   const renderNode = (node: TreeNode, depth: number, posinset: number, setsize: number) => {
     const agent = node.agent;
     const status = statusOf(agent);
+    const Glyph = status.icon;
     const expanded = !collapsed.has(agent.id);
     const current = selected === agent.id;
     const count = counts?.get(agent.id) ?? 0;
@@ -280,6 +303,7 @@ export function AgentTree({
         aria-selected={current}
         aria-expanded={kids.length > 0 ? expanded : undefined}
         data-agent-row={agent.id}
+        data-status={agent.status ?? "unknown"}
         tabIndex={focused === agent.id ? 0 : -1}
         onFocus={(event) => {
           // focusin bubbles: a descendant taking focus must not re-select its
@@ -318,7 +342,16 @@ export function AgentTree({
             <span className="h-4 w-4 shrink-0" aria-hidden />
           )}
 
-          <span aria-hidden className={`h-1.5 w-1.5 shrink-0 rounded-full ${status.dot}`} />
+          <span
+            aria-hidden
+            className={`grid h-4 w-4 shrink-0 place-items-center ${status.tone}`}
+            title={status.label}
+          >
+            <Glyph
+              size={11}
+              className={status.spin ? "animate-spin motion-reduce:animate-none" : undefined}
+            />
+          </span>
 
           <span
             className={`min-w-0 flex-1 truncate text-[12px] ${
