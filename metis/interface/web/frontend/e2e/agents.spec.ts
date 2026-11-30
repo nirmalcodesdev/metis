@@ -139,15 +139,21 @@ test("the composer's red stop is the only stop while an agent works", async ({ p
   await composer.getByRole("button", { name: "Stop coordinator" }).click();
 
   // The stop is reflected immediately: the rail says stopped (wide viewports)
-  // and the composer returns to a send button with an honest reason.
+  // and the composer returns to an enabled send button — a stopped agent can
+  // still be woken by a message.
   if (!narrow) {
     await expect(
       page.locator('[data-agent-row="root"]').getByTitle("coordinator · stopped")
     ).toBeVisible();
   }
   await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
-  await expect(page.getByRole("textbox")).toBeDisabled();
-  await expect(page.getByText(/This agent has finished/)).toBeVisible();
+  await expect(page.getByRole("textbox")).toBeEnabled();
+  await expect(page.getByText(/wakes it again/)).toBeVisible();
+
+  // And the message actually goes out: the stub answers, the draft clears.
+  await page.getByRole("textbox").fill("keep going with the API");
+  await page.getByRole("textbox").press("Enter");
+  await expect(page.getByRole("textbox")).toHaveValue("");
 });
 
 test("stopping the run from the header stops every agent", async ({ page }) => {

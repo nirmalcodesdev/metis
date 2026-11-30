@@ -106,7 +106,7 @@ export function Composer({
                 working
                   ? "Working — stop the agent to take over"
                   : disabled
-                    ? "This agent is not accepting messages"
+                    ? "Loading the scan…"
                     : "Message the agent…"
               }
               aria-label={`Message ${agentName}`}
@@ -150,8 +150,8 @@ export function Composer({
               : working
                 ? "The agent is working — stop it to send a new message."
                 : disabled
-                  ? (disabledReason ?? "The scan has finished — open a new scan to keep going.")
-                  : "A message to a waiting agent resumes it."}
+                  ? (disabledReason ?? "Loading the scan…")
+                  : "A message to a waiting or stopped agent wakes it again."}
           </p>
           {!locked && (
             <span className="hidden shrink-0 items-center gap-1.5 text-[10px] text-[var(--color-faint)] sm:flex">

@@ -169,9 +169,6 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
 
   const selectedAgent = agents.find((agent) => agent.id === selected);
   const waitingForUser = selectedAgent?.status === "waiting";
-  const selectedFinished = Boolean(
-    selectedAgent && ["completed", "stopped", "failed", "crashed"].includes(selectedAgent.status ?? "")
-  );
   const treeReadyForSend = Boolean(
     selectedAgent && ["starting", "running", "stopping"].includes(selectedAgent.status ?? "")
   );
@@ -478,12 +475,12 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
             agentName={names.get(selected) ?? (treeReady ? "Metis" : "connecting…")}
             agentStatus={selectedAgent?.status ?? run?.status}
             onSend={send}
-            disabled={booting || selectedFinished || (!active && !waitingForUser)}
-            disabledReason={
-              selectedFinished
-                ? "This agent has finished — pick another agent in the tree."
-                : undefined
-            }
+            // Only a *running* agent blocks the input (its own stop button takes
+            // over). A stopped or finished agent stays messageable: the worker
+            // queues the message and wakes it when it can, and answers with a
+            // command error when it cannot.
+            disabled={booting}
+            disabledReason={booting ? "Loading the scan…" : undefined}
             onStopAgent={treeReadyForSend ? () => void stopAgent() : undefined}
             stopDisabled={busy}
           />
