@@ -15,7 +15,9 @@ test("retention saves, survives a reload, and can be cleared", async ({ page }) 
   const panel = page.getByRole("region", { name: "Retention" });
   await expect(panel).toBeVisible();
 
-  await page.getByLabel("Keep finished runs (days)").fill("30");
+  const input = page.getByLabel("Keep finished runs (days)");
+  await expect(input).toBeEnabled();
+  await input.fill("30");
   // A controlled input: asserting the value proves React saw the change, so the
   // click cannot race the state update and save the previous value.
   await expect(page.getByLabel("Keep finished runs (days)")).toHaveValue("30");
@@ -36,7 +38,9 @@ test("purge with a live window removes nothing and says so", async ({ page }) =>
   await openSettings(page);
   const panel = page.getByRole("region", { name: "Retention" });
 
-  await page.getByLabel("Keep finished runs (days)").fill("365");
+  const input = page.getByLabel("Keep finished runs (days)");
+  await expect(input).toBeEnabled();
+  await input.fill("365");
   await expect(page.getByLabel("Keep finished runs (days)")).toHaveValue("365");
   await panel.getByRole("button", { name: "Save" }).click();
   await expect(panel.getByRole("status")).toContainText("365 days");

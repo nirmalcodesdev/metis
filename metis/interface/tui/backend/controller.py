@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 import math
+import time
 import webbrowser
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -495,8 +496,11 @@ class TuiController:
             raise RuntimeError("Agent coordinator is unavailable")
         if self.scan_loop is None or self.scan_loop.is_closed():
             raise RuntimeError("Scan loop is not ready")
+        if self.scan_state in {"stopped", "failed", "completed"}:
+            raise RuntimeError("The scan has finished; a message cannot restart it")
         self.live_view.record_user_message(agent_id, message)
         from metis.core.inputs import extract_duration_from_instructions
+
         parsed_sec = extract_duration_from_instructions(message)
         if parsed_sec is not None and parsed_sec > 0:
             if hasattr(self.coordinator, "set_hunt_duration"):

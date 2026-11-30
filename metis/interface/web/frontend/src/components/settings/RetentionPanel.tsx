@@ -8,6 +8,9 @@ export function RetentionPanel({ csrf }: { csrf: string }) {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // The panel is editable only once the stored window has landed, so a save
+  // cannot race the initial fetch and write back the empty default.
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
     fetchSettings()
@@ -17,7 +20,8 @@ export function RetentionPanel({ csrf }: { csrf: string }) {
       })
       .catch((exception: unknown) => {
         setError(exception instanceof Error ? exception.message : "Could not load settings.");
-      });
+      })
+      .finally(() => setLoaded(true));
   }, []);
 
   const save = async () => {
@@ -79,13 +83,14 @@ export function RetentionPanel({ csrf }: { csrf: string }) {
               placeholder="forever"
               value={days}
               onChange={(event) => setDays(event.target.value)}
+              disabled={!loaded || busy}
             />
           </div>
           <button
             type="button"
             className="btn !py-2 text-[12.5px]"
             onClick={() => void save()}
-            disabled={busy}
+            disabled={!loaded || busy}
           >
             Save
           </button>
@@ -93,7 +98,7 @@ export function RetentionPanel({ csrf }: { csrf: string }) {
             type="button"
             className="btn btn-ghost !py-2 text-[12.5px]"
             onClick={() => void purge()}
-            disabled={busy || !saved}
+            disabled={!loaded || busy || !saved}
             title={saved ? undefined : "Set a retention window first"}
           >
             <Eraser size={13} /> Purge now

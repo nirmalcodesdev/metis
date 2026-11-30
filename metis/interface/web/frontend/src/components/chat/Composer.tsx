@@ -23,6 +23,7 @@ export function Composer({
   agentStatus,
   disabled,
   disabledReason,
+  notice,
   onSend,
   onStopAgent,
   stopDisabled,
@@ -31,6 +32,8 @@ export function Composer({
   agentStatus?: string;
   disabled: boolean;
   disabledReason?: string;
+  /** A standing fact about the run (e.g. it has ended), shown while idle. */
+  notice?: string;
   onSend: (text: string) => Promise<void>;
   onStopAgent?: () => void;
   stopDisabled?: boolean;
@@ -151,7 +154,7 @@ export function Composer({
                 ? "The agent is working — stop it to send a new message."
                 : disabled
                   ? (disabledReason ?? "Loading the scan…")
-                  : "A message to a waiting or stopped agent wakes it again."}
+                  : (notice ?? "A message to a waiting or stopped agent wakes it again.")}
           </p>
           {!locked && (
             <span className="hidden shrink-0 items-center gap-1.5 text-[10px] text-[var(--color-faint)] sm:flex">

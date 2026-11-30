@@ -500,6 +500,11 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
             // command error when it cannot.
             disabled={booting}
             disabledReason={booting ? "Loading the scan…" : undefined}
+            notice={
+              !booting && !active
+                ? "This scan has ended — a message cannot restart it. Start a new scan."
+                : undefined
+            }
             onStopAgent={treeReadyForSend ? () => void stopAgent() : undefined}
             stopDisabled={busy}
           />

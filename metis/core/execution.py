@@ -274,52 +274,34 @@ async def run_agent_loop(
         request_log.reset_call_context(token)
 
 
-async def _run_agent_loop(
-    *,
+async def _run_first_cycle(
     agent: Any,
+    coordinator: AgentCoordinator,
+    agent_id: str,
+    *,
     initial_input: Any,
     run_config: RunConfig,
     context: dict[str, Any],
     max_turns: int,
-    coordinator: AgentCoordinator,
-    agent_id: str,
-    interactive: bool,
     session: Session | None,
-    start_parked: bool,
+    interactive: bool,
     event_sink: StreamEventSink | None,
     hooks: RunHooks[dict[str, Any]] | None,
 ) -> RunResultBase | None:
-    await coordinator.attach_runtime(
-        agent_id,
-        session=session,
-        interrupt_on_message=interactive,
-        resumable=interactive,
-    )
-    result: RunResultBase | None = None
+    """One lifecycle cycle, tolerating a user stop.
 
-    first_cycle_input = await _seed_and_prepare_first_input(
-        session, initial_input, start_parked=start_parked
-    )
-
-    budget_stopped = coordinator.budget_stopped
-    reserve_stopped = coordinator.reserve_stopped
-    if budget_stopped:
-        await coordinator.set_status(agent_id, "stopped")
-        raise BudgetExceededError("scan budget reached")
-    if reserve_stopped and context.get("parent_id") is not None:
-        await coordinator.set_status(agent_id, "stopped")
-        raise SubagentBudgetReservedError("scan reached the sub-agent budget reserve")
-
-    if reserve_stopped and start_parked and interactive and context.get("parent_id") is None:
-        await coordinator.send(agent_id, _reserve_notice(coordinator.root_finish_tool))
-
-    if not (start_parked and interactive):
+    ``agent.stop`` cancels the in-flight turn and marks the agent stopped. An
+    interactive agent then parks like any other pause, so the scan — and a
+    later "continue" message — survives; only shutdown or a hard cancel may
+    unwind the task itself.
+    """
+    try:
         with contextlib.suppress(BudgetPausedError):
-            result = await _run_until_lifecycle(
+            return await _run_until_lifecycle(
                 agent,
                 coordinator,
                 agent_id,
-                initial_input=first_cycle_input,
+                initial_input=initial_input,
                 run_config=run_config,
                 context=context,
                 max_turns=max_turns,
@@ -328,16 +310,56 @@ async def _run_agent_loop(
                 event_sink=event_sink,
                 hooks=hooks,
             )
+    except asyncio.CancelledError:
+        if (
+            not interactive
+            or coordinator.is_shutting_down
+            or coordinator.statuses.get(agent_id) != "stopped"
+        ):
+            raise
+        await coordinator.set_status(agent_id, "stopped")
+    return None
 
-    if not interactive:
-        return result
 
+async def _absorb_parked_stop(coordinator: AgentCoordinator, agent_id: str) -> bool:
+    """Swallow a stop cancellation for an agent that is parked.
+
+    ``agent.stop`` cancels the in-flight turn, and the SDK delivers that
+    cancellation to this task once the turn ends. An interactive agent parks
+    instead of dying, so the scan — and a later message — stay alive. Shutdown
+    and hard cancels still unwind (``False``).
+    """
+    if coordinator.is_shutting_down or await _agent_status(coordinator, agent_id) != "stopped":
+        return False
+    current = asyncio.current_task()
+    if current is not None:
+        current.uncancel()
+    await coordinator.set_status(agent_id, "stopped")
+    return True
+
+
+async def _park_interactive(
+    agent: Any,
+    coordinator: AgentCoordinator,
+    agent_id: str,
+    *,
+    result: RunResultBase | None,
+    run_config: RunConfig,
+    context: dict[str, Any],
+    max_turns: int,
+    session: Session | None,
+    event_sink: StreamEventSink | None,
+    hooks: RunHooks[dict[str, Any]] | None,
+) -> RunResultBase | None:
+    """Park an interactive agent between turns and handle wake-ups."""
     while True:
         timeout = await _plain_waiting_timeout(coordinator, agent_id)
         try:
             woke = await coordinator.wait_for_message(agent_id, timeout=timeout)
         except asyncio.CancelledError:
-            return result
+            if not await _absorb_parked_stop(coordinator, agent_id):
+                return result
+            continue
 
         if coordinator.budget_stopped:
             await coordinator.set_status(agent_id, "stopped")
@@ -390,6 +412,77 @@ async def _run_agent_loop(
                 event_sink=event_sink,
                 hooks=hooks,
             )
+
+
+async def _run_agent_loop(
+    *,
+    agent: Any,
+    initial_input: Any,
+    run_config: RunConfig,
+    context: dict[str, Any],
+    max_turns: int,
+    coordinator: AgentCoordinator,
+    agent_id: str,
+    interactive: bool,
+    session: Session | None,
+    start_parked: bool,
+    event_sink: StreamEventSink | None,
+    hooks: RunHooks[dict[str, Any]] | None,
+) -> RunResultBase | None:
+    await coordinator.attach_runtime(
+        agent_id,
+        session=session,
+        interrupt_on_message=interactive,
+        resumable=interactive,
+    )
+    result: RunResultBase | None = None
+
+    first_cycle_input = await _seed_and_prepare_first_input(
+        session, initial_input, start_parked=start_parked
+    )
+
+    budget_stopped = coordinator.budget_stopped
+    reserve_stopped = coordinator.reserve_stopped
+    if budget_stopped:
+        await coordinator.set_status(agent_id, "stopped")
+        raise BudgetExceededError("scan budget reached")
+    if reserve_stopped and context.get("parent_id") is not None:
+        await coordinator.set_status(agent_id, "stopped")
+        raise SubagentBudgetReservedError("scan reached the sub-agent budget reserve")
+
+    if reserve_stopped and start_parked and interactive and context.get("parent_id") is None:
+        await coordinator.send(agent_id, _reserve_notice(coordinator.root_finish_tool))
+
+    if not (start_parked and interactive):
+        result = await _run_first_cycle(
+            agent,
+            coordinator,
+            agent_id,
+            initial_input=first_cycle_input,
+            run_config=run_config,
+            context=context,
+            max_turns=max_turns,
+            session=session,
+            interactive=interactive,
+            event_sink=event_sink,
+            hooks=hooks,
+        )
+
+    if not interactive:
+        return result
+
+    return await _park_interactive(
+        agent,
+        coordinator,
+        agent_id,
+        result=result,
+        run_config=run_config,
+        context=context,
+        max_turns=max_turns,
+        session=session,
+        event_sink=event_sink,
+        hooks=hooks,
+    )
 
 
 async def spawn_child_agent(
