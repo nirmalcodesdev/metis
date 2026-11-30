@@ -406,3 +406,18 @@ def test_worker_command_honours_an_override(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.delenv("METIS_WEB_WORKER_COMMAND")
     assert _default_worker_command()[-1] == "--web-worker"
+
+
+def test_stopping_the_run_stops_every_agent(manager: RunManager) -> None:
+    """A stopped run cannot leave a live agent behind in the snapshot."""
+    run = manager.create(target="https://stopme.test", mode="quick")
+    _wait_for(lambda: manager.summary(run.id)["status"] == "running")
+    before = manager.snapshot(run.id)
+    assert [agent["status"] for agent in before["agents"]] == ["running"]
+
+    manager.stop(run.id)
+
+    after = manager.snapshot(run.id)
+    assert after["status"] == "stopped"
+    # The worker's last roster still said running; the run's ending governs it.
+    assert [agent["status"] for agent in after["agents"]] == ["stopped"]

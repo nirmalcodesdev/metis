@@ -35,7 +35,7 @@ function fixture(id: string) {
 async function stubRun(page: Page, id: string, delayMs = 0) {
   await page.route(new RegExp(`/api/runs/${id}(/.*)?$`), async (route) => {
     const path = new URL(route.request().url()).pathname;
-    if (path.endsWith("/command")) {
+    if (path.endsWith("/command") || path.endsWith("/stop")) {
       return route.fulfill({ json: { ok: true } });
     }
     if (path.endsWith("/stream")) {
@@ -148,6 +148,56 @@ test("the composer's red stop is the only stop while an agent works", async ({ p
   await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
   await expect(page.getByRole("textbox")).toBeDisabled();
   await expect(page.getByText(/This agent has finished/)).toBeVisible();
+});
+
+test("stopping the run from the header stops every agent", async ({ page }) => {
+  await signIn(page);
+  await stubRun(page, "demostop");
+  await page.goto("/runs/demostop", { waitUntil: "domcontentloaded" });
+
+  const narrow = (page.viewportSize()?.width ?? 0) < 768;
+  const treeScope = async () => {
+    if (!narrow) return page;
+    await page.getByRole("button", { name: "Browse agents" }).click();
+    return page.getByRole("dialog", { name: "Agents" });
+  };
+
+  const scope = await treeScope();
+  await expect(scope.locator('[data-status="running"]')).toHaveCount(2);
+  if (narrow) await page.keyboard.press("Escape");
+
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Stop run" }).click();
+
+  // Every *live* agent flips to stopped immediately; the one that already
+  // completed keeps its outcome.
+  const stopped = await treeScope();
+  await expect(stopped.locator('[data-status="stopped"]')).toHaveCount(3);
+  await expect(stopped.locator('[data-status="completed"]')).toHaveCount(1);
+  await expect(stopped.locator('[data-status="running"]')).toHaveCount(0);
+  await expect(stopped.locator('[data-status="waiting"]')).toHaveCount(0);
+});
+
+test("stopping the root agent stops its whole subtree", async ({ page }) => {
+  await signIn(page);
+  await stubRun(page, "demoroot");
+  await page.goto("/runs/demoroot", { waitUntil: "domcontentloaded" });
+
+  const narrow = (page.viewportSize()?.width ?? 0) < 768;
+  const composer = page.locator("footer").filter({ has: page.getByRole("textbox") });
+  await composer.getByRole("button", { name: "Stop coordinator" }).click();
+
+  // cancel_descendants_graceful stops the live subtree; the already-finished
+  // sibling keeps its completed badge.
+  if (narrow) {
+    await page.getByRole("button", { name: "Browse agents" }).click();
+    const sheet = page.getByRole("dialog", { name: "Agents" });
+    await expect(sheet.locator('[data-status="stopped"]')).toHaveCount(3);
+    await expect(sheet.locator('[data-status="completed"]')).toHaveCount(1);
+  } else {
+    await expect(page.locator('[data-status="stopped"]')).toHaveCount(3);
+    await expect(page.locator('[data-status="completed"]')).toHaveCount(1);
+  }
 });
 
 test("the rail and transcript show a loading state until the run arrives", async ({ page }) => {

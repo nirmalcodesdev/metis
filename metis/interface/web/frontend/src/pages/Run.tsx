@@ -191,16 +191,37 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
     }
   };
 
+  /** An agent plus every descendant — what the worker cancels when stopped. */
+  const subtreeOf = (rootId: string): string[] => {
+    const ids = new Set([rootId]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const agent of rawAgents) {
+        const parent = agent.parent_id ?? "";
+        if (parent && ids.has(parent) && !ids.has(agent.id)) {
+          ids.add(agent.id);
+          grew = true;
+        }
+      }
+    }
+    return [...ids];
+  };
+
   const stopAgent = async (agentId = selected) => {
-    if (!agentId || stopping.has(agentId)) return;
+    if (!agentId) return;
+    // The worker stops the whole subtree (cancel_descendants_graceful), so the
+    // rail reflects that immediately: a stopped root means every agent stopped.
+    const ids = subtreeOf(agentId).filter((id) => !stopping.has(id));
+    if (ids.length === 0) return;
     setError(null);
-    setStopping((previous) => new Set(previous).add(agentId));
+    setStopping((previous) => new Set([...previous, ...ids]));
     try {
       await sendCommand(me.csrf, runId, "agent.stop", { agent_id: agentId });
     } catch (exception) {
       setStopping((previous) => {
         const next = new Set(previous);
-        next.delete(agentId);
+        for (const id of ids) next.delete(id);
         return next;
       });
       setError(exception instanceof Error ? exception.message : "The agent did not stop.");
@@ -209,10 +230,16 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
 
   const stopEverything = async () => {
     if (!window.confirm("Stop this scan? Running agents are cancelled.")) return;
+    const live = rawAgents
+      .filter((agent) => ACTIVE.includes(agent.status ?? ""))
+      .map((agent) => agent.id);
+    const previous = stopping;
+    if (live.length > 0) setStopping(new Set([...stopping, ...live]));
     setBusy(true);
     try {
       await stopRun(me.csrf, runId);
     } catch (exception) {
+      setStopping(previous);
       setError(exception instanceof Error ? exception.message : "The scan did not stop.");
     } finally {
       setBusy(false);

@@ -34,6 +34,9 @@ if TYPE_CHECKING:
 
 _ACTIVE = frozenset({"starting", "running"})
 _TERMINAL = frozenset({"completed", "failed", "stopped"})
+# Agent states the worker can still be running in; a terminal run cannot leave
+# any of these behind, so they are projected onto the run's own ending.
+_LIVE_AGENTS = frozenset({"starting", "running", "waiting", "budget_paused"})
 _READY_POLL = 0.1
 _STOP_GRACE = 8.0
 
@@ -248,6 +251,16 @@ class RunManager:
         scan_state = snapshot.state.get("scan_state")
         if run.status == "running" and scan_state in {"stopped", "failed", "completed"}:
             record["status"] = scan_state
+        # Stopping the run kills the worker, so its last agent roster is a photo
+        # taken before the stop: agents still claim to be running. The run's own
+        # ending governs them — a stopped run has no live agents.
+        if record["status"] in {"stopped", "failed"}:
+            record["agents"] = [
+                {**agent, "status": "stopped"}
+                if str(agent.get("status", "")) in _LIVE_AGENTS
+                else agent
+                for agent in record.get("agents", [])
+            ]
         return record
 
     def event_history(self, run_id: str, before: int, *, limit: int = 200) -> dict[str, Any]:
