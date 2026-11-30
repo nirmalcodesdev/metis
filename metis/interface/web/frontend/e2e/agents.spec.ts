@@ -21,7 +21,13 @@ function fixture(id: string) {
     budget: null,
     created_at: at(120),
     duration: "2h",
-    usage: { cost: 0.42 },
+    usage: {
+      cost: 0.42,
+      requests: 218,
+      input_tokens: 23921983,
+      output_tokens: 107871,
+      total_tokens: 24029854,
+    },
     vulnerabilities: [],
     agents: [
       { id: "root", name: "coordinator", parent_id: null, status: "running", created_at: at(118), updated_at: at(2) },
@@ -70,6 +76,7 @@ test("nested agents render as an indented tree rooted at the initial agent", asy
   // The requested window is shown and counts down as HH:MM:SS.
   const header = page.locator("header").first();
   await expect(header).toContainText("window 2h");
+  await expect(header).toContainText("24M tokens");
   await expect(header).toContainText(/\d{2}:\d{2}:\d{2} left/);
 
   // The block counter that used to sit beside the agent path is gone.

@@ -41,6 +41,19 @@ export function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+/** Compact token count: 950, 9.6k, 224k, 2.2M, 24M. */
+export function tokens(value: number | undefined): string {
+  const amount = value ?? 0;
+  if (amount <= 0) return "0";
+  if (amount < 1000) return String(Math.round(amount));
+  if (amount < 1_000_000) {
+    const thousands = amount / 1000;
+    return `${thousands < 10 ? thousands.toFixed(1) : Math.round(thousands)}k`;
+  }
+  const millions = amount / 1_000_000;
+  return `${millions < 10 ? millions.toFixed(1) : Math.round(millions)}M`;
+}
+
 /** Parse a window ("2h", "90m", "1h 30m") into seconds; null when absent. */
 export function parseWindow(value: string | null | undefined): number | null {
   if (!value) return null;

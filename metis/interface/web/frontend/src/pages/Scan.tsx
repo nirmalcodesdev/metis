@@ -4,7 +4,7 @@ import { fetchProfiles, fetchRuns, type Me, type Profile, type Run } from "../ap
 import { LaunchDialog } from "../components/LaunchDialog";
 import { Shell } from "../shell/Shell";
 import { EmptyState, SectionHeader, SeverityChip, StatusChip } from "../ui/kit";
-import { ago, money, plural } from "../lib/format";
+import { ago, money, plural, tokens } from "../lib/format";
 
 const STATUS_FILTERS = [
   { value: "all", label: "All" },
@@ -52,7 +52,7 @@ function ScanRow({ run }: { run: Run }) {
       href={`/runs/${run.id}`}
       className="group block border-b border-[var(--color-line)] px-3 py-3 transition-colors duration-120 last:border-b-0 hover:bg-white/[0.035]"
     >
-      <div className="grid gap-1.5 sm:grid-cols-[minmax(0,1fr)_7rem_minmax(9rem,1.1fr)_4.5rem_5.5rem] sm:items-center sm:gap-3">
+      <div className="grid gap-1.5 sm:grid-cols-[minmax(0,1fr)_7rem_minmax(9rem,1.1fr)_4.5rem_4.5rem_5.5rem] sm:items-center sm:gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2 sm:hidden">
             <span className="truncate font-mono text-[12.5px] text-[var(--color-ink)]">{run.target}</span>
@@ -80,20 +80,26 @@ function ScanRow({ run }: { run: Run }) {
         <span className="tabular hidden text-right text-[12px] text-[var(--color-muted)] sm:block">
           {money(run.usage?.cost)}
         </span>
+        <span className="tabular hidden text-right text-[12px] text-[var(--color-muted)] sm:block">
+          {tokens(run.usage?.total_tokens)}
+        </span>
         <span
           className="tabular hidden text-right text-[11.5px] text-[var(--color-faint)] sm:block"
           title={run.created_at}
         >
           {ago(run.created_at)} ago
         </span>
-        {findings > 0 && (
-          <span className="sm:hidden">
-            <span className="tabular text-[11.5px] text-amber-200">{findings} findings</span>
-            <span className="ml-2 tabular text-[11.5px] text-[var(--color-faint)]">
-              {money(run.usage?.cost)}
-            </span>
+        <span className="sm:hidden">
+          {findings > 0 && (
+            <span className="tabular text-[11.5px] text-amber-200">{findings} findings · </span>
+          )}
+          <span className="tabular text-[11.5px] text-[var(--color-faint)]">
+            {money(run.usage?.cost)}
           </span>
-        )}
+          <span className="ml-2 tabular text-[11.5px] text-[var(--color-faint)]">
+            {tokens(run.usage?.total_tokens)} tokens
+          </span>
+        </span>
       </div>
     </a>
   );
@@ -138,6 +144,7 @@ export default function Scan({ me }: { me: Me }) {
   });
   const withFindings = runs.filter((run) => (run.vulnerabilities?.length ?? 0) > 0).length;
   const spend = runs.reduce((total, run) => total + (run.usage?.cost ?? 0), 0);
+  const totalTokens = runs.reduce((total, run) => total + (run.usage?.total_tokens ?? 0), 0);
   const counts = {
     all: runs.length,
     active: runs.filter((run) => isActive(run.status)).length,
@@ -150,7 +157,7 @@ export default function Scan({ me }: { me: Me }) {
       me={me}
       active="scan"
       title="Scans"
-      subtitle={`${plural(runs.length, "scan")} · ${plural(withFindings, "scan")} with findings · ${money(spend)} spent`}
+      subtitle={`${plural(runs.length, "scan")} · ${plural(withFindings, "scan")} with findings · ${money(spend)} spent · ${tokens(totalTokens)} tokens`}
       actions={
         <button
           type="button"
@@ -219,12 +226,13 @@ export default function Scan({ me }: { me: Me }) {
             <div>
               <div
                 aria-hidden
-                className="hidden grid-cols-[minmax(0,1fr)_7rem_minmax(9rem,1.1fr)_4.5rem_5.5rem] gap-3 border-b border-[var(--color-line)] px-3 py-1.5 text-[10.5px] uppercase tracking-[0.07em] text-[var(--color-faint)] sm:grid"
+                className="hidden grid-cols-[minmax(0,1fr)_7rem_minmax(9rem,1.1fr)_4.5rem_4.5rem_5.5rem] gap-3 border-b border-[var(--color-line)] px-3 py-1.5 text-[10.5px] uppercase tracking-[0.07em] text-[var(--color-faint)] sm:grid"
               >
                 <span>Target</span>
                 <span>Status</span>
                 <span>Findings</span>
                 <span className="text-right">Cost</span>
+                <span className="text-right">Tokens</span>
                 <span className="text-right">Started</span>
               </div>
               {shown.map((run) => (

@@ -62,7 +62,13 @@ export interface Run {
   budget: number | null;
   created_at: string;
   scan_state?: string | null;
-  usage?: { cost?: number };
+  usage?: {
+    cost?: number;
+    requests?: number;
+    input_tokens?: number;
+    output_tokens?: number;
+    total_tokens?: number;
+  };
   error?: string | null;
   agents?: Agent[];
   vulnerabilities?: { id: string; agent_id?: string; severity?: string; title?: string }[];

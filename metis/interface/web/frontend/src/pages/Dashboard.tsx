@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Activity, ArrowRight, Radar, ShieldAlert, Wallet } from "lucide-react";
+import { Activity, ArrowRight, Hash, Radar, ShieldAlert, Wallet } from "lucide-react";
 import {
   fetchFindings,
   fetchProfiles,
@@ -12,7 +12,7 @@ import {
 import { LaunchDialog } from "../components/LaunchDialog";
 import { Shell } from "../shell/Shell";
 import { EmptyState, SEVERITIES, SectionHeader, SeverityChip, StatCard, StatusChip } from "../ui/kit";
-import { ago, money, plural } from "../lib/format";
+import { ago, money, plural, tokens } from "../lib/format";
 
 function ScanRow({ run }: { run: Run }) {
   const findings = run.vulnerabilities?.length ?? 0;
@@ -92,6 +92,9 @@ export default function Dashboard({ me }: { me: Me }) {
   const active = runs.filter((run) => run.status === "running" || run.status === "starting");
   const failed = runs.filter((run) => run.status === "failed");
   const spend = runs.reduce((total, run) => total + (run.usage?.cost ?? 0), 0);
+  const totalTokens = runs.reduce((total, run) => total + (run.usage?.total_tokens ?? 0), 0);
+  const inputTokens = runs.reduce((total, run) => total + (run.usage?.input_tokens ?? 0), 0);
+  const outputTokens = runs.reduce((total, run) => total + (run.usage?.output_tokens ?? 0), 0);
   const completed = runs.filter((run) => run.status === "completed").length;
   const finished = completed + failed.length;
   const successRate = finished === 0 ? null : Math.round((completed / finished) * 100);
@@ -128,7 +131,7 @@ export default function Dashboard({ me }: { me: Me }) {
           </p>
         )}
 
-        <section aria-label="Summary" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <section aria-label="Summary" className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
           <StatCard
             label="Scans"
             value={runs.length}
@@ -169,6 +172,16 @@ export default function Dashboard({ me }: { me: Me }) {
             value={money(spend)}
             icon={<Wallet size={13} />}
             hint={spend === 0 ? "No billable usage yet" : `Across ${plural(runs.length, "scan")}`}
+          />
+          <StatCard
+            label="Tokens"
+            value={tokens(totalTokens)}
+            icon={<Hash size={13} />}
+            hint={
+              totalTokens === 0
+                ? "No LLM usage yet"
+                : `${tokens(inputTokens)} in · ${tokens(outputTokens)} out`
+            }
           />
           <StatCard
             label="Success rate"

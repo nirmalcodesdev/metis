@@ -19,7 +19,7 @@ import { ReportDialog } from "../components/ReportDialog";
 import type { ReportRecord } from "../components/chat/ToolResult";
 import { Dialog } from "../ui/Dialog";
 import { EmptyState, SeverityChip, StatusChip } from "../ui/kit";
-import { elapsed, money, countdown, remainingWindow } from "../lib/format";
+import { elapsed, money, countdown, remainingWindow, tokens } from "../lib/format";
 
 type Finding = Record<string, unknown>;
 
@@ -310,6 +310,12 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
               )}
               <span aria-hidden>·</span>
               <span className="tabular">{money(run?.usage?.cost)}</span>
+              {run?.usage?.total_tokens ? (
+                <>
+                  <span aria-hidden>·</span>
+                  <span className="tabular">{tokens(run.usage.total_tokens)} tokens</span>
+                </>
+              ) : null}
               <span aria-hidden>·</span>
               <span>{treeReady ? `${agents.length} agent${agents.length === 1 ? "" : "s"}` : "connecting…"}</span>
               <span aria-hidden>·</span>
