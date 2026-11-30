@@ -1,0 +1,126 @@
+import { expect, test, type Page } from "@playwright/test";
+
+import { signIn } from "./helpers";
+
+/**
+ * The agent rail is a real tree, not a flat list: the worker reports a parent
+ * for every agent, and a subagent may spawn workers of its own. These specs
+ * stub the run endpoints so the hierarchy (root → child → grandchild) is
+ * deterministic and testable without a live LLM scan.
+ */
+
+const now = Date.now();
+const at = (secondsAgo: number) => new Date(now - secondsAgo * 1000).toISOString();
+
+function fixture(id: string) {
+  return {
+    id,
+    target: "https://nested.example.com",
+    status: "running",
+    mode: "deep",
+    budget: null,
+    created_at: at(120),
+    duration: "2h",
+    usage: { cost: 0.42 },
+    vulnerabilities: [],
+    agents: [
+      { id: "root", name: "coordinator", parent_id: null, status: "running", created_at: at(118), updated_at: at(2) },
+      { id: "web", name: "web-app", parent_id: "root", status: "running", created_at: at(100), updated_at: at(4) },
+      { id: "sqli", name: "sqlmap-worker", parent_id: "web", status: "waiting", created_at: at(70), updated_at: at(6) },
+      { id: "api", name: "api-tester", parent_id: "root", status: "completed", created_at: at(90), updated_at: at(30) },
+    ],
+  };
+}
+
+async function stubRun(page: Page, id: string, delayMs = 0) {
+  await page.route(new RegExp(`/api/runs/${id}(/.*)?$`), async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/stream")) {
+      return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
+    }
+    if (path.endsWith("/events")) {
+      return route.fulfill({ json: { events: [], before: 0, total: 0 } });
+    }
+    if (path.endsWith(`/api/runs/${id}`)) {
+      if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      return route.fulfill({ json: fixture(id) });
+    }
+    return route.fulfill({ status: 404, json: { error: "not_found" } });
+  });
+}
+
+test("nested agents render as an indented tree rooted at the initial agent", async ({ page }) => {
+  await signIn(page);
+  await stubRun(page, "demonested");
+  await page.goto("/runs/demonested", { waitUntil: "domcontentloaded" });
+
+  // Narrow viewports keep the same tree inside a sheet.
+  const narrow = (page.viewportSize()?.width ?? 0) < 768;
+  if (narrow) await page.getByRole("button", { name: "Browse agents" }).click();
+  const scope = narrow ? page.getByRole("dialog", { name: "Agents" }) : page;
+  const tree = scope.getByRole("tree", { name: "Agents" });
+  const row = (id: string) => scope.locator(`[data-agent-row="${id}"]`);
+
+  await expect(tree).toBeVisible();
+  await expect(scope.getByRole("treeitem")).toHaveCount(4);
+
+  // The hierarchy is real: root at level 1, a child at 2, a grandchild at 3.
+  await expect(row("root")).toHaveAttribute("aria-level", "1");
+  await expect(row("web")).toHaveAttribute("aria-level", "2");
+  await expect(row("sqli")).toHaveAttribute("aria-level", "3");
+  await expect(row("api")).toHaveAttribute("aria-level", "2");
+
+  // The root is the default selection; there is no "All agents" pseudo-row.
+  await expect(row("root")).toHaveAttribute("aria-selected", "true");
+  await expect(row("sqli")).toHaveAttribute("aria-selected", "false");
+  await expect(scope.getByText("All agents")).toHaveCount(0);
+
+  // Collapsing the root hides the whole subtree, then restores it.
+  await scope.getByRole("button", { name: "Collapse coordinator" }).click();
+  await expect(scope.getByRole("treeitem")).toHaveCount(1);
+  await scope.getByRole("button", { name: "Expand coordinator" }).click();
+  await expect(scope.getByRole("treeitem")).toHaveCount(4);
+
+  // Keyboard: roving focus with arrows, Left collapses the focused parent.
+  await row("root").focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(row("web")).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect(row("sqli")).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(row("web")).toBeFocused();
+  // A second Left on the open parent closes it, hiding the grandchild.
+  await page.keyboard.press("ArrowLeft");
+  await expect(scope.getByRole("treeitem")).toHaveCount(3);
+
+  // Selecting the grandchild updates the breadcrumb path (the sheet closes on
+  // narrow viewports, which is why the path — not the row — is asserted after).
+  await scope.getByRole("button", { name: "Expand web-app" }).click();
+  await row("sqli").click();
+  if (!narrow) await expect(row("sqli")).toHaveAttribute("aria-selected", "true");
+  const path = page.getByRole("navigation", { name: "Agent path" });
+  await expect(path).toContainText("coordinator");
+  await expect(path).toContainText("web-app");
+  await expect(path).toContainText("sqlmap-worker");
+});
+
+test("the rail and transcript show a loading state until the run arrives", async ({ page }) => {
+  await signIn(page);
+  await stubRun(page, "demoloading", 1500);
+  await page.goto("/runs/demoloading", { waitUntil: "domcontentloaded" });
+
+  await expect(page.getByRole("status", { name: "Loading transcript" })).toBeVisible();
+  await expect(page.getByRole("tree")).toHaveCount(0);
+  // Nothing agent-shaped is rendered while the run record is in flight.
+  await expect(page.getByText("Agents", { exact: true })).toHaveCount(0);
+
+  const narrow = (page.viewportSize()?.width ?? 0) < 768;
+  if (narrow) {
+    await expect(page.getByRole("button", { name: "Browse agents" })).toBeVisible({
+      timeout: 8000,
+    });
+  } else {
+    await expect(page.getByRole("tree", { name: "Agents" })).toBeVisible({ timeout: 8000 });
+  }
+  await expect(page.getByRole("status", { name: "Loading transcript" })).toHaveCount(0);
+});

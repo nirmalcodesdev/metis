@@ -387,3 +387,22 @@ def test_removing_a_run_forgets_its_record(tmp_path: Path) -> None:
         assert again.summaries() == []
     finally:
         again.shutdown()
+
+
+def test_worker_command_honours_an_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The e2e gate and custom deploys can replace the worker command line."""
+    monkeypatch.setenv(
+        "METIS_WEB_WORKER_COMMAND",
+        'uv run --no-sync python "C:/Program Files/metis/stub worker.py"',
+    )
+    # The quoted path stays one token on every platform.
+    assert _default_worker_command() == [
+        "uv",
+        "run",
+        "--no-sync",
+        "python",
+        "C:/Program Files/metis/stub worker.py",
+    ]
+
+    monkeypatch.delenv("METIS_WEB_WORKER_COMMAND")
+    assert _default_worker_command()[-1] == "--web-worker"

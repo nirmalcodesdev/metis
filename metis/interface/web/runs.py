@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
@@ -74,13 +75,36 @@ class Run:
     usage: dict[str, Any] = field(default_factory=dict)
 
 
+def _split_worker_command(raw: str) -> list[str]:
+    """Parse the override, keeping Windows backslashes intact.
+
+    POSIX shlex treats ``\\`` as an escape, which would mangle ``E:\\Metis\\...``.
+    On Windows we split without expansion and then unwrap one layer of quotes,
+    so a path containing spaces still arrives as a single token.
+    """
+    tokens = shlex.split(raw, posix=os.name != "nt")
+    if os.name == "nt":
+        tokens = [
+            token[1:-1] if len(token) >= 2 and token[0] == token[-1] == '"' else token
+            for token in tokens
+        ]
+    return tokens
+
+
 def _default_worker_command() -> list[str]:
-    """The real worker entry point.
+    """The real worker entry point, overridable for tests and custom deploys.
 
     ``--web-worker`` is what makes metis serve protocol v3 on a socket instead of
     running the headless CLI. Without it the gateway spawns an ordinary scan that
     never writes a ready file, and every run stalls until the ready timeout.
+
+    ``METIS_WEB_WORKER_COMMAND`` replaces the whole command line; the gateway's
+    per-run flags are appended to it. The e2e gate points it at a stub worker so
+    a suite that starts a dozen runs does not spawn a dozen full interpreters.
     """
+    override = os.environ.get("METIS_WEB_WORKER_COMMAND", "").strip()
+    if override:
+        return _split_worker_command(override)
     if getattr(sys, "frozen", False):
         return [sys.executable, "--web-worker"]
     return [
@@ -225,6 +249,7 @@ class RunManager:
         if run.status == "running" and scan_state in {"stopped", "failed", "completed"}:
             record["status"] = scan_state
         return record
+
     def event_history(self, run_id: str, before: int, *, limit: int = 200) -> dict[str, Any]:
         """Back-pagination for the transcript: older events, plus the run total.
 

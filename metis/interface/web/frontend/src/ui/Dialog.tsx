@@ -27,6 +27,11 @@ export function Dialog({
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const restore = useRef<HTMLElement | null>(null);
+  // The caller passes a fresh onClose every render; keeping it in a ref keeps
+  // this effect keyed on `open` alone. Otherwise every re-render would restore
+  // focus to the opener and re-seed it, yanking focus out of the dialog.
+  const close = useRef(onClose);
+  close.current = onClose;
 
   useEffect(() => {
     if (!open) return;
@@ -38,7 +43,7 @@ export function Dialog({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        onClose();
+        close.current();
         return;
       }
       if (event.key !== "Tab" || !node) return;
@@ -70,7 +75,7 @@ export function Dialog({
       document.body.style.overflow = previousOverflow;
       restore.current?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 

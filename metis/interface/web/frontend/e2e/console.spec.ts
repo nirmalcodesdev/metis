@@ -40,7 +40,7 @@ test("starts a scan and opens its chat console", async ({ page }) => {
   await expect(page.getByText("To", { exact: true })).toBeVisible();
 });
 
-test("reaches the agent tree at any width", async ({ page }) => {
+test("reaches the run console at any width", async ({ page }) => {
   const target = `https://tree-${Date.now()}.example.com`;
   await signIn(page);
   await page.locator('a[href^="/scan"]:visible').first().click();
@@ -48,17 +48,12 @@ test("reaches the agent tree at any width", async ({ page }) => {
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page).toHaveURL(/\/runs\/[0-9a-f]+$/, { timeout: 15_000 });
 
-  const tree = page.getByLabel("Agent tree");
-  const narrow = (page.viewportSize()?.width ?? 0) < 768;
-  if (narrow) {
-    // Narrow viewports get a chip row instead of the rail.
-    const filter = page.getByRole("group", { name: "Agent filter" });
-    await expect(filter).toBeVisible();
-    await expect(filter.getByRole("button").first()).toBeVisible();
-  } else {
-    await expect(tree).toBeVisible();
-  }
+  // The console is one surface at every width: no native pickers, a composer,
+  // and the agent path strip (the tree itself is covered by agents.spec.ts,
+  // which stubs agents because a real worker needs Docker and an LLM key).
   await expect(page.locator("select")).toHaveCount(0);
+  await expect(page.getByRole("textbox")).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Agent path" })).toBeVisible();
 });
 
 test("survives a reload on a deep run URL", async ({ page }) => {

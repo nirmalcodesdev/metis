@@ -11,6 +11,9 @@ export interface Agent {
   name?: string;
   parent_id?: string | null;
   status?: string;
+  created_at?: string;
+  updated_at?: string;
+  error_message?: string | null;
 }
 
 export interface RunEvent {

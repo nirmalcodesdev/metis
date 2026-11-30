@@ -14,6 +14,7 @@ export function Transcript({
   names,
   live,
   waitingForUser,
+  loading,
   total,
   loaded,
   hasEarlier,
@@ -26,6 +27,8 @@ export function Transcript({
   names: Map<string, string>;
   live: boolean;
   waitingForUser: boolean;
+  /** The run record has not landed yet: show a placeholder, never a half-state. */
+  loading?: boolean;
   total: number;
   /** Blocks held in memory; the label is honest even when an agent filter is on. */
   loaded: number;
@@ -84,6 +87,32 @@ export function Transcript({
     setPinned(atBottom);
     if (atBottom) setUnread(0);
   };
+
+  if (loading) {
+    return (
+      <div
+        className="min-h-0 flex-1 overflow-hidden"
+        aria-busy="true"
+        role="status"
+        aria-label="Loading transcript"
+      >
+        <span className="sr-only">Loading the scan transcript…</span>
+        <div className="mx-auto w-full max-w-[820px] space-y-6 px-4 py-6 sm:px-6" aria-hidden>
+          {[0, 1, 2].map((row) => (
+            <div
+              key={row}
+              className="animate-pulse space-y-2 motion-reduce:animate-none"
+              style={{ animationDelay: `${row * 120}ms` }}
+            >
+              <div className="h-2.5 w-24 rounded-full bg-white/[0.07]" />
+              <div className="h-2.5 w-full max-w-[520px] rounded-full bg-white/[0.05]" />
+              <div className="h-2.5 w-4/5 max-w-[420px] rounded-full bg-white/[0.035]" />
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   if (blocks.length === 0) {
     return (

@@ -3,14 +3,15 @@ import {
   AlertTriangle,
   ArrowLeft,
   Download,
+  ListTree,
   Monitor,
   ShieldAlert,
   Square,
   Trash2,
-  Users,
 } from "lucide-react";
 import { deleteRun, sendCommand, stopRun, type Me } from "../api";
 import { useRunStream } from "../hooks/useRunStream";
+import { AgentTree, agentPath } from "../components/chat/AgentTree";
 import { BrowserPanel } from "../components/chat/BrowserPanel";
 import { Composer } from "../components/chat/Composer";
 import { Transcript } from "../components/chat/Transcript";
@@ -21,6 +22,8 @@ import { EmptyState, SeverityChip, StatusChip } from "../ui/kit";
 import { elapsed, money } from "../lib/format";
 
 type Finding = Record<string, unknown>;
+
+const ACTIVE = ["starting", "running", "waiting", "budget_paused"];
 
 function asText(value: unknown): string {
   return typeof value === "string" ? value : value === undefined || value === null ? "" : String(value);
@@ -71,7 +74,8 @@ function FindingsList({
 
 export default function RunPage({ me, runId }: { me: Me; runId: string }) {
   const { run, blocks, live, total, hasEarlier, loadEarlier, loadingEarlier } = useRunStream(runId);
-  const [selected, setSelected] = useState<string>("*");
+  const [selected, setSelected] = useState("");
+  const [treeOpen, setTreeOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<ReportRecord | null>(null);
@@ -81,8 +85,13 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
 
   const agents = run?.agents ?? [];
   const rootId = agents.find((agent) => !agent.parent_id)?.id ?? agents[0]?.id ?? "";
+  const treeReady = agents.length > 0;
   const status = run?.status ?? "loading";
-  const active = ["starting", "running", "waiting"].includes(status);
+  const active = ACTIVE.includes(status);
+  // Until the run record and the first transcript page land, the console shows
+  // a loading state — no half-built tree, no empty rail.
+  const booting = !run || (agents.length === 0 && blocks.length === 0 && active);
+
   const findings = (run?.vulnerabilities ?? []) as Finding[];
   const severity = findings.reduce<Record<string, number>>((counts, finding) => {
     const level = asText(finding.severity).toLowerCase() || "info";
@@ -90,37 +99,53 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
     return counts;
   }, {});
 
-  // A 1s clock so the elapsed timer ticks even when no event arrives.
+  // A 1s clock so the elapsed timer and live agent lifetimes tick even when no
+  // event arrives.
   useEffect(() => {
     if (!active) return;
     const timer = window.setInterval(() => setClock(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [active, clock]);
 
+  // The root agent is the run's entry point: it is what the console selects
+  // until the operator picks another node, and where the selection returns when
+  // the chosen agent disappears.
   useEffect(() => {
-    if (selected === "*") return;
-    if (agents.length > 0 && !agents.some((agent) => agent.id === selected)) setSelected("*");
-  }, [agents, selected]);
+    if (agents.length === 0) return;
+    if (!agents.some((agent) => agent.id === selected)) setSelected(rootId);
+  }, [agents, selected, rootId]);
 
   const names = useMemo(
     () => new Map(agents.map((agent) => [agent.id, agent.name ?? agent.id])),
     [agents]
   );
+  const counts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const block of blocks) {
+      if (!block.agentId) continue;
+      map.set(block.agentId, (map.get(block.agentId) ?? 0) + 1);
+    }
+    return map;
+  }, [blocks]);
 
   const visible = useMemo(
     () =>
-      selected === "*" ? blocks : blocks.filter((block) => !block.agentId || block.agentId === selected),
+      selected
+        ? blocks.filter((block) => !block.agentId || block.agentId === selected)
+        : blocks,
     [blocks, selected]
   );
 
   const selectedAgent = agents.find((agent) => agent.id === selected);
   const waitingForUser = selectedAgent?.status === "waiting";
+  const path = selected ? agentPath(agents, selected) : [];
+  const runningCount = agents.filter((agent) => ACTIVE.includes(agent.status ?? "")).length;
 
   const send = async (text: string) => {
     setError(null);
     try {
       await sendCommand(me.csrf, runId, "agent.send_message", {
-        agent_id: selected === "*" ? rootId : selected,
+        agent_id: selected || rootId,
         message: text,
       });
     } catch (exception) {
@@ -129,12 +154,12 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
     }
   };
 
-  const stopAgent = async () => {
-    if (selected === "*") return;
+  const stopAgent = async (agentId = selected) => {
+    if (!agentId) return;
     setBusy(true);
     setError(null);
     try {
-      await sendCommand(me.csrf, runId, "agent.stop", { agent_id: selected });
+      await sendCommand(me.csrf, runId, "agent.stop", { agent_id: agentId });
     } catch (exception) {
       setError(exception instanceof Error ? exception.message : "The agent did not stop.");
     } finally {
@@ -165,6 +190,20 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
       setBusy(false);
     }
   };
+
+  const tree = (
+    <AgentTree
+      agents={agents}
+      selected={selected}
+      onSelect={(id) => {
+        setSelected(id);
+        setTreeOpen(false);
+      }}
+      onStop={(id) => void stopAgent(id)}
+      counts={counts}
+      now={clock || Date.now()}
+    />
+  );
 
   return (
     <div className="flex h-screen flex-col bg-[var(--color-canvas)]">
@@ -197,9 +236,7 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
               <span aria-hidden>·</span>
               <span className="tabular">{money(run?.usage?.cost)}</span>
               <span aria-hidden>·</span>
-              <span>
-                {agents.length} agent{agents.length === 1 ? "" : "s"}
-              </span>
+              <span>{treeReady ? `${agents.length} agent${agents.length === 1 ? "" : "s"}` : "connecting…"}</span>
               <span aria-hidden>·</span>
               <span className={live ? "text-emerald-400" : ""}>
                 {live ? "live" : status === "loading" ? "…" : "idle"}
@@ -292,137 +329,60 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
       <div className="flex min-h-0 flex-1">
         <aside
           aria-label="Agent tree"
-          className="hidden w-[13.5rem] shrink-0 flex-col overflow-y-auto border-r border-[var(--color-line)] bg-[var(--color-panel)]/30 md:flex"
+          className="hidden w-[13.5rem] shrink-0 flex-col overflow-hidden border-r border-[var(--color-line)] bg-[var(--color-panel)]/30 md:flex"
         >
-          <div className="flex items-center justify-between px-2.5 pb-1 pt-2.5">
-            <span className="label">Agents</span>
-            <span className="tabular font-mono text-[10px] text-[var(--color-faint)]">{agents.length}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setSelected("*")}
-            aria-pressed={selected === "*"}
-            className={`flex h-8 items-center gap-2 rounded-md px-2.5 text-[12px] transition-colors duration-120 ${
-              selected === "*"
-                ? "bg-[var(--color-raised)] text-[var(--color-ink)]"
-                : "text-[var(--color-muted)] hover:bg-[var(--color-raised)]/60 hover:text-[var(--color-ink)]"
-            }`}
-          >
-            <Users size={13} aria-hidden className="text-[var(--color-faint)]" />
-            All agents
-            <span className="tabular ml-auto font-mono text-[10px] text-[var(--color-faint)]">
-              {blocks.length}
-            </span>
-          </button>
-          <ul className="mt-0.5 space-y-0.5 px-1">
-            {agents.map((agent) => {
-              const count = blocks.filter((block) => block.agentId === agent.id).length;
-              const current = selected === agent.id;
-              return (
-                <li key={agent.id} className="flex items-center gap-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setSelected(agent.id)}
-                    aria-pressed={current}
-                    className={`flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 text-[12px] transition-colors duration-120 ${
-                      current
-                        ? "bg-[var(--color-raised)] text-[var(--color-ink)]"
-                        : "text-[var(--color-muted)] hover:bg-[var(--color-raised)]/60 hover:text-[var(--color-ink)]"
-                    }`}
-                  >
-                    <span
-                      aria-hidden
-                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                        agent.status === "running"
-                          ? "bg-emerald-400"
-                          : agent.status === "waiting"
-                            ? "animate-pulse bg-amber-300"
-                            : agent.status === "failed"
-                              ? "bg-red-400"
-                              : "bg-[var(--color-faint)]"
-                      }`}
-                    />
-                    <span className="min-w-0 flex-1 truncate">{agent.name ?? agent.id}</span>
-                    {count > 0 && (
-                      <span className="tabular font-mono text-[10px] text-[var(--color-faint)]">
-                        {count}
-                      </span>
-                    )}
-                  </button>
-                  {["running", "starting", "waiting"].includes(agent.status ?? "") && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelected(agent.id);
-                        void sendCommand(me.csrf, runId, "agent.stop", { agent_id: agent.id }).catch(
-                          (exception: unknown) =>
-                            setError(
-                              exception instanceof Error ? exception.message : "The agent did not stop."
-                            )
-                        );
-                      }}
-                      aria-label={`Stop ${agent.name ?? agent.id}`}
-                      title={`Stop ${agent.name ?? agent.id}`}
-                      className="grid h-6 w-6 shrink-0 place-items-center rounded text-[var(--color-faint)] transition-colors duration-120 hover:bg-red-500/10 hover:text-red-300"
-                    >
-                      <Square size={10} />
-                    </button>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-          <div className="mt-auto border-t border-[var(--color-line)] px-2.5 py-2 font-mono text-[10px] text-[var(--color-faint)]">
-            {selected === "*" ? "merged view" : `viewing ${names.get(selected) ?? selected}`}
-          </div>
+          {treeReady ? (
+            <>
+              <div className="flex items-center justify-between px-3 pb-1 pt-2.5">
+                <span className="label">Agents</span>
+                <span className="tabular font-mono text-[10px] text-[var(--color-faint)]">
+                  {agents.length}
+                </span>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto pb-2">{tree}</div>
+              <div className="mt-auto border-t border-[var(--color-line)] px-3 py-2 font-mono text-[10px] text-[var(--color-faint)]">
+                {runningCount > 0
+                  ? `${runningCount} live · ${agents.length} total`
+                  : `${agents.length} agent${agents.length === 1 ? "" : "s"}`}
+              </div>
+            </>
+          ) : null}
         </aside>
 
         <main className="flex min-w-0 flex-1 flex-col">
-          <div
-            role="group"
-            aria-label="Agent filter"
-            className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-[var(--color-line)] px-3 py-1.5 md:hidden"
-          >
-            <button
-              type="button"
-              onClick={() => setSelected("*")}
-              aria-pressed={selected === "*"}
-              className={`shrink-0 rounded-md border px-2 py-0.5 text-[11px] ${
-                selected === "*"
-                  ? "border-[var(--color-line-strong)] bg-[var(--color-raised)] text-[var(--color-ink)]"
-                  : "border-transparent text-[var(--color-muted)]"
-              }`}
-            >
-              All
-            </button>
-            {agents.map((agent) => (
+          {treeReady && (
+            <div className="flex shrink-0 items-center gap-1 border-b border-[var(--color-line)] px-3 py-1.5 md:hidden">
               <button
-                key={agent.id}
                 type="button"
-                onClick={() => setSelected(agent.id)}
-                aria-pressed={selected === agent.id}
-                className={`flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] ${
-                  selected === agent.id
-                    ? "border-[var(--color-line-strong)] bg-[var(--color-raised)] text-[var(--color-ink)]"
-                    : "border-transparent text-[var(--color-muted)]"
-                }`}
+                onClick={() => setTreeOpen(true)}
+                aria-label="Browse agents"
+                className="flex min-w-0 flex-1 items-center gap-2 rounded-md border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1 text-[11.5px] text-[var(--color-muted)]"
               >
-                <span
-                  aria-hidden
-                  className={`h-1 w-1 rounded-full ${
-                    agent.status === "waiting" ? "animate-pulse bg-amber-300" : "bg-[var(--color-faint)]"
-                  }`}
-                />
-                {agent.name ?? agent.id}
+                <ListTree size={13} aria-hidden className="shrink-0 text-[var(--color-faint)]" />
+                <span className="truncate">{names.get(selected) ?? "Agents"}</span>
+                <span className="ml-auto shrink-0 font-mono text-[10px] text-[var(--color-faint)]">
+                  {agents.length}
+                </span>
               </button>
-            ))}
-          </div>
+            </div>
+          )}
           <div className="flex h-9 shrink-0 items-center gap-2 border-b border-[var(--color-line)] px-3 text-[11px] text-[var(--color-faint)] sm:px-4">
-            <span className="truncate">
-              {selected === "*" ? "All agents" : (names.get(selected) ?? selected)}
-            </span>
+            <nav aria-label="Agent path" className="min-w-0 flex-1 truncate">
+              {path.length > 0 ? (
+                path.map((name, index) => (
+                  <span key={`${name}-${index}`}>
+                    {index > 0 && <span className="px-1 text-[var(--color-faint)]">/</span>}
+                    <span className={index === path.length - 1 ? "text-[var(--color-muted)]" : ""}>
+                      {name}
+                    </span>
+                  </span>
+                ))
+              ) : (
+                <span>{booting ? "loading…" : "no agent selected"}</span>
+              )}
+            </nav>
             <span aria-hidden>·</span>
-            <span className="tabular font-mono">
+            <span className="tabular shrink-0 font-mono">
               {visible.length === blocks.length
                 ? `${blocks.length} blocks`
                 : `${visible.length} of ${blocks.length}`}
@@ -433,6 +393,7 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
             names={names}
             live={live}
             waitingForUser={waitingForUser}
+            loading={booting}
             total={total}
             loaded={blocks.length}
             hasEarlier={hasEarlier}
@@ -442,13 +403,15 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
             onOpenReport={(opened) => setReport(opened)}
           />
           <Composer
-            agentName={
-              selected === "*" ? (names.get(rootId) ?? "Metis") : (names.get(selected) ?? selected)
-            }
-            agentStatus={selected === "*" ? run?.status : selectedAgent?.status}
+            agentName={names.get(selected) ?? (treeReady ? "Metis" : "connecting…")}
+            agentStatus={selectedAgent?.status ?? run?.status}
             onSend={send}
-            disabled={!active && !waitingForUser}
-            onStopAgent={selected === "*" ? undefined : () => void stopAgent()}
+            disabled={booting || (!active && !waitingForUser)}
+            onStopAgent={
+              selectedAgent && ACTIVE.includes(selectedAgent.status ?? "")
+                ? () => void stopAgent()
+                : undefined
+            }
             stopDisabled={busy}
           />
         </main>
@@ -466,6 +429,15 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
           <FindingsList findings={findings} onOpen={(finding) => setReport(finding)} />
         </aside>
       </div>
+
+      <Dialog
+        open={treeOpen}
+        onClose={() => setTreeOpen(false)}
+        title="Agents"
+        description="The root agent, the subagents it spawned, and their workers."
+      >
+        <div className="max-h-[60vh] overflow-y-auto">{tree}</div>
+      </Dialog>
 
       <Dialog
         open={findingsOpen}

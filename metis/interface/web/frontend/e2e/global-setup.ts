@@ -10,6 +10,11 @@ const DATA_DIR = join(ROOT, ".zwork", "e2e");
 const PORT = Number(process.env.METIS_E2E_PORT ?? 8899);
 const BASE = process.env.METIS_E2E_URL ?? `http://127.0.0.1:${PORT}`;
 const PY = process.env.METIS_E2E_PY ?? "uv";
+
+/** Stub worker: keeps runs "running" without spawning a real scan per spec. */
+const STUB_WORKER = join(HERE, "stub-worker.py");
+const WORKER_COMMAND =
+  PY === "uv" ? `uv run --no-sync python "${STUB_WORKER}"` : `"${PY}" "${STUB_WORKER}"`;
 const EMAIL = "owner@e2e.local";
 const PASSWORD = "metis-e2e-console-2026";
 
@@ -95,7 +100,12 @@ export default async function globalSetup() {
   const server: ChildProcess = spawn(serveCmd, serveArgs, {
     cwd: ROOT,
     stdio: "ignore",
-    env: { ...process.env, PYTHONUNBUFFERED: "1", METIS_MUTATION_LIMIT: "2000" },
+    env: {
+      ...process.env,
+      PYTHONUNBUFFERED: "1",
+      METIS_MUTATION_LIMIT: "2000",
+      METIS_WEB_WORKER_COMMAND: WORKER_COMMAND,
+    },
   });
   server.unref();
 
