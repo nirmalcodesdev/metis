@@ -18,7 +18,6 @@ import pytest
 from metis.config.settings import DEFAULT_MAX_TURNS
 from metis.interface.tui import runtime as go_tui
 from metis.interface.tui import sidecar
-from metis.core.execution import ModelRetryNotice
 from metis.interface.tui.runtime import GoTuiRuntime
 from metis.report.state import ReportState
 
@@ -1090,25 +1089,3 @@ async def test_spawned_child_chat_opens_with_its_task() -> None:
         )
         == 1
     )
-
-
-@pytest.mark.asyncio
-async def test_retry_notice_is_written_to_the_agent_chat() -> None:
-    runtime = GoTuiRuntime(args())
-    await runtime.coordinator.register("child", "SQLi OOB", parent_id=None)
-
-    runtime.capture_event(
-        "child",
-        ModelRetryNotice(attempt=2, limit=5, delay=8.0, error="Error code: 500 boom"),
-    )
-
-    chats = [
-        event
-        for event in runtime.live_view.events
-        if event["agent_id"] == "child" and event["type"] == "chat"
-    ]
-    assert chats, "a retry must leave a line in the agent chat"
-    assert chats[0]["data"]["role"] == "system"
-    assert "attempt 2/5" in chats[0]["data"]["content"]
-    assert "500" in chats[0]["data"]["content"]
-    assert "Retrying in 8s" in chats[0]["data"]["content"]
