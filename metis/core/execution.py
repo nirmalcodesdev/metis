@@ -9,7 +9,7 @@ import logging
 import re
 import uuid
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import cache
 from typing import TYPE_CHECKING, Any, cast
 
@@ -319,6 +319,20 @@ async def _run_first_cycle(
             raise
         await coordinator.set_status(agent_id, "stopped")
     return None
+
+
+@dataclass(frozen=True)
+class ModelRetryNotice:
+    """A transient provider failure the engine is retrying right now.
+
+    Emitted through the event sink so both UIs can explain a long, silent
+    stall instead of showing an empty chat next to a "running" badge.
+    """
+
+    attempt: int
+    limit: int
+    delay: float
+    error: str
 
 
 async def _absorb_parked_stop(coordinator: AgentCoordinator, agent_id: str) -> bool:
@@ -1019,6 +1033,17 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
             if model_retries < _MAX_TRANSIENT_MODEL_RETRIES and _is_transient_model_error(exc):
                 model_retries += 1
                 delay = _transient_model_retry_delay(model_retries)
+                if event_sink is not None:
+                    with contextlib.suppress(Exception):
+                        event_sink(
+                            agent_id,
+                            ModelRetryNotice(
+                                attempt=model_retries,
+                                limit=_MAX_TRANSIENT_MODEL_RETRIES,
+                                delay=delay,
+                                error=request_log.failure_text(exc),
+                            ),
+                        )
                 logger.warning(
                     "transient model/provider error for %s; replaying turn "
                     "(attempt %d/%d, backoff %.1fs): %r",

@@ -118,6 +118,10 @@ export function toBlock(event: RawEvent): Block {
     };
   }
 
+  if (role === "system") {
+    return { id: event.id, kind: "system", agentId: event.agent_id ?? null, seq, text: content };
+  }
+
   if (role === "assistant" || content) {
     return { id: event.id, kind: "assistant", agentId: event.agent_id ?? null, seq, text: content };
   }

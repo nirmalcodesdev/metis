@@ -325,6 +325,10 @@ class TuiLiveView:
             },
         )
 
+    def record_system_message(self, agent_id: str, content: str) -> None:
+        """A quiet status line in the transcript (retries, provider stalls)."""
+        self._append_event(agent_id, "chat", {"role": "system", "content": content})
+
     def record_message(
         self,
         agent_id: str,

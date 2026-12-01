@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, TextIO
 
 from metis.config import load_settings, persist_current
 from metis.core.agents import AgentCoordinator
+from metis.core.execution import ModelRetryNotice
 from metis.core.hooks import BudgetExceededError
 from metis.core.runner import run_metis_scan
 from metis.interface.scan_setup import (
@@ -278,6 +279,15 @@ class GoTuiRuntime:
             self.controller.notify_changed()
 
     def capture_event(self, agent_id: str, event: Any) -> None:
+        if isinstance(event, ModelRetryNotice):
+            detail = " ".join(event.error.split())[:240]
+            self.live_view.record_system_message(
+                agent_id,
+                f"Provider error (attempt {event.attempt}/{event.limit}): {detail} "
+                f"Retrying in {event.delay:.0f}s.",
+            )
+            self.controller.notify_changed()
+            return
         self.live_view.ingest_sdk_event(agent_id, event)
         if getattr(getattr(event, "item", None), "type", "") == "tool_call_output_item":
             # A tool that parks its agent has already set the agent's status by
