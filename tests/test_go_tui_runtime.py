@@ -1056,36 +1056,3 @@ def test_sync_fingerprint_tracks_report_revisions(tmp_path: Path) -> None:
     report["update_history"].append({"timestamp": timestamp, "fields": ["title"]})
 
     assert runtime._runtime_sync_fingerprint() != first_revision
-
-
-@pytest.mark.asyncio
-async def test_spawned_child_chat_opens_with_its_task() -> None:
-    runtime = GoTuiRuntime(args())
-    await runtime.coordinator.register("root", "metis", parent_id=None, task="root task")
-    await runtime.coordinator.register(
-        "child", "OOB SQLi Solver", parent_id="root", task="Probe the OOB pipeline"
-    )
-
-    await runtime._sync_agent_state()
-
-    chats = [
-        event
-        for event in runtime.live_view.events
-        if event["agent_id"] == "child" and event["type"] == "chat"
-    ]
-    assert chats, "child chat must open with the task its parent gave it"
-    assert chats[0]["data"]["content"] == "Probe the OOB pipeline"
-    assert chats[0]["data"]["metadata"] == {"source": "spawn", "sender": "metis"}
-
-    # Recorded once, not on every sync tick.
-    await runtime._sync_agent_state()
-    assert (
-        len(
-            [
-                event
-                for event in runtime.live_view.events
-                if event["agent_id"] == "child" and event["type"] == "chat"
-            ]
-        )
-        == 1
-    )

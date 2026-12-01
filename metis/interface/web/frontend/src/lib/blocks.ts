@@ -28,10 +28,6 @@ export interface Block {
   tool?: ToolDetail;
   /** Reasoning duration, when the engine reports it. */
   durationMs?: number;
-  /** Set when a user-role block came from the engine rather than the operator. */
-  sender?: string;
-  /** "spawn" for a child's opening task, otherwise unset. */
-  source?: string;
   streaming?: boolean;
 }
 
@@ -105,17 +101,7 @@ export function toBlock(event: RawEvent): Block {
   }
 
   if (role === "user") {
-    const metadata = asRecord(data.metadata);
-    const sender = metadata ? stringValue(metadata.sender) : "";
-    return {
-      id: event.id,
-      kind: "user",
-      agentId: event.agent_id ?? null,
-      seq,
-      text: content,
-      sender: sender || undefined,
-      source: metadata ? stringValue(metadata.source) || undefined : undefined,
-    };
+    return { id: event.id, kind: "user", agentId: event.agent_id ?? null, seq, text: content };
   }
 
   if (role === "assistant" || content) {

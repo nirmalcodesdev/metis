@@ -75,20 +75,10 @@ export function Block({
   }
 
   if (block.kind === "user") {
-    const fromEngine = Boolean(block.sender);
-    const label = fromEngine
-      ? block.source === "spawn"
-        ? `Task from ${block.sender}`
-        : `From ${block.sender}`
-      : "You";
     return (
-      <div
-        className={`border-l-2 pl-3.5 ${
-          fromEngine ? "border-[var(--color-line-strong)]" : "border-[var(--color-accent)]/60"
-        }`}
-      >
+      <div className="border-l-2 border-[var(--color-accent)]/60 pl-3.5">
         <p className="mb-1 text-[11px] font-medium tracking-[0.06em] text-[var(--color-faint)] uppercase">
-          {label}
+          You
         </p>
         <p className="max-w-[70ch] whitespace-pre-wrap text-[12.5px] leading-[1.65] text-[var(--color-ink)]/90">
           {block.text}
