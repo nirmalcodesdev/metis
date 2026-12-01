@@ -408,6 +408,83 @@ def test_worker_command_honours_an_override(monkeypatch: pytest.MonkeyPatch) -> 
     assert _default_worker_command()[-1] == "--web-worker"
 
 
+STOPPED_REPORT_WORKER = r"""
+import json
+import os
+import socket
+import struct
+import time
+
+token = os.environ["METIS_WEB_WORKER_TOKEN"].encode()
+ready_path = os.environ["METIS_WORKER_READY_FILE"]
+
+listener = socket.socket()
+listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+listener.bind(("127.0.0.1", 0))
+listener.listen(1)
+with open(ready_path, "w", encoding="utf-8") as handle:
+    json.dump({"port": listener.getsockname()[1]}, handle)
+
+connection, _ = listener.accept()
+
+def read_exactly(size):
+    chunks = []
+    remaining = size
+    while remaining:
+        chunk = connection.recv(remaining)
+        if not chunk:
+            raise SystemExit(1)
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+assert read_exactly(len(token)) == token
+
+def send(message):
+    raw = json.dumps(message).encode()
+    connection.sendall(struct.pack(">I", len(raw)) + raw)
+
+def receive():
+    size = struct.unpack(">I", read_exactly(4))[0]
+    return json.loads(read_exactly(size))
+
+CAPS = ["state-revisions", "collection-deltas", "structured-command-errors", "agents-collection"]
+send({"version": 3, "type": "hello", "payload": {"capabilities": CAPS}})
+receive()
+# The worker still holds the socket open, but the scan itself has ended.
+send({"version": 3, "type": "state",
+      "payload": {"revision": 1, "state": {"scan_state": "stopped", "usage": {"cost": 0.2}}}})
+send({"version": 3, "type": "collection_bootstrap",
+      "payload": {"collection": "agents", "revision": 1, "cursor": 0, "next_cursor": 1,
+                  "done": True, "items": [{"id": "root", "name": "Metis", "status": "stopped"}]}})
+while True:
+    message = receive()
+    send({"version": 3, "type": "command_result", "request_id": message["request_id"],
+          "payload": {"ok": True, "command": message["type"], "result": {}}})
+    if message["type"] == "app.quit":
+        break
+time.sleep(0.1)
+"""
+
+
+def test_summary_and_snapshot_report_the_same_ending(tmp_path: Path) -> None:
+    """The list and the run page must never disagree about a run's status."""
+    manager = RunManager(
+        data_dir=tmp_path,
+        max_concurrent=2,
+        worker_command=[sys.executable, "-c", STOPPED_REPORT_WORKER],
+    )
+    try:
+        run = manager.create(target="https://agree.test", mode="quick")
+        _wait_for(lambda: manager.summary(run.id).get("scan_state") == "stopped")
+        # The record still says running; the worker's ending wins everywhere.
+        assert manager.summary(run.id)["status"] == "stopped"
+        assert manager.summary(run.id)["status"] == manager.snapshot(run.id)["status"]
+        assert manager.summaries()[-1]["status"] == "stopped"
+    finally:
+        manager.shutdown()
+
+
 def test_stopping_the_run_stops_every_agent(manager: RunManager) -> None:
     """A stopped run cannot leave a live agent behind in the snapshot."""
     run = manager.create(target="https://stopme.test", mode="quick")

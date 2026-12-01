@@ -248,9 +248,7 @@ class RunManager:
                 "cursor": snapshot.event_cursor,
             }
         )
-        scan_state = snapshot.state.get("scan_state")
-        if run.status == "running" and scan_state in {"stopped", "failed", "completed"}:
-            record["status"] = scan_state
+        # The summary already carries the effective status.
         # Stopping the run kills the worker, so its last agent roster is a photo
         # taken before the stop: agents still claim to be running. The run's own
         # ending governs them — a stopped run has no live agents.
@@ -552,16 +550,23 @@ class RunManager:
     def _summary(run: Run) -> dict[str, Any]:
         state = run.client.snapshot().state if run.client is not None else {}
         usage = state.get("usage") or run.usage or {}
+        scan_state = state.get("scan_state") or run.scan_state
+        # The worker reports the scan's real ending while the run record may
+        # still say "running". Every surface has to use the same effective
+        # status, or the list says running while the run page says stopped.
+        status = run.status
+        if status == "running" and scan_state in _TERMINAL:
+            status = str(scan_state)
         return {
             "id": run.id,
             "target": run.target,
             "instruction": run.instruction,
             "mode": run.mode,
             "budget": run.budget,
-            "status": run.status,
+            "status": status,
             "error": run.error,
             "created_at": run.created_at,
-            "scan_state": state.get("scan_state") or run.scan_state,
+            "scan_state": scan_state,
             "usage": usage,
             "duration": run.duration,
             "targets": list(run.targets),
