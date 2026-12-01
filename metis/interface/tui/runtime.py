@@ -80,6 +80,8 @@ class GoTuiRuntime:
         self.scan_error: BaseException | None = None
         self._last_sync_fingerprint = ""
         self._error_noted_agents: set[str] = set()
+        # Child tasks already written as the first message of their chat.
+        self._task_shown: set[str] = set()
         self._output_syncs: set[asyncio.Task[None]] = set()
         self.model_verified = False
         self._setup_preflight: asyncio.Task[None] | None = None
@@ -300,6 +302,32 @@ class GoTuiRuntime:
         safe. The controller renders it as the sidebar MCP connections panel."""
         self.controller.set_mcp_connections(roster)
 
+    def _record_child_task(self, agent_id: str, parent: str, names: dict[str, str]) -> bool:
+        """Open a spawned agent's chat with the task its parent gave it."""
+        metadata = self.coordinator.metadata.get(agent_id, {}) if self.coordinator else {}
+        task_text = str(metadata.get("task") or "").strip()
+        if not task_text or agent_id in self._task_shown:
+            return False
+        self._task_shown.add(agent_id)
+        self.live_view.record_message(
+            agent_id,
+            task_text,
+            source="spawn",
+            sender=names.get(parent) or parent,
+        )
+        return True
+
+    def _note_agent_error(self, agent_id: str, status: Any, error: str | None) -> bool:
+        """Record a failed agent's error once, in its own transcript."""
+        if status in {"failed", "crashed"} and error:
+            if agent_id in self._error_noted_agents:
+                return False
+            self._error_noted_agents.add(agent_id)
+            self.live_view.record_agent_error(agent_id, error)
+            return True
+        self._error_noted_agents.discard(agent_id)
+        return False
+
     async def _sync_agent_state(self) -> bool:
         parent_of, statuses, names, errors = await self.coordinator.graph_snapshot()
         changed = False
@@ -315,13 +343,13 @@ class GoTuiRuntime:
                 )
                 or changed
             )
-            if status in {"failed", "crashed"} and error:
-                if agent_id not in self._error_noted_agents:
-                    self._error_noted_agents.add(agent_id)
-                    self.live_view.record_agent_error(agent_id, error)
-                    changed = True
-            else:
-                self._error_noted_agents.discard(agent_id)
+            # A spawned agent's chat opens with the task its parent gave it;
+            # without it a fresh child's transcript is blank until its first
+            # token, which reads as "stalled".
+            parent = parent_of.get(agent_id)
+            if parent:
+                changed = self._record_child_task(agent_id, parent, names) or changed
+            changed = self._note_agent_error(agent_id, status, error) or changed
 
         # The user's opening message waits for the root agent to exist, which is
         # the first thing this sync learns about.
