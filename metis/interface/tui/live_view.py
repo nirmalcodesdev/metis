@@ -325,18 +325,31 @@ class TuiLiveView:
             },
         )
 
-    def record_user_message(self, agent_id: str, content: str) -> None:
+    def record_message(
+        self,
+        agent_id: str,
+        content: str,
+        *,
+        source: str = "tui_user",
+        sender: str | None = None,
+    ) -> None:
         self._finalize_open_thinking(agent_id)
         self._last_thinking_event_by_agent.pop(agent_id, None)
+        metadata: dict[str, Any] = {"source": source}
+        if sender:
+            metadata["sender"] = sender
         self._append_event(
             agent_id,
             "chat",
             {
                 "role": "user",
                 "content": content,
-                "metadata": {"source": "tui_user"},
+                "metadata": metadata,
             },
         )
+
+    def record_user_message(self, agent_id: str, content: str) -> None:
+        self.record_message(agent_id, content)
 
     def ingest_sdk_event(self, agent_id: str, event: Any) -> None:
         event_type = getattr(event, "type", "")

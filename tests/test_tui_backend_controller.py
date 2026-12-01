@@ -459,9 +459,13 @@ async def test_stop_rejects_terminal_agents(status: str) -> None:
     class Coordinator:
         def __init__(self) -> None:
             self.calls: list[str] = []
+            self.operator = False
 
-        async def cancel_descendants_graceful(self, agent_id: str) -> bool:
+        async def cancel_descendants_graceful(
+            self, agent_id: str, *, operator: bool = False
+        ) -> bool:
             self.calls.append(agent_id)
+            self.operator = operator
             return True
 
     coordinator = Coordinator()
@@ -481,9 +485,13 @@ async def test_stop_allows_active_agents(status: str) -> None:
     class Coordinator:
         def __init__(self) -> None:
             self.calls: list[str] = []
+            self.operator = False
 
-        async def cancel_descendants_graceful(self, agent_id: str) -> bool:
+        async def cancel_descendants_graceful(
+            self, agent_id: str, *, operator: bool = False
+        ) -> bool:
             self.calls.append(agent_id)
+            self.operator = operator
             return True
 
     coordinator = Coordinator()
@@ -495,12 +503,16 @@ async def test_stop_allows_active_agents(status: str) -> None:
 
     assert result == {"stopped": True}
     assert coordinator.calls == ["agent-1"]
+    # The console's stop is an operator stop: sticky against peer revival.
+    assert coordinator.operator is True
 
 
 @pytest.mark.asyncio
 async def test_stop_handles_coordinator_rejection_after_stale_active_projection() -> None:
     class Coordinator:
-        async def cancel_descendants_graceful(self, _agent_id: str) -> bool:
+        async def cancel_descendants_graceful(
+            self, _agent_id: str, *, operator: bool = False
+        ) -> bool:
             return False
 
     controller = TuiController(args(), coordinator=Coordinator())
