@@ -65,10 +65,6 @@ class TuiController:
         self.coordinator = coordinator
         if self.coordinator is not None and hasattr(self.coordinator, "set_hunt_duration_callback"):
             self.coordinator.set_hunt_duration_callback(self._on_hunt_duration_changed)
-        if self.coordinator is not None and hasattr(self.coordinator, "set_message_listener"):
-            # Peer messages are delivered through the coordinator; mirror them
-            # into the target's transcript so its chat is not mysteriously empty.
-            self.coordinator.set_message_listener(self._record_peer_message)
         self.report_state = report_state
         self.scan_loop: asyncio.AbstractEventLoop | None = None
         self.setup_mode = bool(args.needs_setup)
@@ -493,16 +489,6 @@ class TuiController:
         await self._begin_scan()
         return {"approved": approved}
 
-    def _record_peer_message(self, agent_id: str, message: dict[str, Any]) -> None:
-        """Show a message another agent sent in the recipient's transcript."""
-        content = str(message.get("content") or "").strip()
-        if not content:
-            return
-        sender_id = str(message.get("from") or "agent")
-        sender = self.live_view.agents.get(sender_id, {}).get("name") or sender_id
-        self.live_view.record_message(agent_id, content, source="agent", sender=sender)
-        self.notify_changed()
-
     async def _send_message(self, payload: dict[str, Any]) -> dict[str, Any]:
         agent_id = self._required_string(payload, "agent_id")
         message = self._required_string(payload, "message")
@@ -554,11 +540,10 @@ class TuiController:
         if self.coordinator is None or self.scan_loop is None or self.scan_loop.is_closed():
             raise RuntimeError("Scan loop is not ready")
         if self.scan_loop is asyncio.get_running_loop():
-            accepted = await self.coordinator.cancel_descendants_graceful(agent_id, operator=True)
+            accepted = await self.coordinator.cancel_descendants_graceful(agent_id)
         else:
             future = asyncio.run_coroutine_threadsafe(
-                self.coordinator.cancel_descendants_graceful(agent_id, operator=True),
-                self.scan_loop,
+                self.coordinator.cancel_descendants_graceful(agent_id), self.scan_loop
             )
             accepted = await asyncio.wrap_future(future)
         if not accepted:

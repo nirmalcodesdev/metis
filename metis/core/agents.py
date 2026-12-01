@@ -73,11 +73,6 @@ class AgentCoordinator:
         self.wait_kinds: dict[str, WaitKind] = {}
         self.runtimes: dict[str, AgentRuntime] = {}
         self._parent_notified: set[str] = set()
-        # Agents the operator stopped by hand. That stop is sticky: peer and
-        # parent messages are dropped, and status writes cannot revive them;
-        # only an explicit user message clears it.
-        self._operator_stops: set[str] = set()
-        self._message_listener: Any = None
         self._lock = asyncio.Lock()
         self._snapshot_path: Path | None = None
         self.is_shutting_down = False
@@ -113,15 +108,10 @@ class AgentCoordinator:
         self.hunt_duration_seconds = duration_seconds
         if reset_start or getattr(self, "scan_start_monotonic", None) is None:
             self.scan_start_monotonic = time.monotonic()
-        callback = self._on_hunt_duration_changed
-        if callback is not None:
+        if getattr(self, "_on_hunt_duration_changed", None) is not None:
             with contextlib.suppress(Exception):
-                callback(duration_seconds)
+                self._on_hunt_duration_changed(duration_seconds)
         return self.get_hunt_time_status()
-
-    def set_message_listener(self, listener: Any) -> None:
-        """Observe peer messages as they are delivered (transcript plumbing)."""
-        self._message_listener = listener
 
     def set_snapshot_path(self, path: Path) -> None:
         self._snapshot_path = path
@@ -467,7 +457,6 @@ class AgentCoordinator:
         inject_hunt_clock: bool = False,
     ) -> None:
         async with self._lock:
-            self._operator_stops.discard(agent_id)
             self.statuses[agent_id] = "running"
             self.parent_of[agent_id] = parent_id
             self.names[agent_id] = name
@@ -530,8 +519,6 @@ class AgentCoordinator:
         return True
 
     def _set_running_locked(self, agent_id: str) -> None:
-        if agent_id in self._operator_stops:
-            return
         self.statuses[agent_id] = "running"
         self.errors.pop(agent_id, None)
         self.wait_kinds.pop(agent_id, None)
@@ -599,8 +586,6 @@ class AgentCoordinator:
     def _set_status_locked(
         self, agent_id: str, status: Status | str, *, error: str | None = None
     ) -> None:
-        if status in {"running", "waiting", "budget_paused"} and agent_id in self._operator_stops:
-            return
         self.statuses[agent_id] = status  # type: ignore[assignment]
         if error is not None:
             self.errors[agent_id] = error
@@ -657,14 +642,6 @@ class AgentCoordinator:
         ):
             await self.resume_from_budget_pause(exclude=target_agent_id)
         async with self._lock:
-            if not from_user and target_agent_id in self._operator_stops:
-                logger.info(
-                    "agent.send dropped: target=%s was stopped by the operator",
-                    target_agent_id,
-                )
-                return False
-            if from_user:
-                self._operator_stops.discard(target_agent_id)
             if target_agent_id not in self.statuses:
                 logger.debug("agent.send dropped unknown target=%s", target_agent_id)
                 return False
@@ -693,9 +670,6 @@ class AgentCoordinator:
             interrupt_on_message = runtime.interrupt_on_message
         if stream is not None and interrupt and interrupt_on_message:
             stream.cancel(mode="immediate")
-        if not from_user and self._message_listener is not None:
-            with contextlib.suppress(Exception):
-                self._message_listener(target_agent_id, dict(message))
         await self._maybe_snapshot()
         return True
 
@@ -759,12 +733,10 @@ class AgentCoordinator:
             return count, []
         return count, items
 
-    async def request_stop(self, agent_id: str, *, operator: bool = False) -> None:
+    async def request_stop(self, agent_id: str) -> None:
         async with self._lock:
             if agent_id not in self.statuses:
                 return
-            if operator:
-                self._operator_stops.add(agent_id)
             self.statuses[agent_id] = "stopped"
             runtime = self.runtimes.setdefault(agent_id, AgentRuntime())
             runtime.wake.set()
@@ -785,15 +757,13 @@ class AgentCoordinator:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def cancel_descendants_graceful(
-        self, agent_id: str, *, operator: bool = False
-    ) -> list[str]:
+    async def cancel_descendants_graceful(self, agent_id: str) -> list[str]:
         """Stop a subtree leaves-first and report which agents were stopped."""
         async with self._lock:
             order = self._subtree_order_locked(agent_id)
         stopped = list(reversed(order))
         for aid in stopped:
-            await self.request_stop(aid, operator=operator)
+            await self.request_stop(aid)
         await self._maybe_snapshot()
         return stopped
 
@@ -967,7 +937,6 @@ class AgentCoordinator:
                 "reserve_stopped": self._reserve_stopped,
                 "budget_paused": self._budget_paused,
                 "operator_paused": self._operator_paused,
-                "operator_stops": sorted(self._operator_stops),
                 "hunt_duration_seconds": self.hunt_duration_seconds,
                 "scan_start_utc": self.scan_start_utc,
             }
@@ -993,7 +962,6 @@ class AgentCoordinator:
             self._reserve_stopped = bool(snap.get("reserve_stopped", False))
             self._budget_paused = bool(snap.get("budget_paused", False))
             self._operator_paused = bool(snap.get("operator_paused", False))
-            self._operator_stops = set(snap.get("operator_stops", []) or [])
             self.hunt_duration_seconds = snap.get("hunt_duration_seconds")
             if snap.get("scan_start_utc"):
                 self.scan_start_utc = str(snap["scan_start_utc"])

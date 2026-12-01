@@ -28,8 +28,6 @@ export interface Block {
   tool?: ToolDetail;
   /** Reasoning duration, when the engine reports it. */
   durationMs?: number;
-  /** Set on a user-role block that another agent sent, not the operator. */
-  sender?: string;
   streaming?: boolean;
 }
 
@@ -103,16 +101,7 @@ export function toBlock(event: RawEvent): Block {
   }
 
   if (role === "user") {
-    const metadata = asRecord(data.metadata);
-    const sender = metadata ? stringValue(metadata.sender) : "";
-    return {
-      id: event.id,
-      kind: "user",
-      agentId: event.agent_id ?? null,
-      seq,
-      text: content,
-      sender: sender || undefined,
-    };
+    return { id: event.id, kind: "user", agentId: event.agent_id ?? null, seq, text: content };
   }
 
   if (role === "assistant" || content) {
