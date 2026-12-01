@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
+import json
 import logging
 import re
 import uuid
@@ -319,6 +320,30 @@ async def _run_first_cycle(
             raise
         await coordinator.set_status(agent_id, "stopped")
     return None
+
+
+# Metis's own prompt + tool schemas are ~90k tokens. Models whose practical
+# input ceiling sits around 100k therefore have almost no headroom, and the
+# provider often answers an oversized request with a bare HTTP 500 rather than
+# a clean overflow error. Retrying that forever burns minutes; above this size
+# a repeated transient failure is reported as a capacity problem instead.
+_MAX_PROVIDER_REQUEST_TOKENS = 99_000
+
+
+async def _estimated_prompt_tokens(agent: Any, session: Any) -> int:
+    """Cheap (chars/4) estimate of the next request: prompt + tools + session."""
+    parts = [str(getattr(agent, "instructions", "") or "")]
+    for tool in getattr(agent, "tools", []) or []:
+        parts.append(str(getattr(tool, "name", "")))
+        parts.append(str(getattr(tool, "description", "") or ""))
+        try:
+            parts.append(json.dumps(getattr(tool, "params_json_schema", {}) or {}))
+        except (TypeError, ValueError):
+            continue
+    if session is not None:
+        with contextlib.suppress(Exception):
+            parts.append(json.dumps(list(await session.get_items()), default=str))
+    return max(1, len("\n".join(parts)) // 4)
 
 
 @dataclass(frozen=True)
@@ -1033,6 +1058,15 @@ async def _run_cycle(  # noqa: PLR0912, PLR0915
             if model_retries < _MAX_TRANSIENT_MODEL_RETRIES and _is_transient_model_error(exc):
                 model_retries += 1
                 delay = _transient_model_retry_delay(model_retries)
+                if model_retries >= 2:
+                    estimated = await _estimated_prompt_tokens(agent, session)
+                    if estimated >= _MAX_PROVIDER_REQUEST_TOKENS:
+                        raise RuntimeError(
+                            f"The model provider rejected a ~{estimated:,}-token request "
+                            "(HTTP 500). Metis's prompt and tool schemas are already near "
+                            "that size, so this model's practical input limit leaves no "
+                            "room to work. Use a model with a larger context window."
+                        ) from exc
                 if event_sink is not None:
                     with contextlib.suppress(Exception):
                         event_sink(
