@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, Plus, Star, Trash2 } from "lucide-react";
+import { ArrowLeft, Pencil, Plus, Star, Trash2 } from "lucide-react";
 import {
   createProfile,
   deleteProfile,
@@ -12,6 +12,7 @@ import {
   type Profile,
   type ProfileKind,
 } from "../api";
+import { Dialog } from "../ui/Dialog";
 import { ProfileForm } from "../components/settings/ProfileForm";
 import { EnvPanel } from "../components/settings/EnvPanel";
 import { RetentionPanel } from "../components/settings/RetentionPanel";
@@ -26,6 +27,7 @@ export default function Settings({ me }: { me: Me }) {
   const [envError, setEnvError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<ProfileKind | null>(null);
+  const [editTarget, setEditTarget] = useState<Profile | null>(null);
   const [probes, setProbes] = useState<Record<string, { ok: boolean; detail: string }>>({});
   const [probing, setProbing] = useState<string | null>(null);
 
@@ -49,6 +51,21 @@ export default function Settings({ me }: { me: Me }) {
     try {
       await createProfile(me.csrf, { kind, name, fields, is_default: isDefault });
       setEditing(null);
+      await refresh();
+    } catch (exception) {
+      setError(exception instanceof Error ? exception.message : "Could not save the profile.");
+    }
+  };
+
+  const saveEdit = async (
+    profile: Profile,
+    name: string,
+    fields: Record<string, string>,
+    isDefault: boolean,
+  ) => {
+    try {
+      await updateProfile(me.csrf, profile.id, { name, fields, is_default: isDefault });
+      setEditTarget(null);
       await refresh();
     } catch (exception) {
       setError(exception instanceof Error ? exception.message : "Could not save the profile.");
@@ -157,6 +174,14 @@ export default function Settings({ me }: { me: Me }) {
                       <button
                         type="button"
                         className="shrink-0 rounded px-2 py-1 text-[11px] text-[var(--color-muted)] hover:bg-white/5 hover:text-white"
+                        aria-label={`Edit ${profile.name}`}
+                        onClick={() => setEditTarget(profile)}
+                      >
+                        <Pencil size={11} aria-hidden /> Edit
+                      </button>
+                      <button
+                        type="button"
+                        className="shrink-0 rounded px-2 py-1 text-[11px] text-[var(--color-muted)] hover:bg-white/5 hover:text-white"
                         aria-label={`Test ${profile.name}`}
                         disabled={probing === profile.id}
                         onClick={async () => {
@@ -217,6 +242,23 @@ export default function Settings({ me }: { me: Me }) {
         <div className="mb-4">
           <EnvPanel entries={env} error={envError} />
         </div>
+
+        {editTarget && (
+          <Dialog
+            open
+            onClose={() => setEditTarget(null)}
+            title={`Edit ${KIND_LABEL[editTarget.kind]}: ${editTarget.name}`}
+            description="Changes apply to scans started afterwards; a scan already running keeps the credentials it launched with."
+          >
+            <ProfileForm
+              kind={editTarget.kind}
+              profile={editTarget}
+              submitLabel="Save changes"
+              onSubmit={(name, fields, isDefault) => saveEdit(editTarget, name, fields, isDefault)}
+              onCancel={() => setEditTarget(null)}
+            />
+          </Dialog>
+        )}
 
         <RetentionPanel csrf={me.csrf} />
 

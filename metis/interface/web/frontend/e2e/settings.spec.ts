@@ -66,3 +66,35 @@ test("deletes a profile", async ({ page }) => {
   await proxy.getByRole("button", { name: `Delete ${name}` }).click();
   await expect(proxy.getByText(name)).toHaveCount(0);
 });
+
+test("edits a profile and keeps the saved key", async ({ page }) => {
+  const name = `Editable ${Date.now()}`;
+  await signIn(page);
+  await openSettings(page);
+
+  const llm = page.getByRole("region", { name: "LLM provider" });
+  await llm.getByRole("button", { name: "Add LLM provider" }).click();
+  await page.getByLabel("Profile name").fill(name);
+  await page.getByLabel("Model").fill("openrouter/z-ai/glm-5.3");
+  await page.getByLabel("API key").fill("sk-e2e-secret-987654");
+  await page.getByRole("button", { name: "Save profile" }).click();
+
+  const row = llm.locator("li").filter({ hasText: name });
+  await expect(row).toBeVisible();
+
+  await row.getByRole("button", { name: `Edit ${name}` }).click();
+  const dialog = page.getByRole("dialog", { name: `Edit LLM provider: ${name}` });
+  await expect(dialog).toBeVisible();
+  // The stored secret is described, never printed, and the field starts empty.
+  await expect(dialog.getByText(/Saved: .*7654/)).toBeVisible();
+  await expect(dialog.getByLabel("API key")).toHaveValue("");
+  await expect(dialog.getByText(/Changes apply to scans started afterwards/).first()).toBeVisible();
+
+  await dialog.getByLabel("Model").fill("openrouter/z-ai/glm-5.3-edited");
+  await dialog.getByRole("button", { name: "Save changes" }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await expect(row).toContainText("openrouter/z-ai/glm-5.3-edited");
+  await expect(row).toContainText("7654");
+  expect(await page.content()).not.toContain("sk-e2e-secret-987654");
+});
