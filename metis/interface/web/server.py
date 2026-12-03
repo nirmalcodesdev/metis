@@ -1481,7 +1481,11 @@ class _Handler(BaseHTTPRequestHandler):
                             "events",
                             {"events": events, "cursor": cursor, "total": client.event_total()},
                         )
-                if payload.get("status") in _TERMINAL_RUN_STATES:
+                # A stopped or failed run whose worker is still attached is
+                # parked, not finished: a message wakes the agent and the scan
+                # continues, so the stream has to stay open to show it. Only a
+                # run that cannot be resumed gets an "end".
+                if payload.get("status") in _TERMINAL_RUN_STATES and not payload.get("resumable"):
                     self._sse("end", {"status": payload.get("status")})
                     return
                 if not run.changed.wait(timeout=15.0):

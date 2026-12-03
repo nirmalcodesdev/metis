@@ -75,6 +75,8 @@ export interface Run {
   duration?: string | null;
   targets?: string[];
   instruction?: string;
+  /** The worker is still attached, so a message can wake a stopped scan again. */
+  resumable?: boolean;
   state?: Record<string, unknown>;
 }
 

@@ -496,8 +496,12 @@ class TuiController:
             raise RuntimeError("Agent coordinator is unavailable")
         if self.scan_loop is None or self.scan_loop.is_closed():
             raise RuntimeError("Scan loop is not ready")
-        if self.scan_state in {"stopped", "failed", "completed"}:
-            raise RuntimeError("The scan has finished; a message cannot restart it")
+        # A stopped or failed scan is parked, not dead: its agents are still
+        # there to be woken, which is how a stop is undone. Only a scan that
+        # produced its report is genuinely over — waking that one would continue
+        # an engagement that has already been written up.
+        if self.scan_state == "completed":
+            raise RuntimeError("The scan has completed; a message cannot restart it")
         self.live_view.record_user_message(agent_id, message)
         from metis.core.inputs import extract_duration_from_instructions
 

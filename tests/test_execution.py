@@ -799,6 +799,85 @@ async def test_run_cycle_parked_parks_instead_of_raising(
     assert coordinator.errors["root"] == "unexpected explosion"
 
 
+@pytest.mark.asyncio
+async def test_send_interrupts_only_a_turn_that_is_actually_running() -> None:
+    """A parked agent's stream is finished; cancelling it kills the next turn."""
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "metis", parent_id=None)
+    await coordinator.attach_runtime("root", interrupt_on_message=True)
+    stream = _RecordingStream()
+    await coordinator.attach_stream("root", stream)
+
+    await coordinator.set_status("root", "waiting")
+    await coordinator.send("root", {"from": "user", "content": "continue up"})
+    assert stream.cancelled is False
+
+    await coordinator.set_status("root", "running")
+    await coordinator.send("root", {"from": "user", "content": "steer left"})
+    assert stream.cancelled is True
+    assert stream.cancel_mode == "immediate"
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_root_parks_and_resumes_on_a_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stop is a pause for an interactive root, not the end of the scan."""
+    cycles = {"n": 0}
+
+    async def fake_cycle(
+        _agent: Any,
+        coordinator: AgentCoordinator,
+        agent_id: str,
+        **_kwargs: Any,
+    ) -> Any:
+        cycles["n"] += 1
+        await coordinator.set_status(agent_id, "running")
+        await asyncio.sleep(0.05)
+        return None
+
+    monkeypatch.setattr(execution, "_run_cycle", fake_cycle)
+
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "metis", parent_id=None)
+    stream = _RecordingStream()
+    await coordinator.attach_stream("root", stream)
+
+    task = asyncio.create_task(
+        execution.run_agent_loop(
+            agent=object(),
+            initial_input=[],
+            run_config=None,  # type: ignore[arg-type]
+            context={},
+            max_turns=5,
+            coordinator=coordinator,
+            agent_id="root",
+            interactive=True,
+            session=None,
+        )
+    )
+    try:
+        await asyncio.sleep(0.02)
+        await coordinator.request_stop("root")
+        await asyncio.sleep(0.25)
+
+        # The stop parked the root; the scan is still alive.
+        assert task.done() is False
+        assert coordinator.statuses["root"] == "stopped"
+        assert cycles["n"] == 1
+
+        assert await coordinator.send("root", {"from": "user", "content": "continue up"}) is True
+        await asyncio.sleep(0.3)
+
+        assert task.done() is False
+        assert cycles["n"] >= 2
+    finally:
+        coordinator.is_shutting_down = True
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
 class _SalvageStream:
     def __init__(self, replay: list[dict[str, Any]]) -> None:
         self._replay = replay

@@ -655,6 +655,11 @@ class AgentCoordinator:
             runtime = self.runtimes.setdefault(target_agent_id, AgentRuntime())
             runtime.mailbox.append(dict(message))
             self.pending_counts[target_agent_id] = self.pending_counts.get(target_agent_id, 0) + 1
+            # A stream belongs to one cycle. Once the agent has parked, the one
+            # still attached is finished, and cancelling it would abort the turn
+            # that the wake-up is about to start — the resumed agent would die
+            # the moment it began working again. Only a live turn is interrupted.
+            mid_turn = self.statuses.get(target_agent_id) == "running"
             if from_user:
                 runtime.user_wake_required = False
                 self.errors.pop(target_agent_id, None)
@@ -668,7 +673,7 @@ class AgentCoordinator:
             runtime.wake.set()
             stream = runtime.stream
             interrupt_on_message = runtime.interrupt_on_message
-        if stream is not None and interrupt and interrupt_on_message:
+        if stream is not None and interrupt and interrupt_on_message and mid_turn:
             stream.cancel(mode="immediate")
         await self._maybe_snapshot()
         return True

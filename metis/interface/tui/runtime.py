@@ -362,11 +362,20 @@ class GoTuiRuntime:
             self.report_state.run_record.get("status") if self.report_state is not None else None
         )
         scan_state = self.controller.scan_state
+        # A scan whose task is still alive has not ended, whatever its agents are
+        # doing. "stopped" is a parking state: the root was stopped and is
+        # waiting for the message that wakes it, so a root that starts moving
+        # again takes the scan back to running instead of leaving every surface
+        # reporting a finished scan over a live one. A failed scan reopens on the
+        # same evidence; a stopped one only while its task is still alive,
+        # because a task that ended leaves nothing to wake.
+        resumable = self.scan_task is not None and not self.scan_task.done()
+        reopening = scan_state == "failed" or (scan_state == "stopped" and resumable)
         if root_status in {"failed", "crashed"}:
             scan_state = "failed"
             if root_id is not None and errors.get(root_id):
                 self.controller.error = errors[root_id]
-        elif scan_state == "failed" and root_status in {"running", "waiting", "budget_paused"}:
+        elif reopening and root_status in {"running", "waiting", "budget_paused"}:
             scan_state = "running"
             self.controller.error = None
         elif scan_state != "failed":

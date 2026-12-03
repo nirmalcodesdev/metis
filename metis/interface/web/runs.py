@@ -557,6 +557,14 @@ class RunManager:
         status = run.status
         if status == "running" and scan_state in _TERMINAL:
             status = str(scan_state)
+        # A parked scan is not a finished one. While the worker is attached and
+        # its process is alive, the root agent is sitting in its parking loop and
+        # a message wakes it again, so the console must keep offering the input
+        # instead of declaring the run over. Only a completed scan — or one whose
+        # worker is gone — is beyond resuming.
+        attached = run.client is not None and not run.client.closed
+        process_alive = run.process is not None and run.process.poll() is None
+        resumable = bool(attached and process_alive and scan_state != "completed")
         return {
             "id": run.id,
             "target": run.target,
@@ -570,6 +578,7 @@ class RunManager:
             "usage": usage,
             "duration": run.duration,
             "targets": list(run.targets),
+            "resumable": resumable,
         }
 
 

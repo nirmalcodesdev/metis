@@ -341,6 +341,48 @@ async def test_user_message_updates_live_agent_projection_immediately() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scan_state", ["stopped", "failed"])
+async def test_a_message_wakes_a_stopped_or_failed_scan(scan_state: str) -> None:
+    """Stop and failure park the root; the operator's message resumes it."""
+    coordinator = _SendingCoordinator()
+    controller = TuiController(args(), coordinator=coordinator)
+    controller.setup_mode = False
+    controller.scan_started = True
+    controller.scan_loop = asyncio.get_running_loop()
+    controller.scan_state = scan_state
+    controller.live_view.upsert_agent("root", name="Metis", status="stopped")
+
+    result = await controller.handle(
+        "agent.send_message",
+        {"agent_id": "root", "message": "continue up"},
+    )
+
+    assert result == {"sent": True}
+    assert coordinator.messages == [
+        ("root", {"from": "user", "content": "continue up", "type": "instruction"})
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_message_cannot_reopen_a_completed_scan() -> None:
+    """A scan that wrote its report is over; waking it would continue it."""
+    coordinator = _SendingCoordinator()
+    controller = TuiController(args(), coordinator=coordinator)
+    controller.setup_mode = False
+    controller.scan_started = True
+    controller.scan_loop = asyncio.get_running_loop()
+    controller.scan_state = "completed"
+
+    with pytest.raises(RuntimeError, match="has completed"):
+        await controller.handle(
+            "agent.send_message",
+            {"agent_id": "root", "message": "keep going"},
+        )
+
+    assert coordinator.messages == []
+
+
+@pytest.mark.asyncio
 async def test_start_verifies_the_model_before_a_targeted_launch() -> None:
     order: list[str] = []
 

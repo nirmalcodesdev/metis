@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -1000,6 +1001,25 @@ async def test_agent_state_sync_does_not_reopen_stopped_scan_with_active_root() 
     await runtime._sync_agent_state()
 
     assert runtime.controller.scan_state == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_agent_state_sync_reopens_a_stopped_scan_when_the_root_wakes() -> None:
+    """The parked root heard a message; the scan is running again, not ended."""
+    runtime = GoTuiRuntime(args())
+    runtime.controller.scan_state = "stopped"
+    await runtime.coordinator.register("root", "Metis", parent_id=None)
+    runtime.scan_task = asyncio.create_task(asyncio.sleep(30))
+    try:
+        await runtime.coordinator.send("root", {"from": "user", "content": "continue up"})
+        await runtime._sync_agent_state()
+
+        assert runtime.controller.scan_state == "running"
+        assert runtime.controller.error is None
+    finally:
+        runtime.scan_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await runtime.scan_task
 
 
 def _direct_launch_args() -> argparse.Namespace:

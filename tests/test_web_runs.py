@@ -485,6 +485,27 @@ def test_summary_and_snapshot_report_the_same_ending(tmp_path: Path) -> None:
         manager.shutdown()
 
 
+def test_a_stopped_run_stays_resumable_while_its_worker_lives(tmp_path: Path) -> None:
+    """A parked scan is not a finished one: the console keeps offering input."""
+    manager = RunManager(
+        data_dir=tmp_path,
+        max_concurrent=2,
+        worker_command=[sys.executable, "-c", STOPPED_REPORT_WORKER],
+    )
+    try:
+        run = manager.create(target="https://resume.test", mode="quick")
+        _wait_for(lambda: manager.summary(run.id).get("scan_state") == "stopped")
+
+        assert manager.summary(run.id)["resumable"] is True
+        assert manager.snapshot(run.id)["resumable"] is True
+
+        manager.stop(run.id)
+
+        assert manager.summary(run.id)["resumable"] is False
+    finally:
+        manager.shutdown()
+
+
 def test_stopping_the_run_stops_every_agent(manager: RunManager) -> None:
     """A stopped run cannot leave a live agent behind in the snapshot."""
     run = manager.create(target="https://stopme.test", mode="quick")
