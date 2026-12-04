@@ -45,7 +45,7 @@ export function BrowserPanel({
   return (
     <aside
       aria-label="Browser desktop"
-      className="flex w-full shrink-0 flex-col border-l border-[var(--color-line)] bg-[var(--color-panel)]/40 lg:w-[46%] lg:max-w-[720px]"
+      className="flex h-full w-[55%] max-w-[900px] min-w-[320px] shrink-0 flex-col border-l border-[var(--color-line)] bg-[var(--color-panel)]/40"
     >
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-[var(--color-line)] px-3">
         <Monitor size={13} className="text-[var(--color-muted)]" />
