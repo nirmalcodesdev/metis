@@ -1055,6 +1055,13 @@ async def launch_interactive_browser_gateway(
             login_url=login_url,
         )
 
+        # Publish the desktop so the console's Browser panel can proxy it: the
+        # coordinator carries it into the worker state snapshot, and the
+        # gateway issues an authenticated per-run ticket against it.
+        coordinator = ctx_dict.get("coordinator")
+        if coordinator is not None and hasattr(coordinator, "desktop_url"):
+            coordinator.desktop_url = vnc_url
+
         # Dynamically resolve configured mailbox emails (production mode, no hardcoding)
         mbox = getattr(load_settings(), "mailbox", None)
         email_a = (getattr(mbox, "user_a_email", None) or getattr(mbox, "imap_user", None)) if mbox else None

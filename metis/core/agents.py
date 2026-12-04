@@ -78,6 +78,10 @@ class AgentCoordinator:
         self.is_shutting_down = False
         self.root_finish_tool = "finish_scan"
         self.hunt_duration_seconds: float | None = None
+        # The interactive desktop's host-accessible URL, set by the browser
+        # gateway tool when the operator-facing hand-off launches. The console
+        # proxies traffic to it through an authenticated per-run ticket.
+        self.desktop_url: str | None = None
         self.scan_start_monotonic: float = time.monotonic()
         self.scan_start_utc: str = datetime.now(UTC).isoformat()
         self._budget_stopped = False

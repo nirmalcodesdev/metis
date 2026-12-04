@@ -9,6 +9,7 @@ import pytest
 
 from metis.config import apply_config_override, loader
 from metis.config.settings import DEFAULT_MAX_TURNS
+from metis.core.agents import AgentCoordinator
 from metis.interface.tui.backend.controller import TuiController
 
 
@@ -603,3 +604,18 @@ async def test_existing_viewer_is_reopened_and_closed(
     assert opened == [controller.viewer_url]
     assert server.shutdown_called is True
     assert server.close_called is True
+
+
+def test_snapshot_publishes_the_desktop_url_for_the_console() -> None:
+    """The Browser panel proxies through a ticket keyed on the published URL."""
+    coordinator = AgentCoordinator()
+    controller = TuiController(args(), coordinator=coordinator)
+
+    # Before the gateway launches there is no desktop to publish.
+    assert controller.snapshot()["novnc_url"] is None
+
+    coordinator.desktop_url = "http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=scale"
+    assert (
+        controller.snapshot()["novnc_url"]
+        == "http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=scale"
+    )

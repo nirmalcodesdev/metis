@@ -255,6 +255,11 @@ class TuiController:
             "caido_url": terminal_projection(
                 getattr(self.report_state, "caido_url", None), max_string=1024
             ),
+            # Published so the console's Browser panel can issue a proxy ticket:
+            # the gateway tool records the desktop URL here once it launches.
+            "novnc_url": terminal_projection(
+                getattr(self.coordinator, "desktop_url", None), max_string=1024
+            ),
             "messages": [
                 {
                     "id": str(message.get("id", ""))[:64],
