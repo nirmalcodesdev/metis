@@ -1373,6 +1373,7 @@ class _Handler(BaseHTTPRequestHandler):
                 mode=str(mode),
                 budget=budget,
                 extra_env=self._run_env(body),
+                console_origin=self._console_origin(),
                 created_by=session[0].id,
             )
         except CapacityError as exc:
@@ -1412,6 +1413,19 @@ class _Handler(BaseHTTPRequestHandler):
         except (ProfileError, ValueError):
             return {}
         return env
+
+    def _console_origin(self) -> str | None:
+        """The origin the operator is browsing this console from, if knowable.
+
+        Passed to the worker as ``METIS_CONSOLE_ORIGIN`` so the system prompt
+        and the browser-gateway tool hand off a desktop URL that works for the
+        operator's browser instead of a server-side loopback address.
+        """
+        host = (self.headers.get("Host") or "").strip()
+        if not host:
+            return None
+        proto = (self.headers.get("X-Forwarded-Proto") or "http").split(",")[0].strip()
+        return f"{proto}://{host}"
 
     def _api_run_action(self, path: str) -> None:
         session = self._authorize("run:write")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -17,6 +18,28 @@ logger = logging.getLogger(__name__)
 
 
 _PROMPT_DIRNAME = "prompts"
+
+
+def browser_gateway_hint() -> str:
+    """How an agent should hand the interactive desktop to the operator.
+
+    Locally the gateway listens on loopback and the URL the tool prints works
+    as-is. On a hosted console the container port is unreachable from the
+    operator's browser — the console proxies the desktop through an
+    authenticated per-run ticket surfaced by the run page's Browser panel, and
+    the gateway sets ``METIS_CONSOLE_ORIGIN`` so the prompt can say so instead
+    of hardcoding a loopback URL that only the server itself can open.
+    """
+    origin = (os.environ.get("METIS_CONSOLE_ORIGIN") or "").strip().rstrip("/")
+    if origin:
+        return (
+            f"the interactive desktop surface on the hosted console at {origin} — the "
+            "operator opens it through the run page's **Browser** panel, which proxies "
+            "the sandbox desktop over an authenticated per-run ticket; the raw gateway "
+            "URL returned by the tool is reachable only from the server itself and must "
+            "not be handed to the operator"
+        )
+    return "`http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=scale`"
 
 # Marks where the system prompt is split so the part before it can be cached.
 # Removed before the prompt is sent.
@@ -194,6 +217,7 @@ def render_system_prompt(
             system_prompt_context=system_prompt_context or {},
             include_scope=include_scope,
             report_tool=report_tool,
+            browser_gateway_hint=browser_gateway_hint(),
             **skill_content,
         )
     except Exception:

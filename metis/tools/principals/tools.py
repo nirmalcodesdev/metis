@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import re
 import secrets
 import struct
@@ -1091,13 +1092,27 @@ async def launch_interactive_browser_gateway(
         ]
         emails_block = "\n".join(email_hints)
 
+        # On a hosted console the container's loopback port is unreachable from
+        # the operator's browser; the console proxies the desktop through the
+        # run page's authenticated Browser panel instead.
+        console_origin = (os.environ.get("METIS_CONSOLE_ORIGIN") or "").strip().rstrip("/")
+        if console_origin:
+            open_instruction = (
+                f"On this hosted console, open the interactive desktop through the run page's "
+                f"'Browser' panel at {console_origin} — it proxies the sandbox desktop over an "
+                "authenticated per-run ticket. The raw gateway URL below is reachable only from "
+                "the server itself; keep it for reference and do not share it with the operator."
+            )
+        else:
+            open_instruction = "1. Open the noVNC URL in your browser."
+
         message = (
             f"Interactive Tri-Profile Browser Gateway launched at {vnc_url}. "
             "Three browser windows are open for User A (Owner), User B (Attacker), and User C (ATO Testbed).\n\n"
             "Configured Mailbox Accounts:\n"
             f"{emails_block}\n\n"
             "Workflow Instructions:\n"
-            "1. Open the noVNC URL in your browser.\n"
+            f"{open_instruction}\n"
             "2. Complete registration or login across the three windows using the designated mailbox email addresses.\n"
             "3. If any account requires email verification links or OTP/PIN codes, the agent can automatically "
             "fetch them from the mailbox via check_mailbox(principal='user_a'|'user_b'|'user_c').\n"

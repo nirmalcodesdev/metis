@@ -316,6 +316,7 @@ class RunManager:
         created_by: str | None = None,
         targets: Sequence[str] | None = None,
         duration: str | None = None,
+        console_origin: str | None = None,
     ) -> Run:
         cleaned = target.strip()
         if not cleaned:
@@ -334,6 +335,13 @@ class RunManager:
             run_id = uuid.uuid4().hex[:12]
             workdir = self._data_dir / "runs" / run_id
             workdir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            run_env = dict(extra_env or {})
+            # The worker builds the noVNC hand-off text from this origin: a
+            # hosted console proxies the desktop through the run page's
+            # authenticated Browser panel, so the prompt must not point the
+            # operator at a loopback URL only the server itself can open.
+            if console_origin:
+                run_env.setdefault("METIS_CONSOLE_ORIGIN", console_origin)
             run = Run(
                 id=run_id,
                 target=cleaned,
@@ -342,7 +350,7 @@ class RunManager:
                 budget=budget,
                 created_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 workdir=workdir,
-                extra_env=dict(extra_env or {}),
+                extra_env=run_env,
                 created_by=created_by,
                 targets=[item.strip() for item in (targets or []) if item.strip()] or [cleaned],
                 duration=duration,
