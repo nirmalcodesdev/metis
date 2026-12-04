@@ -5,68 +5,33 @@ description: Exact Semgrep CLI structure, metrics-off scanning, scoped ruleset s
 
 # Semgrep CLI Playbook
 
-Official docs:
-- https://semgrep.dev/docs/cli-reference
-- https://semgrep.dev/docs/getting-started/cli
-- https://semgrep.dev/docs/semgrep-code/semgrep-pro-engine-intro
+**Reach for semgrep** as the first static-triage pass on source: pattern-based detection of injection sinks, auth gaps, secrets, and OWASP issues with `repo:line` output that maps directly to hypotheses. It answers "where are the risky patterns" — not "is this exploitable".
 
-Canonical syntax:
-`semgrep scan [flags]`
+Canonical syntax: `semgrep scan [flags]`
 
-High-signal flags:
-- `--config <rule_or_ruleset>` ruleset, registry pack, local rule file, or directory
-- `--metrics=off` disable telemetry and metrics reporting
-- `--json` JSON output
-- `--sarif` SARIF output
-- `--output <file>` write findings to file
-- `--severity <level>` filter by severity
-- `--error` return non-zero exit when findings exist
-- `--quiet` suppress progress noise
-- `--jobs <n>` parallel workers
-- `--timeout <seconds>` per-file timeout
-- `--exclude <pattern>` exclude path pattern
-- `--include <pattern>` include path pattern
-- `--exclude-rule <rule_id>` suppress specific rule
-- `--baseline-commit <sha>` only report findings introduced after baseline
-- `--pro` enable Pro engine if available
-- `--oss-only` force OSS engine only
+Flags that matter:
+- `--config <rule_or_ruleset>` — always explicit: `p/default` unless the task calls for narrower packs (`p/secrets`, `p/owasp-top-ten`, language packs)
+- `--metrics=off` — mandatory; semgrep sends telemetry by default
+- `--json --output <file>` (or `--sarif`) for machine-readable downstream processing
+- `--severity <level>` filter; `--include`/`--exclude` path patterns; `--exclude-rule <rule_id>` suppress noisy rules
+- `--baseline-commit <sha>` findings introduced after baseline — ideal for diff-scoped work
+- `--jobs <n>`, `--timeout <seconds>` for bounded runtime; `--quiet` suppress progress noise
+- `--pro` cross-file analysis (check availability explicitly); `--oss-only` fallback
 
-Agent-safe baseline for automation:
+Agent-safe baseline:
 `semgrep scan --config p/default --metrics=off --json --output semgrep.json --quiet --jobs 4 --timeout 20 /workspace`
 
-Common patterns:
-- Default security scan:
-  `semgrep scan --config p/default --metrics=off --json --output semgrep.json --quiet /workspace`
-- High-severity focused pass:
-  `semgrep scan --config p/default --severity ERROR --metrics=off --json --output semgrep_high.json --quiet /workspace`
-- OWASP-oriented scan:
-  `semgrep scan --config p/owasp-top-ten --metrics=off --sarif --output semgrep.sarif --quiet /workspace`
-- Language- or framework-specific rules:
-  `semgrep scan --config p/python --config p/secrets --metrics=off --json --output semgrep_python.json --quiet /workspace`
-- Scoped directory scan:
-  `semgrep scan --config p/default --metrics=off --json --output semgrep_api.json --quiet /workspace/services/api`
-- Pro engine check or run:
-  `semgrep scan --config p/default --pro --metrics=off --json --output semgrep_pro.json --quiet /workspace`
+**Output signal**: JSON `results[]` with check_id, path, start/end lines, and match text — feed `paths.scanned`/`results[].path` into the AST pass scope and rank findings by sink danger × entrypoint reachability. Keep scanner output deduplicated and mapped to concrete code locations before handing to dynamic testing.
 
-Critical correctness rules:
-- Always include `--metrics=off`; Semgrep sends telemetry by default.
-- Always provide an explicit `--config`; do not rely on vague or implied defaults.
-- Prefer `--json --output <file>` or `--sarif --output <file>` for machine-readable downstream processing.
-- Keep the target path explicit; use an absolute or clearly scoped workspace path instead of `.` when possible.
-- If Pro availability matters, check it explicitly with a bounded command before assuming cross-file analysis exists.
-
-Usage rules:
-- Start with `p/default` unless the task clearly calls for a narrower pack.
-- Add focused packs such as `p/secrets`, `p/python`, or `p/javascript` only when they match the target stack.
-- Use `--quiet` in automation to reduce noisy logs.
-- Use `--jobs` and `--timeout` explicitly for reproducible runtime behavior.
-- Do not use `-h`/`--help` for routine operation unless absolutely necessary.
+Correctness rules:
+- Keep the target path explicit and scoped (absolute or clear workspace subpath).
+- Start with `p/default`; add focused packs only when they match the target stack.
+- Use `--quiet` and explicit `--jobs`/`--timeout` in automation for reproducible runs.
 
 Failure recovery:
-- If scans are too slow, narrow the target path and reduce the active rulesets before changing engine settings.
-- If scans time out, increase `--timeout` modestly or lower `--jobs`.
-- If output is too broad, scope `--config`, add `--severity`, or exclude known irrelevant paths.
-- If Pro mode fails, rerun with `--oss-only` or without `--pro` and note the loss of cross-file coverage.
+- Too slow → narrow target path and rulesets before touching engine settings.
+- Timeouts → raise `--timeout` modestly or lower `--jobs`.
+- Too broad → scope `--config`, add `--severity`, `--exclude` known-irrelevant paths.
+- Pro mode fails → rerun with `--oss-only` and note the loss of cross-file coverage.
 
-If uncertain, query web_search with:
-`site:semgrep.dev semgrep <flag> cli`
+Cannot do: it proves pattern presence, not exploitability — findings are hypotheses until validated dynamically; cross-file/taint analysis requires the Pro engine, so OSS-only runs miss multi-file flows.

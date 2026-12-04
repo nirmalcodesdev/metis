@@ -1,179 +1,135 @@
 ---
 name: asset-discovery
-description: Passive asset and attack-surface discovery via certificate transparency, TLS SAN pivoting, passive DNS, and ASN/IP enumeration to find hosts beyond subdomain brute force
+description: "Passive asset and attack-surface discovery via certificate transparency, TLS SAN pivoting, passive DNS, and ASN/IP enumeration, with artifact provenance feeding the endpoint inventory"
 ---
 
 # Asset Discovery
 
-Most engagements start from a small seed (one domain, one org name) but the real attack surface is far larger: forgotten hosts, staging/internal-named services, acquisitions, and infrastructure that never appears in a wordlist. Build a broad, deduplicated inventory using passive intelligence — certificate transparency, TLS certificate metadata, passive DNS, and ASN/IP data — then collapse it into a probed, classified attack surface. The aim is coverage and pivoting: every certificate, DNS record, and IP is a lead to more assets.
+Engagements start from a small seed (one domain, one org name) but the real surface is far larger: forgotten hosts, staging/internal-named services, acquisitions, and infrastructure absent from any wordlist. Build a broad, deduplicated inventory with passive intelligence, then collapse it into a probed, classified attack surface. Every certificate, DNS record, and IP is a lead to more assets.
 
 Only use this skill when all subdomains and related assets of the target are in scope — broad discovery pulls in hosts far beyond the seed.
 
-## Attack Surface
+## Enumeration Order
 
-- Hosts discoverable via issued certificates (CT logs) but absent from DNS brute force
-- Internal/staging/pre-prod hostnames leaked in certificate SAN lists
-- Sibling and acquisition domains sharing certificates, ASNs, or IP ranges with the seed
-- Wildcard and short-lived certs revealing naming conventions (`*.internal.example.com`, `k8s-*`, `argocd.*`)
-- ASN-owned IP ranges hosting services with no DNS name at all
-- Virtual hosts co-located on shared IPs (multiple apps behind one address)
-- Non-HTTP services on discovered hosts (databases, brokers, admin ports)
+Run in this order; each stage feeds the next. Every artifact records its source (provenance) — provenance determines confidence and how the artifact may be used downstream.
+
+1. **Seed** — domains, org/legal names, known IPs, email domains, code-host orgs.
+2. **Certificate transparency** — all logged certs per seed domain and org (crt.sh, CertSpotter, Censys/Shodan).
+3. **SAN/CN extraction** — parse every Subject CN and SAN from live TLS reads (`httpx -tls-grab` or `openssl s_client`); each new name is a new seed.
+4. **Passive DNS** — forward/reverse resolution with `dig`; historical records.
+5. **ASN/IP mapping** — netblock/ASN ownership expansion, then live-host sweeps.
+6. **Active TLS pivot** — `httpx -tls-grab` on live IPs/ports for SANs never sent to public CT.
+7. **Client-bundle extraction** — JS/source-map mining for internal hostnames and API prefixes (below).
+8. **Consolidate & probe** — dedupe, live probe, classify, route to specialists.
+
+## What Each Artifact Proves
+
+| Artifact | Proves | Provenance limits |
+|---|---|---|
+| CT log entry | A cert for this name was issued at time T | Historic; name may no longer resolve or belong to the org |
+| Live TLS SAN | The host currently serves a cert naming these hosts | Strongest ownership signal; active read catches names absent from public CT |
+| Shared cert fingerprint | Same controller owns all IPs presenting it | Strongest cross-asset link (acquisitions, shadow infra) |
+| Wildcard SAN (`*.corp.example.com`) | Naming convention exists | Implied hostnames need resolution+probe before counting |
+| A/AAAA record | Name currently maps to an address | CDN edge ≠ origin |
+| CNAME chain | Third-party provider or internal dependency (takeover lead) | Provider tombstones mimic availability |
+| PTR record | Co-located hostname on that IP | Shared-hosting neighbors are not the target's asset |
+| Historical DNS | Name existed and pointed somewhere | Stale entries on reassigned infra are false positives |
+| ASN ownership | Org controls the announced prefix | Cloud-hosted IPs belong to the provider — pivot via cert/vhost instead |
+| Served cert org/subject on an IP | Attribution of an unnamed service to the org | Single signal — corroborate with fingerprint pivot |
+| JS bundle / `.map` artifact (below) | The deployed frontend references these endpoints/hosts | Proves the app calls them, not that the host is live |
 
 ## High-Value Sources
 
 ### Certificate Transparency (CT)
 
-CT logs record nearly every publicly-trusted certificate. Query by domain (matches SAN/CN) and by organization name.
+Query by domain (matches SAN/CN) and by organization name.
 
-- **crt.sh + resilient no-key fallbacks** (`crt.sh` frequently returns `502`/`503`/`504` HTML error pages or times out on large domains — validate JSON before piping to `jq` and automatically fall back to free CT/passive APIs):
-  - Guarded `crt.sh` (skips HTML `502/504` error bodies instead of failing `jq`): `curl -fsSL --max-time 15 'https://crt.sh/?q=%25.example.com&output=json' | python3 -c "import sys,json; d=sys.stdin.read(); print('\n'.join(sorted({l.strip().lstrip('*.') for e in (json.loads(d) if d.lstrip().startswith('[') else []) for l in str(e.get('name_value','')).splitlines() if l.strip()})))"`
-  - **CertSpotter** (free, no key): `curl -fsSL 'https://api.certspotter.com/v1/issuances?domain=example.com&include_subdomains=true&expand=dns_names' | jq -r '.[].dns_names[]?' | sed 's/^\*\.//' | sort -u`
-  - **urlscan.io & HackerTarget** (free, no key):
-    - `curl -fsSL 'https://urlscan.io/api/v1/search/?q=domain:example.com&size=100' | jq -r '.results[]?.page.domain' | sort -u`
-    - `curl -fsSL 'https://api.hackertarget.com/hostsearch/?q=example.com' | cut -d, -f1 | sort -u`
-- **Censys / Shodan / Fofa** (API keys): search certs by `parsed.names`, `parsed.subject.organization`, or a specific `fingerprint_sha256`, then pivot to every host serving that cert.
-- Cross-check multiple indexes (`certspotter`, `urlscan.io`, `hackertarget`, Google CT, `subfinder`) — no single log is reliable or complete.
-- **Wildcards** (`*.corp.example.com`) reveal internal naming schemes even when individual hosts resolve privately; use them to seed targeted guesses (`grafana.corp`, `ci.corp`, `vault.corp`).
+- **crt.sh with no-key fallbacks** (crt.sh frequently 502/503/504s on large domains — validate JSON before `jq`):
+  - Guarded crt.sh: `curl -fsSL --max-time 15 'https://crt.sh/?q=%25.example.com&output=json' | python3 -c "import sys,json; d=sys.stdin.read(); print('\n'.join(sorted({l.strip().lstrip('*.') for e in (json.loads(d) if d.lstrip().startswith('[') else []) for l in str(e.get('name_value','')).splitlines() if l.strip()})))"`
+  - **CertSpotter** (free): `curl -fsSL 'https://api.certspotter.com/v1/issuances?domain=example.com&include_subdomains=true&expand=dns_names' | jq -r '.[].dns_names[]?' | sed 's/^\*\.//' | sort -u`
+  - **urlscan.io / HackerTarget** (free): `curl -fsSL 'https://urlscan.io/api/v1/search/?q=domain:example.com&size=100' | jq -r '.results[]?.page.domain' | sort -u`; `curl -fsSL 'https://api.hackertarget.com/hostsearch/?q=example.com' | cut -d, -f1 | sort -u`
+- **Censys/Shodan/Fofa** (keys): certs by `parsed.names`, `parsed.subject.organization`, `fingerprint_sha256` → pivot to every host serving that cert.
+- Cross-check multiple indexes — no single log is complete.
+- **Wildcards** reveal internal naming schemes (`*.internal.example.com`, `k8s-*`, `argocd.*`); use them to seed targeted guesses (`grafana.corp`, `ci.corp`, `vault.corp`).
 
-### TLS Certificate SAN/CN
+### TLS SAN/CN active reads
 
-- **SAN expansion**: one cert often lists many hostnames (marketing + api + admin + internal) — extract every SAN, not just the queried name.
-- **Shared-cert pivot**: the same cert fingerprint served on multiple IPs ties disparate assets to one owner.
-- **Issuer/org pivot**: certs sharing `subject.organization`/`organizationalUnit` frequently belong to the same target.
-- **Active read** catches names never submitted to public CT: `echo | openssl s_client -connect HOST:443 -servername HOST 2>/dev/null | openssl x509 -noout -text | grep -A1 'Subject Alternative Name'`
-- **Internal leak signal**: SANs like `localhost`, `*.internal`, `*.svc.cluster.local`, `*.local`, or RFC1918-style names on a public cert expose internal naming and sometimes internal services fronted publicly.
+- One cert often lists many hostnames (marketing + api + admin + internal) — extract every SAN.
+- Issuer/org pivots: certs sharing `subject.organization`/`organizationalUnit` frequently belong to the same target.
+- `echo | openssl s_client -connect HOST:443 -servername HOST 2>/dev/null | openssl x509 -noout -text | grep -A1 'Subject Alternative Name'`
+- **Internal leak signal**: SANs like `localhost`, `*.internal`, `*.svc.cluster.local`, RFC1918-style names on public certs — highest-signal leads.
 
-### Passive DNS
+### Passive DNS & ASN
 
-- Forward-resolve every name (A/AAAA/CNAME); keep CNAME chains — they reveal third-party providers and CDNs.
-- **Reverse DNS (PTR)** on discovered IPs surfaces co-located hostnames.
-- **Historical/passive DNS** (SecurityTrails, VirusTotal, `chaos`, passivedns providers) recovers names that no longer resolve but may still front live infra.
+- Forward-resolve every name (A/AAAA/CNAME); keep CNAME chains. PTR on discovered IPs surfaces co-located hostnames. Historical DNS (SecurityTrails, VirusTotal, chaos) recovers names that no longer resolve but may front live infra.
+- `whois -h whois.cymru.com " -v <IP>"` or BGP lookup → ASN → all announced prefixes as candidate assets. Cloud-hosted IPs: pivot via cert/vhost instead of netblock.
 
-### ASN & IP Ranges
+### Client bundle & source-map provenance → `query_surface`
 
-- Map a known IP to its ASN and netblock: `whois -h whois.cymru.com " -v <IP>"` or a BGP/ASN lookup.
-- If the org runs its own ASN, enumerate all announced prefixes and treat them as candidate assets.
-- For cloud-hosted targets the IP belongs to the provider, not the org — pivot via cert/vhost instead of netblock.
+JS bundles and source maps are recon artifacts, not afterthoughts — they prove the deployed application references endpoints that never appear in DNS, HTML, or CT:
+
+- `harvest_source_maps(script_url=...)` on client bundles recovers original TypeScript and `.js.map` files: internal microservice hostnames, shadow API versions (`/api/v1`, `/api/internal`), GraphQL persisted-query IDs, feature-flagged admin routes.
+- `extract_endpoints_from_js` pulls endpoint URLs and paths from bundles for hosts already in the inventory — every extracted hostname/prefix is a new discovery seed and a new candidate for the endpoint inventory.
+- Record provenance per artifact: which bundle, which source map, which build. An endpoint proven from a deployed bundle justifies entry into `query_surface`; an endpoint seen only in a stale source map needs a liveness probe first.
+- Classify origin vs edge before active fuzzing: CDN/WAF-fronted hosts (Cloudflare, CloudFront, Akamai, Fastly) need different concurrency and verification than direct origins.
 
 ## Recommended Tooling
 
-These tools are available in the sandbox and are pipeline-friendly with JSON output:
+Sandbox tools, pipeline-friendly JSON output:
 
-- **`subfinder`** — passive subdomain aggregation across many sources incl. CT: `subfinder -d example.com -all -recursive -silent -oJ -o subs.jsonl`
-- **`httpx`** — live probing plus cert/SAN grab in one pass: `httpx -l hosts.txt -tls-grab -json` (see methodology).
-- **`naabu`** — port sweep for non-HTTP services: `naabu -list hosts.txt -top-ports 100 -scan-type c -verify -silent` (use `-scan-type c` for unprivileged connect scan, or `sudo naabu ... -scan-type s` for raw SYN scan)
-- **`curl` + `jq`** — JSON-guarded **crt.sh** queries paired with `certspotter`, `urlscan.io`, and `hackertarget` fallbacks when `crt.sh` returns 502/504.
-- **`openssl s_client`** — active read of a live host's cert to extract SANs/CN.
-- **`dig`** / **`nslookup`** — forward/reverse (PTR) resolution and CNAME chains.
-- **`whois`** — ASN/netblock lookups (e.g. `whois -h whois.cymru.com`).
+- **`subfinder`** — passive aggregation incl. CT: `subfinder -d example.com -all -recursive -silent -oJ -o subs.jsonl`
+- **`httpx`** — live probe + cert/SAN grab in one pass: `httpx -l hosts.txt -sc -title -server -td -tls-grab -json -o assets.jsonl`
+- **`naabu`** — non-HTTP port sweep: `naabu -list hosts.txt -top-ports 100 -scan-type c -verify -silent` (`-scan-type c` unprivileged connect; `sudo` + `-scan-type s` for SYN)
+- **`curl` + `jq`** — guarded CT queries with fallbacks (above).
+- **`dig`**/`nslookup` — forward/reverse/PTR and CNAME chains. **`whois`** — ASN/netblock.
+- **`harvest_source_maps` / `extract_endpoints_from_js`** — bundle provenance for `query_surface`.
 
-Cross-source results — CT + passive DNS + `subfinder` together beat any single source. If you need a tool that is not installed, install it into the sandbox at runtime.
+Cross-source results (CT + passive DNS + subfinder) beat any single source. Missing tools can be installed at runtime.
 
 ## Key Techniques
 
-### Iterative Seed Expansion
-
-Every new name, PTR result, CNAME target, and cert SAN becomes a fresh seed. Loop CT → SAN extraction → passive DNS → ASN/range expansion until the asset set stops growing.
-
-### Cert-Fingerprint Pivoting
-
-Search Censys/Shodan by a cert's `fingerprint_sha256` to find every other host presenting the same certificate — the strongest cross-asset link for tying acquisitions and shadow infra to the target.
-
-### Naming-Convention Inference
-
-Wildcard SANs and observed hostnames expose the org's naming scheme; generate targeted candidates from it (`<service>.<env>.example.com`) rather than blind brute force.
-
-### IP-First Discovery
-
-For ASN-owned ranges, sweep IPs directly with `naabu`/`httpx` and read served certs (`httpx -tls-grab`, or `openssl s_client`) to find services that have no DNS name at all.
-
-### 404 Baseline Before Content Discovery
-
-Before any path enumeration, request two fake random paths on the host and
-record their status, length, and body hash. No discovered path counts as
-"found" until its response differs from that control — SPAs and catch-all
-routers serve HTTP 200 app shells for anything, and without the control they
-poison the endpoint inventory every later phase trusts. Note the control
-values (status/size/hash) in the recon notes so downstream agents can apply
-the same test.
-
-## Advanced Techniques
-
-- **Active SAN harvesting** across whole ranges with `httpx -tls-grab` (or `openssl s_client`) recovers internal hostnames never logged to public CT.
-- **Favicon and response hashing** (`httpx -favicon`, hash pivots in Shodan) clusters instances of the same app across unrelated hostnames.
-- **Vhost differentials**: probe a single IP with multiple `Host:` values to unmask co-located apps behind one address.
-- **Historical CT/DNS diffing** highlights recently issued certs and newly appearing hosts — high-signal for fresh or misconfigured deployments.
+- **Iterative seed expansion**: every name, PTR, CNAME target, and SAN becomes a fresh seed. Loop CT → SAN → passive DNS → ASN → bundle extraction until the set converges.
+- **Cert-fingerprint pivoting**: Censys/Shodan by `fingerprint_sha256` — strongest cross-asset link.
+- **Naming-convention inference**: generate targeted candidates from observed schemes (`<service>.<env>.example.com`) rather than blind brute force.
+- **IP-first discovery**: sweep ASN-owned ranges with `naabu`/`httpx` and read served certs for DNS-less services.
+- **404 baseline before content discovery**: request two random fake paths per host and record status, length, body hash. No path counts as found until its response differs from that control — SPAs and catch-all routers serve 200 app shells for anything and poison every downstream inventory. Record control values in recon notes so downstream agents apply the same test.
+- **Anti-bot realities**: open landing pages with 403/429/challenge-stubbed subpaths (`/api/*`, `/app`) are not empty surfaces. `harvest_antibot_clearance(target_url=...)` solves challenges in the stealth browser and persists clearance to `/workspace/.metis/clearance.json`; re-inject cookies + stealth UA into Katana/httpx/ffuf. For per-request token engines (Kasada), prefer bundle extraction and browser automation over blind HTTP fuzzing.
 
 ## Consolidation & Probing
 
-1. **Dedupe** names and IPs into one inventory; record source(s) per asset for confidence.
-2. **Live probe** with `httpx`, capturing status/title/tech/server and cert SANs in one pass — each grabbed SAN feeds back as a new seed:
-   `httpx -l hosts.txt -sc -title -server -td -tls-grab -json -o assets.jsonl`
-3. **Classify** assets by function from title/tech/path signals: app, API, marketing, auth, CI/CD, observability, storage, admin, VCS, mail. Cluster by role, not by a specific product.
-4. **Port sweep** interesting hosts with `naabu` for non-HTTP services (DBs, caches, brokers, mgmt ports).
-5. **Prioritize** by exposure and value, then hand each finding to the right specialist skill:
-   - Exposed dashboards / debug / observability / metadata leaks → `information_disclosure`
-   - Login/admin panels with default or weak creds → `weak_password_detection`
+1. **Dedupe** names and IPs into one inventory; record source(s) per asset.
+2. **Live probe** with `httpx` (status/title/tech/cert SANs in one pass) — each grabbed SAN feeds back as a seed.
+3. **Classify** by function from title/tech/path signals: app, API, marketing, auth, CI/CD, observability, storage, admin, VCS, mail. Cluster by role, not product.
+4. **Port sweep** interesting hosts with `naabu` for non-HTTP services.
+5. **Prioritize** and route to specialists:
+   - Exposed dashboards/debug/observability/metadata leaks → `information_disclosure`
+   - Login/admin panels with weak creds → `weak_password_detection`
    - Dangling DNS / unclaimed provider resources → `subdomain_takeover`
    - Cloud consoles/metadata surfaces → `aws` / `gcp` / `kubernetes`
 
-## Testing Methodology
+## When Recon Is Done
 
-1. **Seed** - domains, org/legal names, known IPs, email domains, code-host org
-2. **Certificate transparency** - pull all logged certs per seed domain and org name (crt.sh, Censys/Shodan)
-3. **SAN/CN extraction** - parse every Subject CN and SAN with `httpx -tls-grab` (or `openssl s_client`); each new name is a new seed
-4. **Passive DNS** - resolve forward and reverse with `dig`; harvest historical records
-5. **ASN/IP mapping** - `whois` the netblock/ASN to expand owned ranges, then sweep for live hosts
-6. **Active TLS pivot** - `httpx -tls-grab` on live IPs/ports to grab SANs missing from public CT
-7. **Consolidate & probe** - dedupe, `httpx` probe, classify, and route to specialists
+Recon is complete when all of these hold — otherwise keep iterating:
 
-## Validation
-
-1. Confirm each discovered asset actually resolves and serves content (live `httpx` result, not just a passive hit)
-2. Attribute assets to the target via matching cert org, shared cert fingerprint, or DNS under a seed domain
-3. Deduplicate vhost aliases and CDN edges down to distinct origins so the surface is not inflated
-4. Record provenance (which source produced each asset) for reproducibility
+1. **Convergence**: a full loop (CT → SAN → DNS → ASN → bundle extraction) adds no new assets.
+2. **Liveness**: every retained asset has a live probe result, not just a passive hit; the 404 baseline is recorded per host.
+3. **Attribution**: each asset attributed via cert org, shared fingerprint, or DNS under a seed domain; CDN/vhost aliases deduped to distinct origins so the surface isn't inflated.
+4. **Provenance**: source recorded per asset; bundle/source-map artifacts mapped to `query_surface` entries with their provenance.
+5. **Routing**: each classified asset handed to the matching specialist skill.
 
 ## False Positives
 
-- CDN/edge hostnames and provider default names that are not org-owned
-- Shared-hosting neighbors on the same IP (vhost co-tenancy, not the target's asset)
-- Stale historical DNS entries pointing at reassigned infrastructure
-- Wildcard-cert-implied hostnames that never actually resolve or serve content
-
-## Impact
-
-- Expanded attack surface: forgotten, staging, and internal-named hosts brute force misses
-- Discovery of misconfigured or unauthenticated services fronted by leaked internal hostnames
-- Attribution of shadow infra, acquisitions, and sibling domains to the target
-- A prioritized, classified inventory that feeds every downstream specialist skill
+- CDN/edge hostnames and provider default names that are not org-owned.
+- Shared-hosting neighbors on the same IP (co-tenancy, not the target's asset).
+- Stale historical DNS pointing at reassigned infrastructure.
+- Wildcard-implied hostnames that never resolve or serve.
+- Endpoints extracted from stale bundles/sourcemaps for builds no longer deployed.
 
 ## Pro Tips
 
-1. Loop the pipeline — every SAN, PTR, and CNAME target is a new seed until the set converges.
-2. crt.sh is the cheapest high-yield source (no key); Censys/Shodan add cert-fingerprint and vhost pivoting when keys exist.
-3. Always cert-grab live hosts with `httpx -tls-grab` (or `openssl s_client`) — active SANs catch internal hostnames never sent to public CT.
+1. Loop the pipeline — every SAN, PTR, CNAME, and bundle-extracted host is a new seed until convergence.
+2. crt.sh is the cheapest high-yield source; Censys/Shodan add fingerprint/vhost pivoting when keys exist.
+3. Always cert-grab live hosts — active SANs catch internal names never sent to public CT.
 4. Internal-looking SANs (`*.internal`, `*.svc.cluster.local`, staging names) are the highest-signal leads.
-5. Wildcard SANs reveal naming conventions — seed targeted guesses instead of blind brute force.
-6. Cluster by function, not product name, so the workflow generalizes to any exposed service.
-7. Keep JSON output throughout so stages chain cleanly (`subfinder` → `dig` → `httpx` → `naabu`).
-
-## Client Bundle & Sourcemap Surface Extraction (2026)
-
-- **Sourcemap & Webpack Chunk Mining**:
-  Pair infrastructure discovery with application-layer bundle extraction (`harvest_source_maps` and `extract_endpoints_from_js`). Next.js `_buildManifest.js`, Vite/Webpack chunk maps, and `.js.map` files frequently disclose internal microservice hostnames, shadow API versions (`/api/v1`, `/api/internal`), GraphQL persisted query IDs, and feature-flagged admin routes that never appear in public DNS or HTML links.
-- **Origin vs Edge Classification**:
-  Before launching active fuzzing, classify whether each discovered host sits behind a CDN/WAF (Cloudflare, CloudFront, Akamai, Fastly) or exposes a direct origin service, and adjust concurrency and verification strategy accordingly.
-
-## Anti-Bot Resilience & Quality Guardrails (2026)
-
-- **Challenge Detection vs Real Dead-Ends**:
-  Many mature programs have open landing pages (`/`) but guard sensitive subpaths (`/api/*`, `/login`, `/app`) with anti-bot systems (Kasada, Cloudflare Turnstile, DataDome, Akamai, AWS WAF). When crawlers or probes encounter 403/429 responses or challenge stubs with no HTML links, **never treat this as an empty attack surface or abandon recon**.
-- **Clearance Harvesting Workflow**:
-  1. Call `harvest_antibot_clearance(target_url=...)` to solve the challenge in the stealth browser runtime and persist clearance tokens to `/workspace/.metis/clearance.json`.
-  2. Re-inject the clearance cookies and stealth User-Agent into Katana, httpx, and ffuf.
-  3. When bot engines enforce single-use per-request tokens (e.g. Kasada endpoint protection), prioritize client bundle endpoint extraction (`extract_endpoints_from_js`, `harvest_source_maps`) and browser automation over blind HTTP fuzzing.
-
-## Summary
-
-Broad passive discovery — CT + TLS SAN pivoting + passive DNS + ASN/IP mapping, looped until convergence — finds the assets brute force misses, especially internal-named and forgotten services leaked through certificates. Build the inventory with `subfinder`, `httpx`, `naabu`, and CT/DNS/cert queries, probe and classify it generically, then route each interesting asset to the specialist skill for its class.
+5. Keep JSON output throughout so stages chain cleanly (`subfinder` → `dig` → `httpx` → `naabu`).
+6. Bundle/source-map extraction is recon, not an optional extra — it feeds `query_surface` with provenance no DNS source can provide.

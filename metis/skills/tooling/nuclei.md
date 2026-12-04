@@ -5,70 +5,40 @@ description: Exact Nuclei command structure, template selection, and bounded hig
 
 # Nuclei CLI Playbook
 
-Official docs:
-- https://docs.projectdiscovery.io/opensource/nuclei/running
-- https://docs.projectdiscovery.io/opensource/nuclei/mass-scanning-cli
-- https://github.com/projectdiscovery/nuclei
+**Reach for nuclei** for templated vulnerability checks across a target list — CVEs, misconfigurations, exposed panels, default creds — but only with template selection aligned to confirmed fingerprints. It answers "which known-bad patterns are present".
 
-Canonical syntax:
-`nuclei [flags]`
+Canonical syntax: `nuclei [flags]`
 
-High-signal flags:
-- `-u, -target <url>` single target
-- `-l, -list <file>` targets file
-- `-im, -input-mode <mode>` list/burp/jsonl/yaml/openapi/swagger
-- `-t, -templates <path|tag>` explicit template path(s)
-- `-tags <tag1,tag2>` run by tag
-- `-s, -severity <critical,high,...>` severity filter
-- `-as, -automatic-scan` tech-mapped automatic scan
-- `-ni, -no-interactsh` disable OAST/interactsh requests
-- `-rl, -rate-limit <n>` global request rate cap
-- `-c, -concurrency <n>` template concurrency
-- `-bs, -bulk-size <n>` hosts in parallel per template
-- `-timeout <seconds>` request timeout
-- `-retries <n>` retries
-- `-stats` periodic scan stats output
-- `-silent` findings-only output
-- `-j, -jsonl` JSONL output
-- `-o <file>` output file
+Flags that matter:
+- `-u`/`-l` targets; `-im, -input-mode` list/burp/jsonl/yaml/openapi/swagger
+- Template selection (always provide one): `-t <path|tag>`, `-tags <list>`, or `-as, -automatic-scan` (tech-mapped)
+- `-s, -severity` filter; `-ni, -no-interactsh` disable OAST callbacks; `-stats` progress
+- Rate controls: `-rl, -rate-limit`, `-c, -concurrency`, `-bs, -bulk-size`, `-timeout`, `-retries`
+- `-silent -j -o <file>` JSONL findings-only output
 
-Agent-safe baseline for automation:
+Agent-safe baseline:
 `nuclei -l targets.txt -as -s critical,high -rl 50 -c 20 -bs 20 -timeout 10 -retries 1 -silent -j -o nuclei.jsonl`
 
-Common patterns:
-- Focused severity scan:
-  `nuclei -u https://target.tld -s critical,high -silent -o nuclei_high.txt`
-- List-driven controlled scan:
-  `nuclei -l targets.txt -as -rl 50 -c 20 -bs 20 -timeout 10 -retries 1 -j -o nuclei.jsonl`
-- Tag-driven run:
-  `nuclei -l targets.txt -tags cve,misconfig -s critical,high,medium -silent`
-- Explicit templates:
-  `nuclei -l targets.txt -t http/cves/ -t dns/ -rl 30 -c 10 -bs 10 -j -o nuclei_templates.jsonl`
-- Deterministic non-OAST run:
-  `nuclei -l targets.txt -as -s critical,high -ni -stats -rl 30 -c 10 -bs 10 -timeout 10 -retries 1 -j -o nuclei_no_oast.jsonl`
+Patterns:
+- Tag-driven: `nuclei -l targets.txt -tags cve,misconfig -s critical,high,medium -silent`
+- Explicit templates: `nuclei -l targets.txt -t http/cves/ -rl 30 -c 10 -bs 10 -j -o nuclei_templates.jsonl`
+- Deterministic non-OAST run: add `-ni`.
 
-Critical correctness rules:
-- Provide a template selection method (`-as`, `-t`, or `-tags`); avoid unscoped broad runs.
-- Keep `-rl`, `-c`, and `-bs` explicit for predictable resource use.
-- Use `-ni` when outbound interactsh/OAST traffic is not expected or not allowed.
-- Use structured output (`-j -o <file>`) for automation.
+**Output signal**: JSONL findings with matched template, URL, and extracted data. **Every match is an unverified lead, not a finding** — confirm against a counterevidence baseline (nonexistent-path 404 comparison, body verification) before reporting; commodity sweeps against bespoke apps generate WAF blocks and false positives with near-zero signal.
 
-Usage rules:
-- **Target-aligned template selection (No blind CVE sweeps on bespoke apps)**: Run `-tags cve` or product-specific templates only when fingerprinting confirms a matching third-party COTS product or service. Firing broad commodity CVE sweeps against bespoke SaaS endpoints generates WAF blocks and false positives with near-zero signal.
-- **Every Nuclei match requires manual/scripted verification**: Treat `nuclei` hits as unverified leads; always confirm against the `counterevidence` baseline (e.g. non-existent path 404 comparison and body verification) before reporting.
-- Start with severity/tags/templates filters to keep runs explainable and use conservative rate limits (`-rl 15 -c 5`) on WAF-protected targets.
-- Keep retries conservative (`-retries 1`) unless transport instability is proven.
-- Do not use `-h`/`--help` for routine operation unless absolutely necessary.
+Correctness rules:
+- Template selection must match fingerprints: run `-tags cve` or product-specific templates only when fingerprinting confirms a matching third-party product. No blind CVE sweeps.
+- Keep `-rl`, `-c`, `-bs` explicit; conservative `-retries 1` unless transport instability is proven.
+- On WAF-protected targets: `-rl 15 -c 5`.
+- Use `-ni` when outbound interactsh/OAST traffic is not expected or allowed.
 
-Proxy load discipline (every request already flows through the in-container Caido proxy):
-- All sandbox HTTP(S) traffic is intercepted and persisted by the Caido sidecar, so template sweeps multiply proxy load by `-c` × `-bs` workers. Stay at or below `-rl 50 -c 20`; if `list_requests` shows the proxy struggling, drop to `-rl 15 -c 5` before continuing.
-- If requests fail with connection errors mid-sweep, the proxy is saturated or restarting — pause a few seconds and resume with a narrowed template set instead of re-running the full sweep.
+Proxy load discipline (all traffic already flows through Caido):
+- Worker count is `-c` × `-bs`; stay at or below `-rl 50 -c 20`, dropping to `-rl 15 -c 5` if `list_requests` shows the proxy struggling.
+- Mid-sweep connection errors = proxy saturated/restarting — pause, resume narrowed, don't re-run the full sweep.
 
 Failure recovery:
-- If performance degrades, lower `-c/-bs` before lowering `-rl`.
-- If proxy tools report "no project selected", a database error, or a suddenly empty site map, call `repair_proxy_project` once and retry the sweep — the proxy state is restored in place and captured traffic (and evidence ids) survive. Do not try to drive `caido-cli` or its API by hand.
-- If findings are unexpectedly empty, verify template selection (`-as` vs explicit `-t/-tags`).
-- If scan duration grows, reduce target set and enforce stricter template/severity filters.
+- Performance degrades → lower `-c`/`-bs` before `-rl`.
+- Proxy tools report "no project selected", database errors, or a suddenly empty site map → call `repair_proxy_project` once and retry; captured traffic and evidence ids survive. Never drive `caido-cli` by hand.
+- Empty findings → verify template selection; long duration → stricter `-t`/`-tags`/`-s` filters and smaller target set.
 
-If uncertain, query web_search with:
-`site:docs.projectdiscovery.io nuclei <flag> running`
+Cannot do: it proves only what its templates encode — bespoke business logic, multi-step chains, and anything requiring session state need manual/scripted testing.

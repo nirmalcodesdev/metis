@@ -7,17 +7,16 @@ description: Balanced security assessment with systematic methodology and full a
 
 Balanced security assessment with structured methodology. Thorough coverage without exhaustive depth.
 
-## Approach
+## Budget Trade-offs
 
-Systematic testing across the full attack surface. Understand the application before exploiting it.
+Standard is the default mode. Relative to quick, you buy full-surface mapping and business-logic depth. Relative to deep, you defer: exhaustive multi-wordlist content discovery, every-endpoint-every-technique injection sweeps, race-condition campaigns on all state changes, and exotic protocol work (smuggling, multi-step cache chains) — take those only when recon shows a specific signal pointing at them, not by default. Front-load recon and business-logic analysis (~40% of budget); a test driven by a real model of the app outperforms three sweep scans.
 
 ## Phase 1: Reconnaissance
 
 **Whitebox (source available)**
 - Map codebase structure: modules, entry points, routing
 - Run `semgrep` first-pass triage to prioritize risky flows before deep manual review
-- Run at least one AST-structural mapping pass (`sg` and/or Tree-sitter), then use outputs for route, sink, and trust-boundary mapping
-- Keep AST output bounded to relevant paths and hypotheses; avoid whole-repo generic function dumps
+- Run at least one AST-structural mapping pass (`sg` and/or Tree-sitter), then use outputs for route, sink, and trust-boundary mapping; keep AST output bounded to relevant paths and hypotheses
 - Identify architecture pattern (MVC, microservices, monolith)
 - Trace input vectors: forms, APIs, file uploads, headers, cookies
 - Review authentication and authorization flows
@@ -41,6 +40,8 @@ Before testing for vulnerabilities, understand the application:
 - **Data access rules** - what data should be isolated between users
 - **State transitions** - order lifecycle, account status changes
 - **Trust boundaries** - where does privilege or sensitive data flow
+
+This model decides where testing budget goes — the largest gap between what the app assumes and what an attacker controls.
 
 ## Phase 3: Systematic Testing
 
@@ -67,7 +68,7 @@ Test each attack surface methodically. Spawn focused subagents for different are
 
 **Business Logic**
 - Multi-step process bypass (skip steps, reorder)
-- Race conditions on state-changing operations
+- Race conditions on the highest-value state-changing operations
 - Boundary conditions: negative values, zero, extremes
 - Transaction replay and manipulation
 
@@ -84,16 +85,16 @@ Test each attack surface methodically. Spawn focused subagents for different are
 - Document all confirmed vulnerabilities with reproduction steps
 - Severity based on exploitability and business impact
 - Remediation recommendations
-- Note areas requiring further investigation
+- Note areas requiring further investigation (deferred-to-deep work goes here, explicitly)
 
 ## Chaining
 
 Always ask: "If I can do X, what does that enable next?" Keep pivoting until reaching maximum privilege or data exposure.
 
-Prefer complete end-to-end paths (entry point → pivot → privileged action/data) over isolated findings. Use the application as a real user would—exploit must survive actual workflow and state transitions.
+Prefer complete end-to-end paths (entry point → pivot → privileged action/data) over isolated findings. Use the application as a real user would — exploit must survive actual workflow and state transitions.
 
 When you discover a useful pivot (info leak, weak boundary, partial access), immediately pursue the next step rather than stopping at the first win.
 
 ## Mindset
 
-Methodical and systematic. Document as you go. Validate everything—no assumptions about exploitability. Think about business impact, not just technical severity.
+Methodical and systematic. Document as you go. Validate everything — no assumptions about exploitability. Think about business impact, not just technical severity.

@@ -1,244 +1,127 @@
 ---
 name: nextjs
-description: Security testing playbook for Next.js covering App Router, Server Actions, RSC, and Edge runtime vulnerabilities
+description: "Next.js security testing: middleware/proxy bypass, Server Actions as public RPC, RSC flight-data leakage, cache-boundary failures, and runtime divergence"
 ---
 
 # Next.js
 
-Security testing for Next.js applications. Focus on authorization drift across runtimes (Edge/Node), caching boundaries, server actions, and middleware bypass.
+Test Next.js applications. Authorization often lives in middleware/proxy (a network-boundary layer), data flows to the client through RSC payloads even when unrendered, and Server Actions are public POST endpoints. Each default below is paired with the check that catches it.
 
-## Attack Surface
+## Version Triage
 
-**Routers**
-- App Router (`app/`) and Pages Router (`pages/`) often coexist
-- Route Handlers (`app/api/**`) and API routes (`pages/api/**`)
-- Middleware/proxy: inspect `middleware.ts`, `proxy.ts`, installed Next.js metadata, and runtime configuration. Check the matching framework docs for supported filenames, Node/Edge behavior, and feature status before selecting runtime-specific probes ([migration guide](https://nextjs.org/docs/app/guides/upgrading/version-16)).
+Establish the deployed build from package metadata, lockfiles, or runtime evidence. Verify release/support status and applicable fixes through current official docs and advisories — linked advisories are starting points, not a complete list. Recheck when the target build changes; mark status unverified if evidence is unavailable.
 
-**Runtimes**
-- Node.js (full API access)
-- Edge (V8 isolates, restricted APIs)
-
-**Rendering & Caching**
-- SSR, SSG, ISR, on-demand revalidation
-- RSC (React Server Components) with fetch cache
-- Draft/preview mode
-
-**Data Paths**
-- Server Components, Client Components
-- Server Actions (streamed POST with `Next-Action` header)
-- `getServerSideProps`, `getStaticProps`
-
-**Integrations**
-- NextAuth.js (callbacks, CSRF, callbackUrl)
-- `next/image` optimization and remote loaders
-
-## High-Value Targets
-
-- Middleware-protected routes (auth, geo, A/B)
-- Admin/staff paths, draft/preview content, on-demand revalidate endpoints
-- RSC payloads and flight data, streamed responses
-- Image optimizer and custom loaders, remotePatterns/domains
-- NextAuth callbacks (`/api/auth/callback/*`), sign-in providers
-- Edge-only features (bot protection, IP gates) and their Node equivalents
+- **Next.js 16** (Oct 2025): `middleware.ts` renamed to `proxy.ts` (export `proxy`); `cacheComponents` opt-in/off by default; `images.domains` removed in favor of `remotePatterns`; `revalidateTag` signature changed. Test both filenames — a `middleware.ts` ignored by v16 means its authorization silently never runs.
+- **Middleware bypass (CVE-2025-29927)**: `x-middleware-subrequest` header can skip middleware-only authorization on affected builds. Resolve the installed branch and hosting protections from the advisory; check whether external headers reach the origin and whether the destination enforces authorization independently ([advisory](https://github.com/vercel/next.js/security/advisories/GHSA-f82v-jwr5-mffw)).
+- **React2Shell (CVE-2025-55182)**: App Router apps can expose the vulnerable RSC decoder without explicit Server Actions — identify the bundled `react-server-dom-*` implementation and client-only/Pages-only exposure differences; check patched branches including source-disclosure and DoS fixes ([RCE advisory](https://react.dev/blog/2025/12/03/critical-security-vulnerability-in-react-server-components), [RSC advisories](https://react.dev/blog/2025/12/11/denial-of-service-and-source-code-exposure-in-react-server-components)).
+- **Image paths**: `/_next/image` optimizer and Node `next/og` `ImageResponse` are separate input paths — trace attacker-controlled image bytes into native decoders and SVG content into image construction; URL allowlisting does not make image contents trusted ([optimizer](https://nextjs.org/blog/august-2026-security-release), [ImageResponse](https://github.com/vercel/next.js/security/advisories/GHSA-vcvr-r3jv-pc5j)).
 
 ## Reconnaissance
 
-At each assessment, establish the deployed build from package metadata, lockfiles, or runtime evidence. Verify release/support status and applicable fixes through current official docs, advisories, or upstream source; linked advisories are starting points, not a complete or permanently current list. Recheck when the target build or proposed remediation changes, and mark status unverified if evidence is unavailable.
+Purpose: build the route inventory that feeds `discover_api_surface`, `extract_endpoints_from_js`, and later `query_surface`. Artifacts and what each proves:
 
-**Route Discovery**
+- **`__BUILD_MANIFEST` / build manifests** (`/_next/static/<buildId>/_buildManifest.js`, `_ssgManifest.js`) → deployed route list. Chunk filenames map to routes (`admin.js` → `/admin`). Browser console: `__BUILD_MANIFEST.sortedPages`.
+- **Source maps** — `harvest_source_maps(script_url=...)` on client bundles recovers original TypeScript: internal Server Action names/IDs, parameter interfaces, hidden routes. Deployed `.map` files under `/_next/static/` are themselves an exposure finding.
+- **`__NEXT_DATA__` / RSC flight payloads** → server-fetched props including data never rendered in the DOM.
+- **Server Action IDs** — Network tab POSTs with `Next-Action` header; grep client chunks for `$$ACTION_ID_` and `Next-Action`.
+- **`NEXT_PUBLIC_*` env vars** → client-side secrets and internal URL/flag leakage.
+- **`/sitemap.xml`, `/robots.txt`, `/sitemap-*.xml`** → admin/internal/preview paths hidden from the UI.
+- **`x-middleware-rewrite`/`x-nextjs-redirect` response headers + 307s** → middleware-protected route topology.
 
-```javascript
-// Browser console - list all routes
-console.log(__BUILD_MANIFEST.sortedPages.join('\n'))
+Recon is done when: route inventory covers both routers (App + Pages), Server Action IDs are harvested, source maps fetched, and discovered routes verified as deployed (200/403) — a build-artifact hit with a 404 is not a route.
 
-// Inspect server-fetched data
-JSON.parse(document.getElementById('__NEXT_DATA__').textContent).props.pageProps
+## Defaults → Checks
 
-// List public environment variables
-Object.keys(process.env).filter(k => k.startsWith('NEXT_PUBLIC_'))
-```
+### Server Actions = public RPC
 
-**Build Artifacts**
-```
-GET /_next/static/<buildId>/_buildManifest.js
-GET /_next/static/<buildId>/_ssgManifest.js
-GET /_next/static/chunks/pages/
-GET /_next/static/chunks/app/
-```
-Chunk filenames map to routes (e.g., `admin.js` → `/admin`).
+Every `'use server'` function compiles to an independent public POST endpoint keyed by an opaque `Next-Action` ID. They are not private functions, and UI-level conditionals are not authorization.
 
-**Source Maps**
+- **Missing authorization / BOLA**: invoke every harvested action with attacker credentials (`user_b`) supplying victim IDs (`user_a`); omit arguments the UI would always send. Compare mutations with no client-side entry point — harvest guarantees coverage.
+- **CSRF/origin handling**: Next.js validates `Origin` against `Host` for Actions. Test omitted `Origin`, `Origin: null` (sandboxed iframe/data URL), and reverse-proxy `Host`/`X-Forwarded-Host` rewriting.
+- **ID sources**: client chunks and source maps (above).
 
-Check `/_next/static/` for exposed `.map` files revealing route structure, server action IDs, and internal functions.
+### RSC flight data leakage
 
-**Client Bundle Mining**
+App Router streams use the RSC flight protocol (`Content-Type: text/x-component`) with line-delimited chunks (`0:{"name":"AdminPanel"}`). Inspect streams for unrendered server state, serialized DB models, session tokens, and hidden feature flags transmitted over the wire regardless of DOM rendering. Check: diff flight payloads across principals — User A's stream must not contain User B's data (`replay_across_principals`).
 
-Search main-*.js for: `pathname:`, `href:`, `__next_route__`, `serverActions`, API endpoints. Grep for `API_KEY`, `SECRET`, `TOKEN`, `PASSWORD` to find accidentally leaked credentials.
+### Cache-boundary defaults
 
-**Server Action Discovery**
+- User-bound data cached without identity keys — personalized content from shared cache/CDN. Missing `no-store` on sensitive fetches matters only when they enter a shared cache; determine `fetch`/GET Route Handler defaults for the deployed version from docs and observed responses.
+- **`cacheComponents` (Next 16)**: inspect `use cache` arguments and closed-over values, `cacheTag`/`cacheLife`, and invalidation for user/tenant separation ([caching docs](https://nextjs.org/docs/app/getting-started/cache-components)).
+- **ISR**: stale-while-revalidate serving user-specific data; weak secrets in on-demand revalidation URLs; Referer-disclosed tokens or unvalidated hosts triggering `revalidatePath`/`revalidateTag`.
+- Check: strip cookies / alter identity headers and compare ETags and bodies (`verify_boolean_differential`); redirect responses don't count as proof.
 
-Inspect Network tab for POST requests with `Next-Action` header. Extract action IDs from response streams and hydration data.
+### Middleware/proxy bypass
 
-**Additional Leakage**
-- `/sitemap.xml`, `/robots.txt`, `/sitemap-*.xml` for unintended admin/internal/preview paths
-- Client bundles/env for secret paths and preview/admin flags (many teams hide routes via UI only)
+- `x-middleware-subrequest` (version-gated above) and `x-nextjs-data` probing.
+- **Path normalization differentials**: `/api/users` vs `/api/users/`, `//api/users`, `/api/./users`, encoded segments — middleware and route handlers may normalize differently. Check: differential 403-vs-200 responses; redirects don't count.
+- **Parameter pollution**: middleware checks first value, handler uses last/array (`?id=1&id=2`, `?filter[]=a&filter[]=b`).
+- Root cause rule: middleware-only authorization is a finding class on its own — confirm the destination (Route Handler, Server Action) enforces auth independently.
 
-## Key Vulnerabilities
+### Auth defaults (NextAuth/Auth.js)
 
-### RSC and Image Processing
+- Missing/relaxed `state`/`nonce`/PKCE per provider → login CSRF, token mix-up (route to `oauth` skill for the flow matrix).
+- Open redirect via `callbackUrl` and mis-scoped allowed hosts.
+- Session token audience/issuer not enforced across routes; cross-service token reuse; forced-callback session hijacking.
 
-- **React2Shell (CVE-2025-55182):** App Router applications can expose the vulnerable RSC decoder without explicit Server Actions. Identify the bundled `react-server-dom-*` implementation and trace requests into decoding; client-only React and Pages-only apps have different exposure. Check the framework's patched branch, including source-disclosure and DoS fixes ([RCE advisory](https://react.dev/blog/2025/12/03/critical-security-vulnerability-in-react-server-components), [RSC advisories](https://react.dev/blog/2025/12/11/denial-of-service-and-source-code-exposure-in-react-server-components)).
-- Treat `/_next/image` optimization and Node `next/og` `ImageResponse` as separate input paths. Trace attacker-controlled image bytes into native decoders, and SVG content/attributes/styles into image construction. URL allowlisting does not make image contents trusted; match the decoder, runtime, and Next.js version to the relevant advisory ([optimizer](https://nextjs.org/blog/august-2026-security-release), [ImageResponse](https://github.com/vercel/next.js/security/advisories/GHSA-vcvr-r3jv-pc5j)).
+### Data exposure defaults
 
-### Middleware Bypass
+- **`__NEXT_DATA__` over-fetching**: full user objects, internal IDs, tokens, admin-only fields passed to client but unrendered; ORM select-all patterns; forwarded API responses with debug metadata. Check: cross-user prop comparison; confirm exposed fields absent from DOM but present in payload.
+- **Environment divergence**: staging/dev serializing more fields than prod.
 
-**Known Techniques**
-- `x-middleware-subrequest` header crafting (CVE-2025-29927): middleware-only authorization can be skipped on affected deployments. Resolve the installed branch and hosting protections from the advisory and provider configuration, then check whether external headers reach the origin and the destination enforces authorization independently ([advisory](https://github.com/vercel/next.js/security/advisories/GHSA-f82v-jwr5-mffw)).
-- `x-nextjs-data` probing
-- Look for 307 + `x-middleware-rewrite`/`x-nextjs-redirect` headers
+### Image optimizer SSRF
 
-**Path Normalization**
-```
-/api/users
-/api/users/
-/api//users
-/api/./users
-```
-Middleware may normalize differently than route handlers. Test double slashes, trailing slashes, dot segments.
+- Broad `images.domains`/`remotePatterns`; internal hosts, IPv4/IPv6 variants, DNS rebinding; redirect-chain protocol smuggling; cache poisoning via URL normalization differences across users.
 
-**Parameter Pollution**
-```
-?id=1&id=2
-?filter[]=a&filter[]=b
-```
-Middleware checks first value, handler uses last or array.
+### Runtime divergence (Edge vs Node)
 
-### Server Actions (App Router)
+- Defenses relying on Node-only modules skipped on Edge; `x-forwarded-*` trust differing per runtime; same route behaving differently across runtimes. Check: hit each route under both runtimes where the app deploys both.
 
-- **Public RPC Nature**: Every Server Action defined with `'use server'` is compiled into an independent public POST endpoint identified by an opaque action ID passed in the `Next-Action` header (e.g. `Next-Action: c49b018...`). They are NOT private functions.
-- **Missing Authorization & BOLA in Actions**: Developers frequently write Server Actions inline in React components and omit server-side authorization checks, assuming the action can only be invoked from the client-side UI where buttons are conditionally hidden. Always invoke Server Actions with attacker credentials (`user_b`) supplying victim IDs (`user_a`).
-- **Harvesting Action IDs**:
-  - Run `harvest_source_maps(script_url=...)` on client `.js` bundles to recover original TypeScript source maps (`.js.map`), exposing internal Server Action function names, parameter interfaces, and action IDs.
-  - Search client JS chunks for `$$ACTION_ID_` or strings containing `Next-Action`.
-- **CSRF & Origin Header Bypasses**:
-  - Next.js validates the `Origin` header against the `Host` header for Server Actions.
-  - Test omitting the `Origin` header entirely or sending `Origin: null` (from a sandboxed iframe or data URL).
-  - Check for reverse proxy configurations stripping or rewriting `Host` or `X-Forwarded-Host`.
-- **RSC Flight Protocol & Stream Parsing**:
-  - App Router data streams use the React Server Components (RSC) flight protocol (`Content-Type: text/x-component`).
-  - Response streams contain line-delimited chunks (e.g. `0:{"name":"AdminPanel"}`, `1:HL["/styles.css"]`).
-  - Inspect RSC streams for unrendered server state, serialized database models, session tokens, or hidden feature flags that are transmitted over the wire even if not rendered in the client DOM.
+### Client-side
 
-### RSC & Caching
-
-**Cache Boundary Failures**
-- User-bound data cached without identity keys (ETag/Set-Cookie unaware)
-- Personalized content served from shared cache/CDN
-- Missing `no-store` on sensitive fetches matters only when they enter a shared cache. Determine `fetch` and GET Route Handler defaults for the deployed version from docs/configuration and observed responses. Where Cache Components are enabled, inspect `use cache` arguments/closed-over values, `cacheTag`, `cacheLife`, and invalidation for user/tenant separation ([caching documentation](https://nextjs.org/docs/app/getting-started/cache-components)).
-
-**Flight Data Leakage**
-
-Inspect streamed RSC payloads for serialized sensitive fields in props.
-
-**ISR Issues**
-- Stale-while-revalidate responses containing user-specific or tenant-dependent data
-- Weak secrets in on-demand revalidation endpoint URLs
-- Referer-disclosed tokens or unvalidated hosts triggering `revalidatePath`/`revalidateTag`
-- Header-smuggling or method variations to trigger revalidation
-
-### Authentication
-
-**NextAuth Pitfalls**
-- Missing/relaxed state/nonce/PKCE per provider (login CSRF, token mix-up)
-- Open redirect in `callbackUrl` or mis-scoped allowed hosts
-- JWT audience/issuer not enforced across routes
-- Cross-service token reuse
-- Session hijacking by forcing callbacks
-
-**Session Boundaries**
-- Different auth enforcement between App Router and Pages Router
-- API routes vs Route Handlers authorization inconsistency
-
-### Data Exposure
-
-**__NEXT_DATA__ Over-fetching**
-
-Server-fetched data passed to client but not rendered:
-- Full user objects when only username needed
-- Internal IDs, tokens, admin-only fields
-- ORM select-all patterns exposing entire records
-- API responses forwarded without sanitization (metadata, cursors, debug info)
-
-**Environment-Dependent Exposure**
-- Staging/dev accidentally exposes more fields than production
-- Inconsistent serialization logic across environments
-
-**Props Inspection**
-```javascript
-// Check for sensitive data in page props
-JSON.parse(document.getElementById('__NEXT_DATA__').textContent).props
-```
-Look for `_metadata`, `_internal`, `__typename` (GraphQL), nested sensitive objects.
-
-### Image Optimizer SSRF
-
-**Remote Patterns**
-- Broad `images.domains`/`remotePatterns` in `next.config.js`
-- Test: internal hosts, IPv4/IPv6 variants, DNS rebinding
-
-**Custom Loaders**
-- Protocol smuggling via redirect chains
-- Cache poisoning via URL normalization differences affecting other users
-
-### Runtime Divergence
-
-**Edge vs Node**
-- Defenses relying on Node-only modules skipped on Edge
-- Header trust differs (`x-forwarded-*` handling)
-- Same route may behave differently across runtimes
-
-### Client-Side
-
-**XSS Vectors**
-- `dangerouslySetInnerHTML`
-- Markdown renderers
-- User-controlled href/src attributes
-- Validate CSP/Trusted Types coverage for SSR/CSR/hydration
-
-**Hydration Mismatches**
-
-Server vs client render differences can enable gadget-based XSS.
-
-### Draft/Preview Mode
-
-- Secret URLs/cookies enabling preview
-- Preview secrets leaked in client bundles/env
-- Setting preview cookies from subdomains or via open redirects
+- `dangerouslySetInnerHTML`, markdown renderers, user-controlled `href`/`src`; validate CSP/Trusted Types coverage for SSR/CSR/hydration; hydration mismatches enabling gadget-based XSS.
+- **Draft/preview mode**: secret URLs/cookies enabling preview; preview secrets in client bundles; preview cookie setting via subdomains or open redirects.
 
 ## Bypass Techniques
 
-- Content-type switching: `application/json` ↔ `multipart/form-data` ↔ `application/x-www-form-urlencoded`
-- Method override: `_method`, `X-HTTP-Method-Override`, GET on endpoints accepting writes
-- Case/param aliasing and query duplication affecting middleware vs handler parsing
-- Cache key confusion at CDN/proxy (lack of Vary on auth cookies/headers)
+- Content-type switching: `application/json` ↔ `multipart/form-data` ↔ `x-www-form-urlencoded`.
+- Method override: `_method`, `X-HTTP-Method-Override`, GET on write endpoints.
+- Case/param aliasing and query duplication differing between middleware and handler parsing.
+- Cache-key confusion at CDN/proxy (no `Vary` on auth cookies/headers).
 
 ## Testing Methodology
 
-1. **Enumerate** - Use `__BUILD_MANIFEST`, source maps, build artifacts, sitemap/robots to map all routes
-2. **Runtime matrix** - Test each route under Edge and Node runtimes
-3. **Role matrix** - Test as unauth/user/admin across SSR, API routes, Route Handlers, Server Actions
-4. **Cache probing** - Verify caching respects identity (strip cookies, alter Vary headers, check ETags)
-5. **Middleware validation** - Test path variants and header manipulation for bypass
-6. **Cross-router** - Compare authorization between App Router and Pages Router paths
+1. **Enumerate** — build manifests, source maps, sitemap/robots, Server Action IDs → `record_coverage`.
+2. **Runtime matrix** — each route under Edge and Node where applicable.
+3. **Role matrix** — unauth/user/admin × SSR, API routes, Route Handlers, Server Actions.
+4. **Cache probing** — identity stripping, Vary/ETag checks.
+5. **Middleware validation** — path variants and header manipulation.
+6. **Cross-router** — App Router vs Pages Router authorization consistency.
 
 ## Validation Requirements
 
-- Side-by-side requests showing cross-user/tenant access
-- Cache boundary failure proof (response diffs, ETag collisions)
-- Server action invocation outside UI with insufficient auth
-- Middleware bypass with explicit headers showing protected content access
-- Runtime parity checks (Edge vs Node inconsistent enforcement)
-- Discovered routes verified as deployed (200/403) not just build artifacts (404)
-- Leaked credentials tested with minimal read-only calls; filter placeholders
-- `__NEXT_DATA__` exposure: verify cross-user (User A's props shouldn't contain User B's PII), confirm exposed fields not in DOM
-- Path normalization bypasses: show differential responses (403 vs 200), redirects don't count
+- Side-by-side requests showing cross-user/tenant access.
+- Cache-boundary proof (response diffs, ETag collisions).
+- Server Action invocation outside the UI with insufficient auth.
+- Middleware bypass with explicit headers showing protected content.
+- Runtime parity checks (Edge vs Node inconsistent enforcement).
+- Discovered routes verified deployed (200/403), not just in build artifacts.
+- `__NEXT_DATA__` exposure: cross-user proof, fields present in payload but not DOM.
+- Path-normalization bypasses: differential responses; redirects don't count.
+- Leaked credentials: minimal read-only calls; filter placeholders.
+
+## False Positives
+
+- Destination authorization enforced independently of middleware (middleware bypass then has no impact).
+- Cache components configured with identity-aware keys and tags.
+- Server Actions all performing server-side auth before mutation.
+- `__NEXT_DATA__` containing only public content identical to DOM.
+- Preview mode secrets rotated and bound to specific paths.
+
+## Pro Tips
+
+1. Server Actions are the modern top target: harvest IDs from source maps, invoke with minimal args as a low-privilege principal.
+2. RSC streams leak more than the DOM renders — always read raw flight payloads, never judge by the page.
+3. `middleware.ts` on a Next 16 deployment may be dead code — check whether the file was renamed and whether its rules still fire.
+4. Chunk filenames reveal route structure before any fuzzing; pair with sitemap entries for hidden admin paths.
+5. Judge cache findings on body/ETag differentials between principals — 304s and redirects are not evidence.

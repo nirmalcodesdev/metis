@@ -84,17 +84,17 @@ Authorization: Bearer <access_token>
 Authorization: Bearer <token_with_audience_A>
 ```
 
-### Rules and Actions Abuse
+## Rules and Actions Abuse
 
-Inventory which Rules, Hooks, and Actions actually execute in the tenant. Check the current Auth0 lifecycle notice and tenant capabilities for retirement or read-only restrictions. During migration, compare claim assignment, MFA, denial decisions, and account-linking checks across every connection; distinguish secret/configuration access from source-code modification ([lifecycle notice](https://auth0.com/docs/troubleshoot/product-lifecycle/deprecations-and-migrations#rules-and-hooks-deprecations)).
+Inventory which Rules, Hooks, and Actions actually execute in the tenant. Rules are retired/read-only for most tenants — check the current Auth0 lifecycle notice before assuming legacy Rules are live ([lifecycle notice](https://auth0.com/docs/troubleshoot/product-lifecycle/deprecations-and-migrations#rules-and-hooks-deprecations)). During migration, compare claim assignment, MFA, denial decisions, and account-linking checks across every connection; distinguish secret/configuration access from source-code modification.
 
-**Post-Login Rule/Action Injection**
-- Rules that add claims based on unvalidated user metadata:
+**Post-Login Action Injection**
+- Actions that add claims based on unvalidated user metadata:
   ```javascript
-  user.app_metadata.role = 'admin'  // if user can set app_metadata via signup/API
+  event.user.app_metadata.role = 'admin'  // if users can set app_metadata via signup/API
   ```
-- Rules use `context`; Actions receive `event` and enforce token/MFA/denial changes through `api` methods. Test migrated checks that only mutate event data: those mutations do not propagate to other Actions or substitute for the corresponding enforcement API ([migration behavior](https://auth0.com/docs/customize/actions/migrate/migrate-from-rules-to-actions)).
-- Secrets in Rule code exposed to tenant admins or via Management API leak
+- Actions receive `event` and enforce token/MFA/denial changes through `api` methods. Test migrated checks that only mutate event data: those mutations do not propagate to other Actions or substitute for the corresponding enforcement API ([migration behavior](https://auth0.com/docs/customize/actions/migrate/migrate-from-rules-to-actions)).
+- Secrets in Action code exposed to tenant admins or via Management API leak
 
 **Signup / Registration Actions**
 - `pre-user-registration` not blocking disposable emails or role self-assignment
@@ -185,16 +185,7 @@ Inventory which Rules, Hooks, and Actions actually execute in the tenant. Check 
 4. Pair with `oauth` and `authentication_jwt` skills for flow/token layer testing
 5. Management API M2M creds in CI logs are high-value — search GitHub, buckets, artifacts
 
-## Direct Connection Probing, `user_metadata`, & Silent Auth (2026)
-
-- **Direct Database Connection Signup (`/dbconnections/signup`) & `user_metadata` Boundaries**:
-  Even when an application hides self-registration in its UI, verify whether the underlying Auth0 database connection still permits direct `POST /dbconnections/signup` requests. Check whether user-supplied `user_metadata` fields (`role`, `org_id`, `plan`) are copied into privileged JWT claims or `app_metadata` by Post-Login Actions.
-- **Connection / Realm Switching**:
-  Inspect login configuration for secondary database or enterprise connections and verify that Post-Login Actions enforcing MFA or domain restrictions apply consistently across all enabled connections rather than checking a single connection name.
-- **Silent Authentication (`prompt=none`) & Organization (`org_id`) Enforcement**:
-  Verify that `Allowed Web Origins` (`response_mode=web_message&prompt=none`) does not include wildcard or untrusted origins, and test whether downstream multi-tenant APIs fail open when a valid token is minted without an `organization` (`org_id`) claim.
-
-## Direct Connection Probing, `user_metadata`, & Silent Auth (2026)
+## Direct Connection Probing, `user_metadata`, & Silent Auth
 
 - **Direct Database Connection Signup (`/dbconnections/signup`) & `user_metadata` Boundaries**:
   Even when an application hides self-registration in its UI, verify whether the underlying Auth0 database connection still permits direct `POST /dbconnections/signup` requests. Check whether user-supplied `user_metadata` fields (`role`, `org_id`, `plan`) are copied into privileged JWT claims or `app_metadata` by Post-Login Actions.

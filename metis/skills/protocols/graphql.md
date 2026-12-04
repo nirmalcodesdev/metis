@@ -1,330 +1,145 @@
 ---
 name: graphql
-description: GraphQL security testing covering introspection, resolver injection, batching attacks, and authorization bypass
+description: "GraphQL security testing: introspection gates and schema inference, resolver-level authorization bypass, batching and alias abuse, operation allowlists, and persisted-query provenance"
 ---
 
 # GraphQL
 
-Security testing for GraphQL APIs. Focus on resolver-level authorization, field/edge access control, batching abuse, and federation trust boundaries.
+Test GraphQL APIs. Authorization must hold per resolver/field — GraphQL's defining risk is that a parent-level check does not protect child fields, and one endpoint accepts arbitrary operations. Each gate below is paired with the check that catches it.
 
 ## Attack Surface
 
-**Operations**
-- Queries, mutations, subscriptions
-- Persisted queries / Automatic Persisted Queries (APQ)
-
-**Transports**
-- HTTP POST/GET with `application/json` or `application/graphql`
-- WebSocket: graphql-ws, graphql-transport-ws protocols
-- Multipart for file uploads
-
-**Schema Features**
-- Introspection (`__schema`, `__type`)
-- Directives: `@defer`, `@stream`, custom auth directives (@auth, @private)
-- Custom scalars: Upload, JSON, DateTime
-- Relay: global node IDs, connections/cursors, interfaces/unions
-
-**Architecture**
-- Federation (Apollo, GraphQL Mesh): `_service`, `_entities`
-- Gateway vs subgraph authorization boundaries
+**Operations**: queries, mutations, subscriptions; persisted queries / APQ.
+**Transports**: HTTP POST/GET (`application/json`, `application/graphql`), WebSocket (graphql-ws, subscriptions-transport-ws), multipart uploads.
+**Schema features**: introspection, directives (`@defer`/`@stream`, custom auth directives), custom scalars (Upload, JSON, DateTime), Relay node IDs/connections.
+**Architecture**: federation (`_service`, `_entities`), gateway-vs-subgraph authorization boundaries.
 
 ## Reconnaissance
 
-**Endpoint Discovery**
-```
-POST /graphql         {"query":"{__typename}"}
-POST /api/graphql     {"query":"{__typename}"}
-POST /v1/graphql      {"query":"{__typename}"}
-POST /gql             {"query":"{__typename}"}
-GET  /graphql?query={__typename}
-```
+Purpose: build the operation inventory that feeds `discover_api_surface` and later `query_surface`. Artifacts and what each proves:
 
-Check for GraphiQL/Playground exposure with credentials enabled (cross-origin with cookies can leak data via postMessage bridges).
+- Endpoint probes: `POST /graphql`, `/api/graphql`, `/v1/graphql`, `/gql` with `{"query":"{__typename}"}`; `GET /graphql?query={__typename}`. A valid response proves the endpoint and its accepted transports.
+- GraphiQL/Playground exposure with credentials — cross-origin with cookies can leak data via postMessage bridges.
+- Stack fingerprint (Apollo, Hasura, HotChocolate, graphql-yoga, Ariadne) → dictates batching support, suggestion verbosity, APQ defaults.
 
-**Schema Acquisition**
+### Introspection gates
 
-If introspection enabled:
-```graphql
-{__schema{types{name fields{name args{name}}}}}
-```
+Do not stop at the first `__schema` rejection — gates are frequently string-matched and bypassable:
 
-If disabled, infer schema via:
-- `__typename` probes on candidate fields
-- Field suggestion errors (submit near-miss names to harvest suggestions)
-- "Expected one of" errors revealing enum values
-- Type coercion errors exposing field structure
-- Error taxonomy: different codes for "unknown field" vs "unauthorized field" reveal existence
+- GET vs POST vs `application/graphql`; JSON-encoding and newline insertion (`{__schema\n{types{name}}}` won't match a naive `__schema` filter); comment/comment-block padding.
+- Non-null variants, alternate entry points (`__type(name:)`), and IDE-specific probing (GraphiQL workspace queries).
+- If truly gated: infer schema via **field suggestions** (submit near-miss names — `Did you mean ...?` errors enumerate the type graph field-by-field), "Expected one of" enum errors, type-coercion errors, and error taxonomy (distinct codes for unknown vs unauthorized fields prove field existence). Mine client bundles and source maps (`harvest_source_maps`) for operation names, fragments, and persisted-query hashes.
 
-**Schema Mapping**
+Recon is done when: the endpoint+transport matrix is recorded, the schema is acquired (or the inference baseline is set), and at least one valid object ID per principal is collected. Without per-principal IDs, authorization testing cannot start.
 
-Map: root operations, object types, interfaces/unions, directives, custom scalars. Identify sensitive fields: email, tokens, roles, billing, API keys, admin flags, file URLs. Note cascade paths where child resolvers may skip auth under parent assumptions.
+## Defaults → Checks
 
-## Key Vulnerabilities
+### Authorization bypass
 
-### Authorization Bypass
-
-**Field-Level IDOR**
-
-Test with aliases comparing owned vs foreign objects in single request:
+**Field-level IDOR** — aliases comparing owned vs foreign objects in a single request:
 ```graphql
 query {
-  own: order(id:"OWNED_ID") { id total owner { email } }
-  foreign: order(id:"FOREIGN_ID") { id total owner { email } }
+  own: order(id:"OWNED")   { id total owner { email } }
+  foreign: order(id:"OTHER"){ id total owner { email } }
 }
 ```
 
-**Edge/Child Resolver Gaps**
-
-Parent resolver checks auth, child resolver assumes it's already validated:
+**Child-resolver gaps** — parent checks auth, child assumes it was validated:
 ```graphql
-query {
-  user(id:"FOREIGN") {
-    id
-    privateData { secrets }  # Child may skip auth check
-  }
+query { user(id:"FOREIGN") { id privateData { secrets } } }
+```
+
+**Relay node resolution** — decode base64 global IDs, swap type/id pairs; verify per-type authorization inside resolvers, connection filters apply before pagination, and cursor tampering cannot cross ownership boundaries.
+
+**OneOf inputs** (September 2025 spec): discover via `__Type.isOneOf`; zero-field/two-selector/extra-null-variable shapes must all fail coercion; then test authorization per selector branch — schema exclusivity does not ensure identical tenant checks ([spec](https://spec.graphql.org/September2025/#sec-OneOf-Input-Objects)). Confirm the deployed implementation supports OneOf before treating acceptance as a violation.
+
+### Batching attacks
+
+**Alias multiplexing** bypasses per-request rate limits and exposes per-field vs per-request auth inconsistency:
+```graphql
+query Multiplexed {
+  a0: verifyInviteToken(code:"token_001") { valid }
+  a1: verifyInviteToken(code:"token_002") { valid }
+  # up to 100+ aliases
 }
 ```
+Use for: one-time token/MFA/invite-code brute force; batch mutation state-races (limited seats, promo credits) — pair with `send_race_burst` for timing.
 
-**Relay Node Resolution**
+**JSON array batching** (non-standard but common): `[{"query":"..."},{"query":"..."}]` in one POST → partial failures, rate-limit bypass, and response-ordering oracles. Check whether the server accepts arrays; if yes, always retest rate limits and per-operation gates through it.
 
-Decode base64 global IDs, swap type/id pairs:
-```graphql
-query {
-  node(id:"VXNlcjoxMjM=") { ... on User { email } }
-}
-```
-Ensure per-type authorization is enforced inside resolvers. Verify connection filters (owner/tenant) apply before pagination; cursor tampering should not cross ownership boundaries.
+### Introspection-adjacent gates: field suggestions
 
-**Mutation Bypass**
-- Probe mutations for partial updates bypassing validation (JSON Merge Patch semantics)
-- Test mutations that accept extra fields passed to downstream logic
+Suggestions are a data-exposure gate of their own: harvest via near-miss queries against every type you discover, seed brute-force wordlists, and re-check after any "unknown field" error. Disable-suggestions stacks (Apollo `maskFieldSuggestions`) turn this oracle off — verify silence is policy, not absence.
 
-### Batching & Alias Abuse
+### Operation-name allowlists
 
-**Enumeration via Aliases**
-```graphql
-query {
-  u1:user(id:"1"){email}
-  u2:user(id:"2"){email}
-  u3:user(id:"3"){email}
-}
-```
-Bypasses per-request rate limits; exposes per-field vs per-request auth inconsistencies.
+When a gateway allows only registered operation names:
+- Test exact-name reuse with **attacker variables** — allowlists gate the query text, not the variable values; replay a privileged operation with lower-privilege variables.
+- Case/whitespace/alias variants of allowed names; operation-name vs document-shape mismatches.
+- Check whether GET (cacheable) is allowlisted independently of POST.
+- Verify per-operation authorization exists server-side, not just at the name gate.
 
-**Array Batching**
+### Persisted queries (APQ / doc_id)
 
-If supported (non-standard), submit multiple operations to achieve partial failures and bypass limits.
+- APQ: `{"extensions":{"persistedQuery":{"version":1,"sha256Hash":"..."}}}` — first miss, then hit. Harvest hashes from client bundles/sourcemaps (`extract_endpoints_from_js`, `harvest_source_maps`); inventory administrative/unreleased operations.
+- Replay privileged operations with attacker variables; test hash→operation mapping for principal and scope enforcement; bruteforce hashes for common operations.
+- Enterprise `doc_id`/`operationId` deployments: extract operation maps, then verify server-side role enforcement when invoked with low-privilege sessions — the allowlist is not an authorization layer.
 
-### Input Manipulation
+### Federation
 
-**Type Confusion**
-```
-{id: 123}      vs {id: "123"}
-{id: [123]}    vs {id: null}
-{id: 0}        vs {id: -1}
-```
+- `_service { sdl }` exposure → full subgraph schema.
+- `_entities(representations:[{__typename:"User", id:"TARGET"}])` → subgraph resolvers may not enforce auth; cross-subgraph IDOR via inconsistent ownership checks; caller-supplied `@external`/`@requires` fields trusted without authoritative validation; `apollo-federation-include-trace: ftv1` exposing subgraph topology.
+- DataLoader cache-keys: must be `(tenant_id, object_id)`, never cross-request singletons.
 
-**Duplicate Keys**
-```json
-{"id": 1, "id": 2}
-```
-Parser precedence varies; may bypass validation. Also test default argument values.
+### Other gates
 
-**Extra Fields**
+- **@defer/@stream**: gated data returned in incremental delivery; confirm server support first.
+- **Custom directives** (`@auth`, `@private`) annotate intent but don't enforce — verify each resolver path.
+- **Subscriptions**: handshake-only auth, filter-args referencing foreign IDs, cross-tenant event leakage.
+- **Complexity**: fragment bombs (`fragment x on User { friends { ...x } }`), wide selection sets, depth/cost limits, timeouts.
+- **CORS/CSRF**: cookie-auth with GET queries enables mutation CSRF; missing SameSite/origin validation.
+- **Uploads**: multipart spec abuse — multiple Upload scalars, filename traversal, ownership of returned URLs.
+- **Input manipulation**: type confusion (`{id:123}` vs `{id:"123"}`), duplicate JSON keys (parser precedence), extra fields passed downstream, default argument values.
 
-Send unexpected keys in input objects; backends may pass them to resolvers or downstream logic.
+### Mature-tenant triage (avoid front-door fixation)
 
-### OneOf Inputs
-
-Discover `@oneOf` input types through the schema or `__Type.isOneOf`. They require exactly one non-null field, with every other field omitted. Test both inline literals and variables with zero fields, two selectors, and an extra null-valued selector; all must fail coercion. Then test authorization independently for each valid selector (ID, username, organization/email), since schema exclusivity does not ensure identical tenant checks in each resolver branch. Confirm the deployed implementation supports OneOf before treating acceptance as a specification violation ([GraphQL September 2025](https://spec.graphql.org/September2025/#sec-OneOf-Input-Objects)).
-
-### Cursor Manipulation
-
-Decode cursors (usually base64) to:
-- Manipulate offsets/IDs
-- Skip filters
-- Cross ownership boundaries
-
-### Directive Abuse
-
-**@defer/@stream**
-```graphql
-query {
-  me { id }
-  ... @defer { adminPanel { secrets } }
-}
-```
-May return gated data in incremental delivery. Confirm server supports incremental delivery.
-
-**Custom Directives**
-
-@auth, @private and similar directives often annotate intent but do not enforce—verify actual checks in each resolver path.
-
-### Complexity Attacks
-
-**Fragment Bombs**
-```graphql
-fragment x on User { friends { ...x } }
-query { me { ...x } }
-```
-Test depth/complexity limits, query cost analyzers, timeouts.
-
-**Wide Selection Sets**
-
-Abuse selection sets and fragments to force overfetching of sensitive subfields.
-
-### Federation Exploitation
-
-**SDL Exposure**
-```graphql
-query { _service { sdl } }
-```
-
-**Entity Materialization**
-```graphql
-query {
-  _entities(representations:[
-    {__typename:"User", id:"TARGET_ID"}
-  ]) { ... on User { email roles } }
-}
-```
-Gateway may enforce auth; subgraph resolvers may not. Look for cross-subgraph IDOR via inconsistent ownership checks.
-
-### Subscription Security
-
-- Authorization at handshake only, not per-message
-- Subscribe to other users' channels via filter args
-- Cross-tenant event leakage
-- Abuse filter args in subscription resolvers to reference foreign IDs
-
-### Persisted Query Abuse
-
-- APQ hashes leaked from client bundles
-- Replay privileged operations with attacker variables
-- Hash bruteforce for common operations
-- Validate hash→operation mapping enforces principal and operation allowlists
-
-### CORS & CSRF
-
-- Cookie-auth with GET queries enables CSRF on mutations via query parameters
-- GraphiQL/Playground cross-origin with credentials leaks data
-- Missing SameSite and origin validation
-
-### File Uploads
-
-GraphQL multipart spec:
-- Multiple Upload scalars
-- Filename/path traversal tricks
-- Unexpected content-types, oversize chunks
-- Server-side ownership/scoping for returned URLs
+If the tenant chokepoint (`site(id:)`/`org(id:)`) returns consistent denial across 3-5 representative operations, stop testing under it and pivot to identity roots: `me`/`viewer`/`updateProfile`/`changeEmail`, invitations (`acceptInvite`, `switchTenant`), API keys/tokens (`apiClients`, `mintToken`), webhooks (`createWebhook`/`testWebhook`), billing (`billingPortal`, `changePlan`). High-impact findings concentrate at unscoped roots, not under enforced chokepoints. When field-level redaction returns `null`+`UNREACHABLE`, check alternative paths (`userSummary`, `publicProfile`, `exportUsers`), mutation return payloads, and audit/activity feeds.
 
 ## WAF Evasion
 
-**Query Reshaping**
-- Comments and block strings (`"""..."""`)
-- Unicode escapes
-- Alias/fragment indirection
-- JSON variables vs inline args
-- GET vs POST vs `application/graphql`
-
-**Fragment Splitting**
-
-Split fields across fragments and inline spreads to avoid naive signatures:
-```graphql
-fragment a on User { email }
-fragment b on User { password }
-query { me { ...a ...b } }
-```
-
-## Bypass Techniques
-
-**Transport Switching**
-```
-Content-Type: application/json
-Content-Type: application/graphql
-Content-Type: multipart/form-data
-GET with query params
-```
-
-**Timing & Rate Limits**
-- HTTP/2 multiplexing and connection reuse to widen timing windows
-- Batching to bypass rate limits
-
-**Naming Tricks**
-- Case/underscore variations
-- Unicode homoglyphs (server-dependent)
-- Aliases masking sensitive field names
-
-**Cache Confusion**
-- CDN caching without Vary on Authorization
-- Variable manipulation affecting cache keys
-- Redirects and 304/206 behaviors leaking partial responses
+- Query reshaping: comments, block strings (`"""..."""`), unicode escapes, alias/fragment indirection, variables vs inline args, GET vs POST vs `application/graphql`.
+- Fragment splitting across fragments/inline spreads to defeat naive signatures.
+- HTTP/2 multiplexing to widen timing windows; batching to bypass rate limits.
+- Case/underscore/unicode-homoglyph naming variants; aliases masking sensitive fields.
+- Cache confusion: CDN caching without `Vary: Authorization`, variable manipulation affecting cache keys.
 
 ## Testing Methodology
 
-1. **Fingerprint** - Identify endpoints, transports, stack (Apollo, Hasura, etc.), GraphiQL exposure
-2. **Schema mapping** - Introspection or inference to build complete type graph
-3. **Principal matrix** - Collect tokens for unauth, user, premium, admin roles with at least one valid object ID per subject
-4. **Field sweep** - Test each resolver with owned vs foreign IDs via aliases in same request
-5. **Transport parity** - Verify same auth on HTTP, WebSocket, persisted queries
-6. **Federation probe** - Test `_service` and `_entities` for subgraph auth gaps
-7. **Edge cases** - Cursors, @defer/@stream, subscriptions, file uploads
+1. **Fingerprint** — endpoints, transports, stack, IDE exposure.
+2. **Schema mapping** — introspection or suggestion-driven inference to a complete type graph.
+3. **Principal matrix** — unauth/user/premium/admin tokens, ≥1 valid object ID per subject.
+4. **Field sweep** — every resolver, owned vs foreign IDs, aliased in one request.
+5. **Transport parity** — HTTP, WebSocket, persisted queries for the same operation.
+6. **Federation probe** — `_service`, `_entities`, `@requires` boundaries.
+7. **Edge cases** — cursors, @defer/@stream, subscriptions, uploads, batching limits.
 
 ## Validation Requirements
 
-- Paired requests (owner vs non-owner) showing unauthorized access
-- Resolver-level bypass: parent checks present, child field exposes data
-- Transport parity proof: HTTP and WebSocket for same operation
-- Federation bypass: `_entities` accessing data without subgraph auth
-- Minimal payloads with exact selection sets and variable shapes
-- Document exact resolver paths that missed enforcement
----
+- Paired requests (owner vs non-owner) showing unauthorized access.
+- Resolver-level bypass: parent check present, child field exposes data.
+- Transport parity proof (HTTP vs WebSocket, string vs persisted query).
+- Federation bypass: `_entities` data without subgraph auth.
+- Batching proof: rate-limit differential between single and aliased/array requests.
+- Minimal payloads with exact selection sets and variable shapes; document exact resolver paths that missed enforcement.
 
-## Advanced Testing in Mature Enterprise Programs
+## False Positives
 
-Mature enterprise SaaS applications (e.g. multi-tenant cloud platforms) almost always implement centralized authorization gates at the primary tenant root field (e.g. `site(id:)` or `tenant(id:)`). When assessing these targets, avoid the "front-door fixation trap":
+- Chokepoint denial consistently enforced below the tenant root (stop testing there, don't report speculation).
+- Per-request rate limits correctly applied to alias/array batches.
+- Field suggestions disabled and error messages uniform across all probes.
+- Persisted queries with server-side per-operation authorization verified by differential replay.
+- `null` with error code treated as redaction working — only a bypass path proves leakage.
 
-### 1. De-scoping From Centralized Chokepoints
-- If `site(id:)` or `org(id:)` returns `SITE_FORBIDDEN` or equivalent authorization denial across 3–5 representative queries and mutations with valid owner controls, do NOT spend the rest of the scan testing child resolvers under `site`.
-- The central middleware enforces membership before children execute. Pivot immediately to un-chokepointed areas.
+## Automation
 
-### 2. Audit All Unscoped / Identity Roots
-In mature architectures, high-impact bugs (account takeover, privilege escalation, organization hijacking) are concentrated in root fields that bypass the tenant chokepoint:
-- **Identity & Profile**: `me`, `viewer`, `currentUser`, `updateProfile`, `changeEmail`, `resetPassword`.
-- **Invitations & Multi-Tenancy**: `invitations`, `acceptInvite`, `claimTenant`, `switchTenant`, `createOrganization`.
-- **API Keys & Integrations**: `apiClients`, `personalAccessTokens`, `mintToken`, `webhooks`, `createWebhook`, `testWebhook`.
-- **Billing & Subscriptions**: `billingPortal`, `subscription`, `invoices`, `changePlan`, `applyCoupon`.
-
-### 3. GraphQL Alias Multiplexing & Batching Attacks
-Bypass network-level WAFs and per-request rate limiters by multiplexing operations inside a single GraphQL request:
-```graphql
-query MultiplexedBruteForce {
-  a0: verifyInviteToken(code: "token_001") { valid }
-  a1: verifyInviteToken(code: "token_002") { valid }
-  # ... up to 100 aliases
-  a99: verifyInviteToken(code: "token_100") { valid }
-}
-```
-Use alias batching for:
-- One-time token / MFA / invitation code brute forcing.
-- Batch mutation state-race conditions (e.g., claiming limited seats or applying promo credits).
-
-### 4. Field Redaction / UNREACHABLE Bypass
-When field-level authorization returns `null` with dedicated errors (e.g. `UNREACHABLE` or `FORBIDDEN` on `email`, `phone`, `secrets`):
-- Check alternative queries or schema paths: `userSummary`, `profileV2`, `publicProfile`, `exportUsers`.
-- Check whether mutation return payloads return the unredacted object (e.g., `updateProfile(input: {...}) { user { email phone } }`).
-- Check audit logs, activity feeds, or notifications that echo user activity.
-
-### 5. Persisted Queries (`doc_id` / APQ), Federation `@requires`, & DataLoader Scoping
-- **Persisted Query (`doc_id` / `sha256Hash`) Manifest Analysis**:
-  Enterprise GraphQL deployments often disable arbitrary query strings in favor of Persisted Queries (`doc_id`, `operationId`, or `extensions.persistedQuery.sha256Hash`). Extract operation maps from client JS bundles and sourcemaps (`harvest_source_maps` / `extract_endpoints_from_js`) to inventory administrative or unreleased operations and verify server-side role enforcement when invoked with low-privilege sessions.
-- **Apollo Federation Representation & `@external` / `@requires` Boundaries**:
-  In federated graphs, check whether `apollo-federation-include-trace: ftv1` exposes internal subgraph topology, and verify that `_entities(representations: [...])` resolvers enforce authorization and do not blindly trust caller-supplied `@external` or `@requires` fields without authoritative validation.
-- **DataLoader Cache-Key Scoping**:
-  Verify that per-request `DataLoader` instances key cached records by both `(tenant_id, object_id)` rather than `object_id` alone, and are never registered as cross-request singletons.
-
-### 6. GraphQL Assessment Automation via Custom Scripts
-When assessing GraphQL endpoints, write a custom Python script in `/workspace` (using `httpx` or `requests`):
-- Send `{ __schema { types { name } } }` to check introspection.
-- Test candidate unbound root fields (`me`, `viewer`, `users`, `invitations`, `organizations`).
-- Test alias multiplexing and verify rate-limit / authorization parity across batched queries.
+Custom Python in `/workspace` (`httpx`/`requests`): introspection probe, candidate unbound root fields (`me`, `viewer`, `users`, `invitations`, `organizations`), alias multiplexing with rate-limit parity check. Keep every probe request/response for evidence.

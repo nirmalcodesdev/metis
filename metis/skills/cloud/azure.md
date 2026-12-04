@@ -1,279 +1,170 @@
 ---
 name: azure
-description: Microsoft Azure and Entra security testing covering RBAC, Privileged Identity Management, Conditional Access, service principals, managed identities, Storage SAS, Key Vault, workload escalation, and cross-plane privilege paths
+description: "Microsoft Azure and Entra security testing covering RBAC, PIM, Conditional Access, service principals, managed identities, Storage SAS, Key Vault, and cross-plane privilege paths"
 ---
 
 # Azure and Microsoft Entra Security
 
-Azure security spans two related but distinct control planes:
+Azure spans two distinct control planes: **Microsoft Entra ID** (tenant identity: users, groups, app registrations, service principals, directory roles, Conditional Access) and **Azure Resource Manager (ARM)** (subscriptions, resources, Azure RBAC, managed identities, service data planes). Never equate an Entra directory role with an Azure resource role — a principal can be weak in one plane and privileged in the other, and the highest-yield paths cross between them.
 
-- **Microsoft Entra ID** (formerly Azure AD): tenant identity, users, groups, applications, service principals, directory roles, authentication, and Conditional Access.
-- **Azure Resource Manager (ARM):** management groups, subscriptions, resource groups, resources, Azure RBAC, managed identities, and service-specific control/data planes.
+Ladder per rung: identity boundary → metadata/imDS reachability from the app's context → IAM confusion (role chains, cross-plane bridges) → service-specific escalation.
 
-Do not equate an Entra directory role with an Azure resource role. A principal can be weak in one plane and privileged in the other, and many escalation paths cross between them.
+## Rung 1 — Identity Boundary
 
-## Scope and Identity Baseline
-
-Record before testing:
-
-- tenant ID, cloud environment, management groups, subscriptions, and directories in scope
-- current user/service principal/managed identity object ID and home tenant
-- direct and group-derived Entra directory roles
-- Azure role assignments, scope, inheritance, conditions, and deny assignments
-- authentication method, token audience, Conditional Access result, and PIM activation state
-- test versus production subscriptions and any cross-tenant/B2B context
-
-Start with native CLI context:
+Record before testing: tenant ID, cloud environment, management groups and in-scope subscriptions; current principal object ID and home tenant; direct and group-derived Entra roles; Azure role assignments with scope/inheritance/conditions/deny assignments; auth method, token audience, Conditional Access result, PIM activation state; test-vs-production and cross-tenant/B2B context.
 
 ```bash
-az cloud show --output json
-az account show --output json
-az account list --all --refresh --output json
-az account management-group list --no-register --output json
-az ad signed-in-user show --output json
-az role assignment list --subscription <subscription-id> --all --include-inherited --output json
-az role assignment list --subscription <subscription-id> --assignee <user-object-id> --all --include-inherited --include-groups --output json
-az role definition list --subscription <subscription-id> --output json
+az account show --output json                     # current context/tenant
+az ad signed-in-user show --output json           # user principal (not valid for SPs/managed identities)
+az role assignment list --all --include-inherited --output json
+az role definition list --subscription <sub-id> --output json
 ```
 
-For a service principal, `az ad signed-in-user show` does not apply; resolve the current client/service-principal object explicitly from the reviewed credential context. `--all` remains scoped to the selected subscription, and `--include-groups` depends on Microsoft Graph and can still miss nested or workload-derived paths. Repeat the inventory per tenant, management-group root, and in-scope subscription. Never infer identity only from a display name.
+For a service principal, resolve the current client explicitly from the credential context. Repeat the inventory per tenant and subscription; never infer identity from a display name.
 
-## Azure RBAC
+### Azure RBAC review
 
-An Azure role assignment joins three elements: a security principal, a role definition, and a scope. Scope inheritance runs from management group to subscription to resource group to resource.
+An assignment joins principal + role definition + scope; inheritance runs management group → subscription → resource group → resource.
 
-### Review
+- Expand custom roles' `Actions`/`NotActions`/`DataActions`/`NotDataActions` — the role name is not a summary.
+- Distinguish ARM control-plane from service data-plane permission: Contributor over a resource can still reach its data through code/config or a managed identity.
+- Enumerate direct, group-derived, inherited, **eligible (PIM)**, and active assignments separately; inspect assignment conditions (ABAC), deny assignments, and cross-tenant principals.
 
-- Enumerate direct, group-derived, inherited, eligible, and active assignments separately.
-- Expand custom role `Actions`, `NotActions`, `DataActions`, and `NotDataActions`; the role name is not a reliable summary.
-- Inspect assignment conditions/ABAC, deny assignments, management-group inheritance, and cross-tenant principals.
-- Identify broad scopes for Owner, Contributor, User Access Administrator, Role Based Access Control Administrator, and custom equivalents.
-- Check who can write role assignments, role definitions, policies, locks, deployments, managed identities, credentials, or compute configuration.
-- Distinguish ARM control-plane permission from service data-plane permission. Contributor over a resource may still gain its data through code/configuration or a managed identity even without direct data actions.
-
-### High-Value Cross-Plane Paths
-
-- Active Microsoft Entra Global Administrator can elevate into Azure by using `Microsoft.Authorization/elevateAccess/action` to grant User Access Administrator at the root `/` scope. That root assignment can persist after PIM deactivation until it is explicitly removed.
-- `Microsoft.Authorization/roleAssignments/write` or equivalent role-management authority → grant a stronger role at an allowed scope.
-- Ability to modify a VM, VM extension, Function App, App Service, Container App, Automation runbook, deployment script, Logic App, or similar workload → execute in that workload's identity and network context.
-- Ability to attach or replace a user-assigned managed identity, together with the host resource write path and `Microsoft.ManagedIdentity/userAssignedIdentities/assign/action` → inherit its downstream Azure permissions.
-- Ability to modify federated identity credentials, app credentials, certificates, or owners → impersonate a service principal/application.
-- Ability to read deployment outputs, app settings, runbook variables, storage, snapshots, disks, backups, or diagnostic settings → recover credentials or sensitive data.
-- Broad policy/deployment rights at a parent scope → affect many child resources even when individual resource assignments appear narrow.
-
-Model each path using exact principal, action, resource, scope, condition, and resulting effective permission. Check Azure Policy and deny assignments before declaring a theoretical path exploitable.
-
-## Privileged Identity Management (PIM)
-
-[Microsoft Entra Privileged Identity Management](https://learn.microsoft.com/en-us/entra/id-governance/privileged-identity-management/pim-configure) provides time-based and approval-based activation for privileged access. It can govern Microsoft Entra roles, Azure resource roles, and PIM for Groups.
-
-PIM terminology:
-
-- **eligible:** the principal must activate before using the role
-- **active:** the principal can use the role without activation
-- **permanent/time-bound:** duration of eligibility or assignment
-- **activated:** a currently active, time-limited instance created from eligibility
-
-### What to Test
-
-- Permanent active assignments where eligible/JIT access is expected.
-- Permanent eligibility without access reviews, expiration, or a business need.
-- Roles that activate without MFA, approval, justification, notification, or a short duration.
-- Approvers who can approve themselves indirectly, lack separation of duties, or no longer own the system.
-- Group-based eligibility where group ownership/membership can be changed by a lower-privileged principal.
-- PIM for Groups on role-bearing groups where a lower-privileged principal can alter ownership, membership, or activation controls.
-- PIM settings applied to one privileged role but omitted from a custom/equivalent role.
-- Directory-role PIM configured while equivalent Azure resource roles remain permanently active, or vice versa.
-- Standing service-principal/workload access. Eligible Azure RBAC via PIM is a user-centric control; service principals and managed identities remain standing or time-bounded active assignments, not user-style eligible activations.
-- Activation sessions that remain useful through cached tokens, active sessions, delegated jobs, or downstream credentials after the intended window.
-- Audit/alert coverage for assignment, activation, approval, renewal, extension, and role-setting changes.
-
-With sufficient Microsoft Graph read permissions, compare current schedule instances:
-
-```bash
-az rest --method GET \
-  --url 'https://graph.microsoft.com/v1.0/roleManagement/directory/roleEligibilityScheduleInstances?$expand=principal,roleDefinition'
-
-az rest --method GET \
-  --url 'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignmentScheduleInstances?$expand=principal,roleDefinition'
-```
-
-Those endpoints cover Microsoft Entra role schedules. Follow `@odata.nextLink`, and record the exact Graph permissions or delegated role used because weak tokens silently under-enumerate. Azure resource-role PIM is exposed through ARM's `Microsoft.Authorization` role eligibility/assignment schedule resources; keep the two inventories separate:
-
-```bash
-az rest --method GET \
-  --url "https://management.azure.com/subscriptions/<subscription-id>/providers/Microsoft.Authorization/roleEligibilityScheduleInstances?api-version=2020-10-01&\$filter=atScope()"
-
-az rest --method GET \
-  --url "https://management.azure.com/subscriptions/<subscription-id>/providers/Microsoft.Authorization/roleAssignmentScheduleInstances?api-version=2020-10-01&\$filter=atScope()"
-```
-
-Follow `nextLink` there as well. For Entra directory-role inventory, reviewed readers commonly need `RoleEligibilitySchedule.Read.Directory` and `RoleAssignmentSchedule.Read.Directory` or an equivalent delegated role/application permission set.
-
-## Conditional Access and Authentication
-
-[Conditional Access](https://learn.microsoft.com/en-us/entra/identity/conditional-access/overview) is Entra's identity-driven policy engine and is evaluated after first-factor authentication.
-
-Review:
-
-- policies in on/off/report-only state and coverage of users, groups, roles, applications, authentication contexts, and workload identities
-- exclusions for break-glass accounts, admins, service accounts, guest users, locations, devices, or applications
-- admin and management surfaces not covered by phishing-resistant MFA or appropriate authentication strength
-- legacy authentication and non-interactive flows that do not receive the intended policy
-- device compliance/join trust, named locations, sign-in/user risk, session lifetime, continuous access evaluation, and token protection where used
-- policy gaps caused by nested groups, guest/home tenant behavior, service principals, managed identities, or application-specific grant paths
-- whether emergency access exclusions are narrowly scoped, monitored, credential-protected, and exercised
-
-For workload identities, Conditional Access applies only in limited cases: directly targeted tenant-owned single-tenant service principals can be controlled, but managed identities, Microsoft-owned service principals, most third-party SaaS service principals, and multitenant app registrations do not inherit human MFA semantics. Target the enterprise application service-principal object, not just the app registration, and verify the control at token issuance.
-
-Use sign-in logs and the Conditional Access result to distinguish policy non-application from policy failure. Report-only evaluation is evidence of intended future control, not enforcement.
-
-## Applications, Service Principals, and Workload Identity
-
-An app registration is the tenant-level application definition; a service principal is the local security principal representing an application instance in a tenant.
-
-Inventory:
-
-- owners of application and service-principal objects, separately
-- delegated versus application permissions and admin consent
-- client secrets/certificates, expiry, unused/stale credentials, and credential-add rights
-- federated identity credentials: issuer, subject, audience, repository/branch/environment claims
-- multitenant applications, publisher verification, consent grants, and cross-tenant access settings
-- service-principal role assignments in both Entra and Azure
-- automation/CI connections and whether test identities can reach production
-
-Keep application-object authority separate from service-principal authority. Application ownership and `Application.ReadWrite.*` can add owners, client secrets, certificates, or federated credentials on the app object; service-principal ownership and `ServicePrincipal.ReadWrite.*` govern the enterprise application instance. Admin consent is a separate control plane from credential management. Also trace group ownership/membership where a role-bearing group grants app, vault, Azure RBAC, or Entra role access. A secret's metadata proves age/expiry but not that its value is retrievable.
-
-### Managed Identities
-
-Managed identities remove stored credentials but still carry authority:
-
-- **system-assigned:** lifecycle is tied to one Azure resource
-- **user-assigned:** independent resource assignable to multiple workloads
-
-Enumerate identity attachments and downstream role assignments. Check who can attach/detach the identity, execute or deploy code in the host workload, access its metadata/token endpoint, or reuse a user-assigned identity across environments. Treat workload control as potential identity control.
-
-## Storage and SAS
-
-A Shared Access Signature (SAS) delegates access to Azure Storage through a signed URI. Review:
-
-- SAS type: user delegation, service, or account SAS
-- services/resource types, permissions, start/expiry, protocol, IP restriction, and stored access policy
-- long-lived tokens in source, CI logs, tickets, browser history, application settings, or public URLs
-- account-key use, `listKeys` authority, and key-rotation feasibility
-- public container/blob access, anonymous listing, network rules, private endpoints, and trusted-service exceptions
-- storage RBAC and whether principals can generate user-delegation keys or list account keys
-
-Microsoft recommends a user delegation SAS where supported because it is secured with Entra credentials rather than the account key. User delegation keys and SAS values are time-limited and user-scoped; service/account SAS values derive from account keys, and only service SAS can bind to stored access policies. User delegation SAS is limited to Blob/Data Lake and has a maximum seven-day validity per delegation key. A SAS is a bearer credential; possession can be sufficient even when the holder has no visible Azure role assignment.
-
-Validate each token against its signed permission/resource/time restrictions. Do not treat a redacted or expired SAS found in code as current unauthorized access.
-
-## Key Vault, Secrets, and Certificates
-
-- Determine whether the vault uses Azure RBAC or legacy access policies. The active model is controlled by `enableRbacAuthorization`; RBAC mode invalidates access-policy evaluation for data-plane access.
-- Enumerate who can read secrets, keys, and certificates; who can change access; and who controls workloads with vault-reading identities.
-- Review public network access, firewall/private endpoints, soft delete, purge protection, logging, secret expiry, and rotation.
-- Distinguish key operations (sign/decrypt/wrap) from key export and secret-value read.
-- Look for vault references copied into app settings without corresponding identity isolation.
-- Test backup/restore and cross-subscription permissions where in scope.
-
-Legacy access-policy write authority on the vault resource can still become self-granting in access-policy mode. In RBAC mode, the equivalent finding depends on `DataActions` or role-assignment control, not on legacy access-policy mutation.
-
-## Credential-Equivalent Actions
-
-Treat the following as credential-equivalent or near-equivalent authority when the downstream scope matches:
+### Credential-equivalent actions
 
 | Surface | Action or state | Why it matters |
 |---|---|---|
 | Azure RBAC | `Microsoft.Authorization/roleAssignments/write` | grants new authority directly |
-| Root scope | `Microsoft.Authorization/elevateAccess/action` | bridges Entra Global Administrator into Azure root access |
-| Managed identity | host config write plus `.../userAssignedIdentities/assign/action` | attaches a stronger identity to attacker-controlled code |
-| App object | add secret/cert/federated credential or owner | permits application impersonation |
-| Service principal | add credential/owner or modify federation | permits enterprise-app impersonation |
-| Storage | `listKeys` or account-key disclosure | enables service/account SAS and broad account access |
-| Storage | `generateUserDelegationKey` with matching data rights | enables user delegation SAS issuance |
-| Key Vault | secret-value read, key sign/decrypt/wrap, or self-grant path | grants equivalent access even without export |
+| Root scope | `Microsoft.Authorization/elevateAccess/action` | bridges Entra Global Administrator → User Access Administrator at `/`; persists after PIM deactivation until removed |
+| Managed identity | host config write + `userAssignedIdentities/assign/action` | attaches a stronger identity to attacker-controlled code |
+| App object | add secret/cert/federated credential or owner | application impersonation |
+| Service principal | add credential/owner or modify federation | enterprise-app impersonation |
+| Storage | `listKeys` / account-key disclosure | enables service/account SAS and broad account access |
+| Storage | `generateUserDelegationKey` + data rights | user delegation SAS issuance |
+| Key Vault | secret-value read, key sign/decrypt/wrap, or self-grant path | equivalent access without export |
 
-## Compute, Network, and Data Services
+## Rung 2 — Metadata / Managed-Identity Token Endpoints
 
-- VM extensions, Run Command, serial console, disks/snapshots, images, custom script, and boot diagnostics
-- App Service/Functions deployment slots, publishing credentials, SCM/Kudu, app settings, storage mounts, and managed identities
-- AKS control plane/RBAC, workload identity federation, kubeconfig retrieval, node/resource-group rights, and private API reachability
-- Container Apps/ACI environment variables, registries, identities, revisions, and exec surfaces
-- Automation accounts/runbooks, Logic Apps/connectors, Data Factory linked services, deployment scripts, and DevOps/service connections
-- NSGs, route tables, public IPs, load balancers, private endpoints, DNS, peering, Bastion, firewalls, and JIT VM access
-- SQL, Cosmos DB, Storage, Service Bus, Event Hubs, and other service-specific data-plane authorization
+Test from the app's execution context (SSRF, RCE, config read), not your sandbox:
 
-Map whether a principal that lacks direct data access can reconfigure networking, identity, code, diagnostics, export, backup, or deployment to gain an equivalent capability.
+| Context | Endpoint | Prereq |
+|---|---|---|
+| VM IMDS | `http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=<ARM/vault>` + header `Metadata: true` | header control; SSRF must send the header |
+| App Service / Functions | `$IDENTITY_ENDPOINT` + `X-IDENTITY-HEADER` secret (both from environment) | file/env read + SSRF chain — the header secret is not guessable |
+| Container Apps | `IDENTITY_ENDPOINT` + `IDENTITY_HEADER` env vars | same chain |
+| AKS Workload Identity | projected service-account token exchange via `azclient`/OIDC federation | token file read |
+
+Azure IMDS is closer to IMDSv1 (no PUT dance) but requires the `Metadata: true` header, which blocks trivial GET-only SSRF. App Service/Container Apps endpoints require the per-deployment `X-IDENTITY-HEADER` secret from the environment — a one-shot SSRF is not sufficient; chain environment read + request. Decisive negative: no `Metadata` header accepted, or endpoint unreachable from the tested context — path closed.
+
+## Rung 3 — IAM Confusion and Cross-Plane Paths
+
+High-value paths to model (each with exact principal, action, resource, scope, condition):
+
+- Entra Global Administrator → `elevateAccess` → root-scope User Access Administrator → grant anything.
+- `roleAssignments/write` at any scope → grant a stronger role.
+- Workload control (VM, VMSS, App Service, Function, Container App, Automation runbook, deployment script, Logic App) → execute as that workload's identity and network context.
+- Managed-identity attach/replace + host write → inherit downstream permissions.
+- App/SP credential or federation write → impersonation. Application-object ownership and `Application.ReadWrite.*` are separate from service-principal ownership and `ServicePrincipal.ReadWrite.*`; admin consent is a third control plane.
+- Credential-adjacent reads: deployment outputs, app settings, runbook variables, disks/snapshots/backups, diagnostic settings → recover secrets.
+- Federated identity credentials (CI/CD OIDC on app registrations and user-assigned identities): audit issuer/subject/audience and repository/branch/environment claims for overbroad `subject` wildcards — same failure mode as AWS GitHub OIDC.
+
+Check Azure Policy and deny assignments before declaring any theoretical path exploitable.
+
+## Privileged Identity Management (PIM)
+
+Terminology: **eligible** = must activate; **active** = usable without activation; **activated** = time-limited instance from eligibility.
+
+Test:
+- Permanent active assignments or eligibility where JIT is expected; activation without MFA/approval/justification/short duration.
+- Approvers who can approve themselves; group-based eligibility where a lower-privileged principal can alter group ownership/membership (PIM for Groups).
+- PIM on one privileged role but omitted from an equivalent custom role; Entra-role PIM while equivalent Azure resource roles remain permanently active.
+- Standing service-principal/workload access — PIM eligibility is user-centric; SPs and managed identities keep standing or time-bounded active assignments.
+- Sessions that survive past the window via cached tokens, delegated jobs, or downstream credentials.
+
+Inventory schedules (follow `@odata.nextLink`; record the Graph permissions used — weak tokens silently under-enumerate):
+
+```bash
+az rest --method GET --url 'https://graph.microsoft.com/v1.0/roleManagement/directory/roleAssignmentScheduleInstances?$expand=principal,roleDefinition'
+az rest --method GET --url "https://management.azure.com/subscriptions/<sub-id>/providers/Microsoft.Authorization/roleAssignmentScheduleInstances?api-version=2020-10-01&\$filter=atScope()"
+```
+
+Entra directory-role schedules need `RoleAssignmentSchedule.Read.Directory` (or equivalent); Azure resource-role PIM comes from ARM `Microsoft.Authorization` schedule resources — keep the two inventories separate.
+
+## Conditional Access
+
+- Inventory policy states (on/off/report-only) and coverage: users, groups, roles, apps, authentication contexts, workload identities; exclusions for break-glass/admins/service accounts/guests.
+- CA applies to workload identities only in limited cases: directly targeted tenant-owned single-tenant SPs are controllable; managed identities, Microsoft-owned SPs, most third-party SaaS SPs, and multitenant registrations are not. Target the enterprise-application service principal, not the app registration, and verify at token issuance.
+- Use sign-in logs' CA result to distinguish policy non-application from policy failure. Report-only is evidence of intent, not enforcement.
+
+## Applications, Service Principals, Managed Identities
+
+Inventory separately: app owners vs SP owners; delegated vs application permissions and admin consent; secrets/certs (expiry, stale, who can add); federated identity credentials; multitenant apps, publisher verification, consent grants, cross-tenant access settings; SP role assignments in both planes; CI connections reaching production.
+
+**Managed identities:** system-assigned (tied to one resource) vs user-assigned (assignable to many). Enumerate attachments and downstream role assignments; check who can attach/detach, execute/deploy code in the host, or reach its token endpoint. Workload control is identity control. A secret's metadata proves age, not retrievability.
+
+## Storage and SAS
+
+SAS types: user delegation (Entra-secured, Blob/Data Lake only, ≤7-day delegation key), service (can bind to stored access policy), account (account-key derived). A SAS is a bearer credential — possession alone grants access with no visible role assignment.
+
+Check: SAS permissions/start-expiry/protocol/IP scope; long-lived tokens in source, CI logs, tickets, browser history, public URLs; `listKeys` authority and rotation feasibility; public container/blob access and anonymous listing; network rules, private endpoints, trusted-service exceptions; who can mint user-delegation keys. Validate each token against its signed restrictions; a redacted/expired SAS in code is not current access.
+
+## Key Vault
+
+- Determine authorization model: `enableRbacAuthorization` (RBAC mode invalidates access-policy evaluation) vs legacy access policies (policy-write authority can self-grant).
+- Who reads secrets/keys/certs, who changes access, who controls workloads with vault-reading identities.
+- Public network access, firewall/private endpoints, soft delete, purge protection, logging, expiry/rotation.
+- Key operations (sign/decrypt/wrap) ≠ key export ≠ secret-value read. Test backup/restore cross-subscription where in scope.
+
+## Compute, Network, Data
+
+- VM: Run Command, extensions, serial console, disks/snapshots, boot diagnostics.
+- App Service/Functions: deployment slots, publishing credentials, SCM/Kudu, app settings, identity attachments.
+- AKS: control-plane RBAC, workload identity federation, kubeconfig retrieval, node resource-group rights.
+- Automation/Logic/Data Factory/deployment scripts/DevOps service connections.
+- Networking reconfiguration (NSGs, peering, private endpoints, JIT) as an access path.
+- SQL/Cosmos/Storage/Service Bus/Event Hubs data-plane authorization.
+
+Ask per service: can a principal without direct data access reconfigure networking, identity, code, diagnostics, export, or deployment to gain equivalent capability?
 
 ## Testing Methodology
 
-1. **Establish context** — tenant, subscription, cloud, principal, token audience, and active PIM state.
-2. **Inventory both role planes** — Entra directory roles and Azure resource roles with groups, scope, inheritance, conditions, eligible/active state, and custom definitions.
-3. **Map identity objects** — applications, service principals, managed identities, owners, credentials, federation, and consent.
-4. **Review policy gates** — Conditional Access, authentication methods, PIM settings, Azure Policy, deny assignments, and network restrictions.
-5. **Enumerate workloads/data** — identify where control-plane modification yields code execution, identity use, secrets, backups, or data-plane access.
+1. **Establish context** — tenant, subscription, principal, token audience, PIM state.
+2. **Inventory both role planes** — Entra roles and Azure RBAC with groups, scope, inheritance, conditions, eligible/active state, custom definitions.
+3. **Map identity objects** — apps, SPs, managed identities, owners, credentials, federation, consent.
+4. **Review policy gates** — Conditional Access, PIM settings, Azure Policy, deny assignments, network restrictions.
+5. **Metadata rung** — from app context, test VM IMDS / App Service / Container Apps token endpoints.
 6. **Build effective-access paths** — principal → permission → resource change/identity → downstream privilege or data.
-7. **Cross-check logs** — Entra sign-in/audit, PIM, Azure Activity, resource logs, and Defender/Sentinel alerts where available.
-8. **Re-evaluate boundaries** — guest/home tenant, management-group inheritance, test/production, group ownership, and workload identities.
+7. **Cross-check logs** — Entra sign-in/audit, PIM, Azure Activity, Defender/Sentinel where available.
 
 ## Validation
 
-For each finding, include:
-
-1. tenant/subscription and exact principal/object IDs
-2. assignment source, role definition, scope, inheritance, condition, and PIM state
-3. relevant Conditional Access/authentication result
-4. exact Azure/Graph action and target resource
-5. effective permission or cross-plane path demonstrated
-6. policy, deny, network, licensing, or configuration prerequisites
-7. audit/sign-in/activity evidence and remediation at the correct control plane
+Per finding: tenant/subscription and exact object IDs; assignment source, role definition, scope, condition, PIM state; Conditional Access result; exact Azure/Graph action and target; effective permission or cross-plane path demonstrated; policy/deny/network/licensing prerequisites; remediation at the correct control plane.
 
 ## Common False Positives
 
-- Role name appears privileged but custom `Actions`/`DataActions`, conditions, scope, or deny assignments block the claimed action.
-- Contributor is reported as able to assign roles without `roleAssignments/write` or an alternate workload/identity path.
-- An eligible PIM assignment is described as standing active access.
-- A Conditional Access policy exists but is report-only, excluded, or does not apply to the tested principal/application.
-- An app registration is confused with its service principal in another tenant.
-- A managed identity is present but the tester cannot control its host or obtain a token in the relevant context.
-- An expired/revoked SAS or credential metadata is reported as usable access.
-- ARM access is assumed to grant service data-plane access automatically.
+- Role name looks privileged but custom `Actions`/`DataActions`, conditions, scope, or deny assignments block it.
+- Contributor reported as role-grantor without `roleAssignments/write` or a workload/identity path.
+- Eligible PIM assignment reported as standing access.
+- CA policy exists but is report-only, excluded, or does not apply to the tested principal.
+- App registration confused with its service principal in another tenant.
+- Managed identity present but tester cannot control its host or obtain a token in context.
+- Expired/revoked SAS or credential metadata reported as usable access.
+- ARM access assumed to grant service data-plane access automatically.
 
 ## Tooling
 
-### Azure CLI and Microsoft Graph
+- **Azure CLI + `az rest`** — primary for resource context and ARM/Graph queries; record API versions and permissions. Absence of results under a weak token is not proof objects don't exist.
+- **Prowler** (conditional) — maintained Azure config checks; run with a dedicated read-only audit principal, pinned version, explicit subscription IDs; treat findings as configuration leads, not proven exploitability:
+  ```
+  python -m pip install 'prowler==<reviewed-version>'
+  prowler azure --az-cli-auth --subscription-ids <sub-id>
+  ```
 
-Use the official Azure CLI for resource context and `az rest` for reviewed ARM/Graph queries not exposed cleanly by a command group. Record CLI/API versions and requested permissions. Broad directory inventory often requires Microsoft Graph application permissions and admin consent; absence of results under a weak token is not proof that objects do not exist.
+## Web-to-Azure and Multi-Tenant OIDC Assessment
 
-### Prowler (Conditional)
-
-[Prowler](https://github.com/prowler-cloud/prowler) provides maintained Azure configuration/compliance checks. Install a reviewed pinned release in an isolated environment:
-
-```bash
-python -m pip install 'prowler==<reviewed-version>'
-prowler azure --az-cli-auth --subscription-ids <subscription-id>
-```
-
-Other documented modes include service-principal, browser, and managed-identity authentication. Use a dedicated read-only audit principal with only the documented tenant/subscription permissions. Scope subscription IDs explicitly, protect reports as sensitive asset/identity inventories, account for API volume/throttling, and do not enable cloud upload for assessment data unless approved. Prowler findings are configuration leads; trace effective principal/action/resource paths before treating them as exploitable.
-
-## External Web-to-Azure & Multi-Tenant OIDC Assessment (2026)
-
-- **Unauthenticated Tenant & Federation Discovery**:
-  Use `/.well-known/openid-configuration` and realm discovery endpoints to confirm tenant boundaries and federation configuration before testing authenticated flows.
-- **Multi-Tenant Entra App Registrations & Claim Validation**:
-  When an application supports "Sign in with Microsoft" via `/common` or `/organizations`, verify that the backend strictly validates `tid` (Tenant ID), `iss` (Issuer), and verified email domain ownership claims (`xms_edov`) rather than linking accounts solely on mutable `email` or `upn` claims across external tenants.
-- **Managed Identity & Workload Identity Federation Boundaries**:
-  Assess both VM IMDS and App Service / Container Apps managed identity environment endpoints (`IDENTITY_ENDPOINT`) when server-side request or execution flaws are in scope. In CI/CD reviews, audit Federated Identity Credentials on App Registrations and User-Assigned Managed Identities for overly permissive subject/branch conditions.
-
-## External Web-to-Azure & Multi-Tenant OIDC Assessment (2026)
-
-- **Unauthenticated Tenant & Federation Discovery**:
-  Use `/.well-known/openid-configuration` and realm discovery endpoints to confirm tenant boundaries and federation configuration before testing authenticated flows.
-- **Multi-Tenant Entra App Registrations & Claim Validation**:
-  When an application supports "Sign in with Microsoft" via `/common` or `/organizations`, verify that the backend strictly validates `tid` (Tenant ID), `iss` (Issuer), and verified email domain ownership claims (`xms_edov`) rather than linking accounts solely on mutable `email` or `upn` claims across external tenants.
-- **Managed Identity & Workload Identity Federation Boundaries**:
-  Assess both VM IMDS and App Service / Container Apps managed identity environment endpoints (`IDENTITY_ENDPOINT`) when server-side request or execution flaws are in scope. In CI/CD reviews, audit Federated Identity Credentials on App Registrations and User-Assigned Managed Identities for overly permissive subject/branch conditions.
+- **Tenant/federation discovery** — `/.well-known/openid-configuration` and realm discovery confirm tenant boundaries before authenticated testing.
+- **Multi-tenant app claim validation** — for `/common` or `/organizations` sign-in, verify the backend strictly validates `tid`, `iss`, and verified-email domain ownership (`xms_edov`) rather than linking accounts on mutable `email`/`upn` claims from external tenants.
+- **Federated identity credentials** — audit subject/branch/environment conditions on app registrations and user-assigned managed identities for overbroad wildcards.
 
 ## Summary
 

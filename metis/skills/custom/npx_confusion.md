@@ -5,7 +5,12 @@ description: Test package and executable identity confusion in npx, npm exec, an
 
 # npx Confusion
 
-Use this skill when a package runner may execute code from a package other than the publisher or package the workflow intended. For `npx`, `npm exec`, and `bunx`, the recurring case is a missing local executable being reinterpreted as a remotely fetched package spec. Explicit auto-fetch runners such as `pnpm dlx`, `yarn dlx`, and `deno run npm:` have different semantics; analyze them as an adjacent package-identity problem rather than pretending they share npm's fallback order.
+Use this skill when a package runner may execute code from a package other than
+the publisher or package the workflow intended. For `npx`, `npm exec`, and
+`bunx`, the recurring case is a missing local executable reinterpreted as a
+remotely fetched package spec. Explicit auto-fetch runners (`pnpm dlx`,
+`yarn dlx`, `deno run npm:`) have different semantics — analyze them as an
+adjacent package-identity problem, not as npm's fallback order.
 
 Load `dependency_cve_scanning` for known vulnerable versions, `infrastructure_lifecycle` for abandoned domains or registry resources, `agentic_system_security` for the authority of an MCP/agent process, and `semantic_confusion` for the general lookup-order model.
 
@@ -230,4 +235,7 @@ Deduplicate by root cause, affected asset/workflow, and remediation. Combine cal
 
 ## Summary
 
-Treat package-runner confusion as an identity and execution-context bug. Prove the runner-specific transition, distinguish binary names from package names, verify registry and publisher state without equating absence with eligibility, and report only a complete execution path under the affected workflow's actual authority.
+Treat package-runner confusion as an identity and execution-context bug. The
+finding bar: proven runner-specific resolution transition, package/publisher
+mismatch, and execution under the affected workflow's real authority. A lookup
+or `404` alone never meets it.

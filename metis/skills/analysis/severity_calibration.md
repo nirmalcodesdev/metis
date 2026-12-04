@@ -31,6 +31,18 @@ If the honest answer is "only if you accept a chain of assumptions", it
 is not high. Rate the weakness you proved, not the worst case you can
 imagine reaching from it.
 
+**Rate the last proven link of a chain.** A primitive (missing rate limit,
+enumeration, CORS, an information leak) inherits severity only through what
+you actually demonstrated next. "This leak enables account takeover" is
+speculation until the takeover ran; until then the leak is rated as a leak.
+Conversely, once a chain is proven end-to-end, the severity comes from the
+final impact — not from the sum of the steps.
+
+**Constraint asymmetry.** Evidence of a constraint (internal-only, admin-only,
+a required precondition) downgrades severity. Absence of evidence about
+exposure downgrades *confidence*, never severity. Never rate "could not
+confirm internet exposure" as if it were "internal-only".
+
 ## Critical
 
 Reserve for findings where a realistic attacker gets decisive control or
@@ -52,6 +64,8 @@ mass data access, with evidence:
 Factors that push a high up to critical: no authentication required,
 internet reachable, zero user interaction, wormable/self-propagating,
 direct financial impact, or the impact spans all tenants rather than one.
+Each factor must be evidenced — "internet reachable" means you observed it
+or traced the deployment, not that you assumed it.
 
 ## High
 
@@ -82,6 +96,10 @@ direct financial impact, or the impact spans all tenants rather than one.
 - Findings whose high-impact version is blocked by a real constraint you
   confirmed (internal-only exposure, a required privileged role, a
   narrow precondition).
+- A verified control defect whose exploitation could not be triggered in
+  this environment (e.g. SSRF filter accepting metadata IPs, delivery
+  dormant on a free tier) — file at medium with the untested delivery path
+  named in `severity_change_conditions`.
 
 ## Low / Informational
 
@@ -170,7 +188,9 @@ writing patterns that make a triager distrust it:
 - **The CVSS vector must match the narrative.** `PR:N` only when an
   attacker needs no account and registration is open; `S:C` only with a
   demonstrated trust-boundary crossing; unguessable object IDs mean
-  `AC:H`, not `AC:L`.
+  `AC:H`, not `AC:L`. A missing rate limit does not make
+  `attack_complexity` low — the attack must succeed reliably without
+  preconditions you cannot control.
 - **Impact longer than the PoC means you are claiming more than you
   proved.** Cut the impact.
 - **Remediation is concrete and stack-specific or omitted** — "validate

@@ -1,227 +1,118 @@
 ---
 name: fastapi
-description: Security testing playbook for FastAPI applications covering ASGI, dependency injection, and API vulnerabilities
+description: "FastAPI/Starlette security testing: dependency-injection auth gaps, mounted sub-app isolation, Pydantic serialization leaks, proxy header trust, and parser differentials"
 ---
 
 # FastAPI
 
-Security testing for FastAPI/Starlette applications. Focus on dependency injection flaws, middleware gaps, and authorization drift across routers and channels.
+Test FastAPI/Starlette applications. FastAPI ships no authentication, CSRF, or permission system — every auth boundary is hand-built with dependencies, so findings concentrate on routes that skipped a dependency, dependencies that parse but don't verify, and mounted sub-apps that inherit nothing. Each default below is paired with the check that catches it.
 
-## Attack Surface
+## Version Triage
 
-**Core Components**
-- ASGI middlewares: CORS, TrustedHost, ProxyHeaders, Session, exception handlers, lifespan events
-- Routers and sub-apps: APIRouter prefixes/tags, mounted apps (StaticFiles, admin), `include_router`, versioned paths
-- Dependency injection: `Depends`, `Security`, `OAuth2PasswordBearer`, `HTTPBearer`, scopes
+Resolve FastAPI, Starlette, Pydantic, and the ASGI server versions independently — Starlette parses requests, not FastAPI. Check upstream advisories and vendor backports for the installed build before treating parser issues as applicable:
 
-**Data Handling**
-- Pydantic models: v1/v2, unions/Annotated, custom validators, extra fields policy, coercion
-- File operations: UploadFile, File, FileResponse, StaticFiles mounts
-- Templates: Jinja2Templates rendering
+- **Host/URL parsing**: malformed Host values can alter reconstructed `request.url` without changing routing — compare middleware authorization against the actually routed path ([advisory](https://github.com/Kludex/starlette/security/advisories/GHSA-86qp-5c8j-p5mr)).
+- **Form parsing limits**: test URL-encoded and multipart limits separately; a limit enforced on one parser may not constrain the other. Upload memory-to-disk spool thresholds can block the event loop ([form limits](https://github.com/Kludex/starlette/security/advisories/GHSA-82w8-qh3p-5jfq), [spooling](https://github.com/Kludex/starlette/security/advisories/GHSA-2c2j-9gv5-cj73)).
+- Pydantic v1 vs v2 changes validation/serialization behavior materially — fingerprint before writing coercion payloads.
 
-**Channels**
-- HTTP (sync/async), WebSocket, SSE/StreamingResponse
-- BackgroundTasks and task queues
-
-**Deployment**
-- Uvicorn/Gunicorn, reverse proxies/CDN, TLS termination, header trust
-
-## High-Value Targets
-
-- `/openapi.json`, `/docs`, `/redoc` in production (full attack surface map, securitySchemes, server URLs)
-- Auth flows: token endpoints, session/cookie bridges, OAuth device/PKCE
-- Admin/staff routers, feature-flagged routes, `include_in_schema=False` endpoints
-- File upload/download, import/export/report endpoints, signed URL generators
-- WebSocket endpoints (notifications, admin channels, commands)
-- Background job endpoints (`/jobs/{id}`, `/tasks/{id}/result`)
-- Mounted subapps (admin UI, storage browsers, metrics/health)
+Mark version-unresolved checks unverified rather than skipped.
 
 ## Reconnaissance
 
-**OpenAPI Mining**
-```
-GET /openapi.json
-GET /docs
-GET /redoc
-GET /api/openapi.json
-GET /internal/openapi.json
-```
+Purpose: build the route inventory that feeds `discover_api_surface` and later `query_surface`. Artifacts and what each proves:
 
-Extract: paths, parameters, securitySchemes, scopes, servers. Endpoints with `include_in_schema=False` won't appear—fuzz based on discovered prefixes and common admin/debug names.
+- `GET /openapi.json`, `/docs`, `/redoc`, and prefixed variants (`/api/openapi.json`, `/internal/openapi.json`) → full path list, `securitySchemes`, per-operation `security` declarations, servers. Docs left on in production is itself a finding.
+- 404-fuzzing around discovered prefixes → recovers routes hidden with `include_in_schema=False` (docs list design intent; fuzzing lists reality).
+- Mounted-app probes (`/admin`, `/static`, `/metrics`, `/graphql`, `/mcp`) → whether parent dependencies apply (they usually don't — see below).
 
-**Dependency Mapping**
+Recon is done when: schema presence/absence is recorded, hidden-route fuzzing over each prefix has a baseline, and mounted sub-apps are enumerated.
 
-For each route, identify:
-- Router-level dependencies (applied to all routes)
-- Route-level dependencies (per endpoint)
-- Which dependencies enforce auth vs just parse input
+## Defaults → Checks
 
-## Key Vulnerabilities
+### Dependency-injection auth gaps
 
-### Starlette Request Handling
+- **Routes missing security dependencies**: FastAPI enforces auth only where a `Security`/`Depends` dependency is declared per route or router. One router without the dependency = open routes. Check: diff every schema operation's `security` field against actual auth — then request each unauthenticated (`replay_across_principals`).
+- **`Depends` vs `Security`**: `Depends(auth_dep)` runs the authenticator but drops OAuth2 `scopes` enforcement. Check: call a scoped route with a valid token lacking the scope; 200 = scope enforcement skipped.
+- **Token presence ≠ authentication**: `OAuth2PasswordBearer` returns the raw token string; routes that decode without verifying signature accept forged tokens. Check: `alg:none`, attacker-signed, and cross-service tokens.
+- **`use_cache=True` scope drift**: FastAPI caches dependency results per request by default. A shared dependency evaluated early (no scopes) and reused by a downstream `Security(..., scopes=["admin"])` referencing the same callable can short-circuit scope checks with the cached value. Check: request a scoped route and confirm a scope-less token's cached identity doesn't satisfy it; inspect the dependency tree in white-box scope.
+- **JWT hygiene**: verify `algorithms` pinning (no HS/RS confusion), issuer/audience validation, and expiry (`kid` injection only matters with custom key lookup).
 
-Resolve Starlette's version independently of FastAPI and identify the ASGI server/front proxy. Check current upstream advisories and any vendor backports for the installed build before treating a parser issue as applicable. Compare middleware authorization against the actual routed path: malformed Host values can alter reconstructed `request.url` without changing routing ([URL parsing advisory](https://github.com/Kludex/starlette/security/advisories/GHSA-86qp-5c8j-p5mr)).
+### Mounted sub-app isolation
 
-For `request.form()`, test URL-encoded and multipart limits separately; a limit enforced on one parser may not constrain the other. Check whether crossing an upload's memory-to-disk spool threshold blocks the event loop ([form limits](https://github.com/Kludex/starlette/security/advisories/GHSA-82w8-qh3p-5jfq), [file spooling](https://github.com/Kludex/starlette/security/advisories/GHSA-2c2j-9gv5-cj73)).
+`app.mount("/sub", sub_app)` creates an independent Starlette routing table that does **not** inherit parent `APIRouter` dependencies or app-level `dependencies=[Depends(...)]`. Sub-apps at `/admin`, `/graphql`, `/metrics`, `/mcp` frequently run unprotected. Check: request every mount unauthenticated and compare against equivalent parent routes; `StaticFiles` mounts also bypass middleware unless re-declared.
 
-### Authentication & Authorization
+### Pydantic v2 serialization defaults
 
-**Dependency Injection Gaps**
-- Routes missing security dependencies present on other routes
-- `Depends` used instead of `Security` (ignores scope enforcement)
-- Token presence treated as authentication without signature verification
-- `OAuth2PasswordBearer` only yields a token string—verify routes don't treat presence as auth
+- **Missing `response_model`** or `SerializeAsAny` → FastAPI serializes the full ORM object, leaking internal columns, hashes, tenant IDs. Check: diff response fields against the declared/expected model; fields present but undocumented = leak.
+- **`ConfigDict(extra="allow")`** → attacker injects control fields (`role`, `ownerId`, `scope`) that ride into `model_dump()` or downstream logic. Check: add privileged fields to request bodies; observe persistence or serialization echo.
+- **`populate_by_name=True`** accepts both alias and attribute name — test conflicting duplicate keys and which wins.
+- **Coercion**: string→int, `"true"`→bool, empty-string→None; craft shapes hitting unintended validation branches.
 
-**JWT Misuse**
-- Decode without verify: test unsigned tokens, attacker-signed tokens
-- Algorithm confusion: HS256/RS256 cross-use if not pinned
-- `kid` header injection for custom key lookup paths
-- Missing issuer/audience validation, cross-service token reuse
+### Proxy & host trust
 
-**Session Weaknesses**
-- SessionMiddleware with weak `secret_key`
-- Session fixation via predictable signing
-- Cookie-based auth without CSRF protection
+- **ProxyHeadersMiddleware without a network boundary** → spoof `X-Forwarded-For/Proto` to influence IP allowlists, rate limits, redirect scheme.
+- **Absent TrustedHostMiddleware** → Host header poisoning in password-reset links and absolute URL generation.
+- **Cache key confusion**: missing `Vary: Authorization/Cookie` on authenticated responses; verify via CDN/proxy cache probes.
+- **No CSRF layer exists**: cookie-based auth without origin validation is a finding. Check: cross-origin POST with cookies.
 
-**OAuth/OIDC**
-- Device/PKCE flows: verify strict PKCE S256 and state/nonce enforcement
+### CORS defaults
 
-### Access Control
+- `allow_origin_regex` over-broad (`.*`, `https://.*\.example\.com` with a subdomain you can register), origin reflection without validation, `allow_credentials=True` with permissive origins. Check: preflight + actual request from an attacker origin; verify the delta between preflight-allowed and actually-reflected origins.
 
-**IDOR via Dependencies**
-- Object IDs in path/query not validated against caller
-- Tenant headers trusted without binding to authenticated user
-- BackgroundTasks acting on IDs without re-validating ownership at execution time
-- Export/import pipelines with IDOR and cross-tenant leaks
+### Channel & runtime parity
 
-**Scope Bypass**
-- Minimal scope satisfaction (any valid token accepted)
-- Router vs route scope enforcement inconsistency
+- WebSocket endpoints: auth at handshake only vs per-message; channel/topic IDOR; no origin validation.
+- `BackgroundTasks` acting on IDs without re-validating ownership at execution time.
+- SSE/StreamingResponse leaking cross-principal data via shared generators.
+- Same route under different runtime/proxy paths — verify enforcement survives both.
 
-### Input Handling
+### Server-side sinks
 
-**Pydantic Exploitation**
-- Type coercion: strings to ints/bools, empty strings to None, truthiness edge cases
-- Extra fields: `extra = "allow"` permits injecting control fields (role, ownerId, scope)
-- Union types and `Annotated`: craft shapes hitting unintended validation branches
-
-**Content-Type Switching**
-```
-application/json ↔ application/x-www-form-urlencoded ↔ multipart/form-data
-```
-Different content types hit different validators or code paths (parser differentials).
-
-**Parameter Manipulation**
-- Case variations in header/cookie names
-- Duplicate parameters exploiting DI precedence
-- Method override via `X-HTTP-Method-Override` (upstream respects, app doesn't)
-
-### CORS & CSRF
-
-**CORS Misconfiguration**
-- Overly broad `allow_origin_regex`
-- Origin reflection without validation
-- Credentialed requests with permissive origins
-- Verify preflight vs actual request deltas
-
-**CSRF Exposure**
-- No built-in CSRF in FastAPI/Starlette
-- Cookie-based auth without origin validation
-- Missing SameSite attribute
-
-### Proxy & Host Trust
-
-**Header Spoofing**
-- ProxyHeadersMiddleware without network boundary: spoof `X-Forwarded-For/Proto` to influence auth/IP gating
-- Absent TrustedHostMiddleware: Host header poisoning in password reset links, absolute URL generation
-- Cache key confusion: missing Vary on Authorization/Cookie/Tenant
-
-### Server-Side Vulnerabilities
-
-**Template Injection (Jinja2)**
-```python
-{{7*7}}  # Arithmetic confirmation
-{{cycler.__init__.__globals__['os'].popen('id').read()}}  # RCE
-```
-Check autoescape settings and custom filters/globals.
-
-**SSRF**
-- User-supplied URLs in imports, previews, webhooks validation
-- Test: loopback, RFC1918, IPv6, redirects, DNS rebinding, header control
-- Library behavior (httpx/requests): redirect policy, header forwarding, protocol support
-- Protocol smuggling: `file://`, `ftp://`, gopher-like shims if custom clients
-
-**File Upload**
-- Path traversal in `UploadFile.filename` with control characters
-- Missing storage root enforcement, symlink following
-- Vary filename encodings, dot segments, NUL-like bytes
-- Verify storage paths and served URLs
-
-### WebSocket Security
-
-- Missing per-connection authentication
-- Cross-origin WebSocket without origin validation
-- Topic/channel IDOR (subscribing to other users' channels)
-- Authorization only at handshake, not per-message
-
-### Mounted Apps
-
-Sub-apps at `/admin`, `/static`, `/metrics` may bypass global middlewares. Verify auth enforcement parity across all mounts.
-
-### Alternative Stacks
-
-- If GraphQL (Strawberry/Graphene) is mounted: validate resolver-level authorization, IDOR on node/global IDs
-- If SQLModel/SQLAlchemy present: probe for raw query usage and row-level authorization gaps
+- **Jinja2 SSTI**: `{{7*7}}` confirm; `{{cycler.__init__.__globals__['os'].popen('id').read()}}` for RCE; check `autoescape` and custom filters.
+- **SSRF**: user URLs in imports/previews/webhooks — loopback, RFC1918, IPv6, redirects, DNS rebinding; note httpx/requests redirect policy differences; custom clients may allow `file://`.
+- **File upload**: `UploadFile.filename` traversal with control chars; storage-root enforcement; spool-size DoS (version-gated above).
 
 ## Bypass Techniques
 
-- Content-type switching to traverse alternate validators
-- Parameter duplication and case variants exploiting DI precedence
-- Method confusion via proxies (`X-HTTP-Method-Override`)
-- Race windows around dependency-validated state transitions (issue token then mutate with parallel requests)
+- Content-type switching (`application/json` ↔ form ↔ multipart) to traverse alternate validators/parsers.
+- Duplicate parameters exploiting DI precedence; case variants in headers/cookies.
+- `X-HTTP-Method-Override` if a proxy honors it upstream of the app.
+- Race windows on dependency-validated state transitions — `send_race_burst`.
 
 ## Testing Methodology
 
-1. **Enumerate** - Fetch OpenAPI, diff with 404-fuzzing for hidden endpoints
-2. **Matrix testing** - Test each route across: unauth/user/admin × HTTP/WebSocket × JSON/form/multipart
-3. **Dependency analysis** - Map which dependencies enforce auth vs parse input
-4. **Cross-environment** - Compare dev/stage/prod for middleware and docs exposure differences
-5. **Channel consistency** - Verify same authorization on HTTP and WebSocket for equivalent operations
-
-## Modern FastAPI & Pydantic v2 Assessment Focus (2026)
-
-- **Dependency Injection Caching (`use_cache=True`) Scope Drift**:
-  FastAPI caches `Depends()` results per request by default (`use_cache=True`). If a shared dependency function is evaluated early in a request tree without scopes and reused by a downstream `Security(..., scopes=["admin"])` dependency referencing the same callable, verify that scope enforcement is not bypassed by the cached result.
-- **Pydantic v2 Serialization & Alias Precedence**:
-  - Routes omitting `response_model` or using `SerializeAsAny` may serialize full ORM/SQLModel entities (including sensitive internal columns) directly to JSON.
-  - Models configured with `ConfigDict(populate_by_name=True)` accept both the public alias and internal attribute name; verify how the validator resolves conflicting keys when both are supplied.
-- **Mounted ASGI Sub-App Isolation (`app.mount` vs `app.include_router`)**:
-  `app.mount("/sub", sub_app)` creates an independent Starlette routing table that does not inherit parent `APIRouter` dependencies or FastAPI-level `dependencies=[Depends(...)]`. Verify authentication and authorization parity on all mounted sub-apps (`/graphql`, `/admin`, `/mcp`, `/metrics`).
-
-## Tooling
-
-- **semgrep**: `semgrep scan --config p/fastapi --config p/python --metrics=off --json --output semgrep_fastapi.json --quiet /workspace`
-- **ast-grep**: Locate route decorators missing `Depends`/`Security` or `response_model`: `ast-grep run -p '@$ROUTER.$METHOD($PATH)' -l python`
-
-## Modern FastAPI & Pydantic v2 Assessment Focus (2026)
-
-- **Dependency Injection Caching (`use_cache=True`) Scope Drift**:
-  FastAPI caches `Depends()` results per request by default (`use_cache=True`). If a shared dependency function is evaluated early in a request tree without scopes and reused by a downstream `Security(..., scopes=["admin"])` dependency referencing the same callable, verify that scope enforcement is not bypassed by the cached result.
-- **Pydantic v2 Serialization & Alias Precedence**:
-  - Routes omitting `response_model` or using `SerializeAsAny` may serialize full ORM/SQLModel entities (including sensitive internal columns) directly to JSON.
-  - Models configured with `ConfigDict(populate_by_name=True)` accept both the public alias and internal attribute name; verify how the validator resolves conflicting keys when both are supplied.
-- **Mounted ASGI Sub-App Isolation (`app.mount` vs `app.include_router`)**:
-  `app.mount("/sub", sub_app)` creates an independent Starlette routing table that does not inherit parent `APIRouter` dependencies or FastAPI-level `dependencies=[Depends(...)]`. Verify authentication and authorization parity on all mounted sub-apps (`/graphql`, `/admin`, `/mcp`, `/metrics`).
-
-## Tooling
-
-- **semgrep**: `semgrep scan --config p/fastapi --config p/python --metrics=off --json --output semgrep_fastapi.json --quiet /workspace`
-- **ast-grep**: Locate route decorators missing `Depends`/`Security` or `response_model`: `ast-grep run -p '@$ROUTER.$METHOD($PATH)' -l python`
+1. **Enumerate** — OpenAPI + 404-fuzz hidden routes → `record_coverage`.
+2. **Matrix** — unauth/user/admin × HTTP/WebSocket × JSON/form/multipart.
+3. **Dependency audit** — map which dependencies enforce auth vs parse input; flag cache-shared ones.
+4. **Mount audit** — enumerate and probe every `app.mount` target.
+5. **Cross-environment** — dev/stage/prod middleware and docs differences.
+6. **Channel consistency** — HTTP vs WebSocket for equivalent operations.
 
 ## Validation Requirements
 
-- Side-by-side requests showing unauthorized access (owner vs non-owner, cross-tenant)
-- Cross-channel proof (HTTP and WebSocket for same rule)
-- Header/proxy manipulation showing altered outcomes (Host/XFF/CORS)
-- Minimal payloads for template injection, SSRF, token misuse with safe/OAST oracles
-- Document exact dependency paths (router-level, route-level) that missed enforcement
+- Side-by-side requests showing unauthorized access (owner vs non-owner, cross-tenant).
+- Cross-channel proof (HTTP and WebSocket for the same rule).
+- Header/proxy manipulation showing altered outcomes (Host/XFF/CORS).
+- Minimal payloads for SSTI/SSRF/token misuse with OAST oracles (`check_callback_hits`).
+- Document the exact dependency path (router-level vs route-level) that missed enforcement.
+
+## False Positives
+
+- Global `dependencies=[Depends(auth)]` on the app that genuinely covers all mounts and routers (verify mounts!).
+- `response_model` present on every route with strict fields.
+- TrustedHostMiddleware deployed and proxy header trust bounded to the real LB range.
+- CORS restricted to explicit origins without credentials.
+- Scope checks implemented inside the authenticator rather than via `Security` — still enforced.
+
+## Tooling
+
+- **semgrep**: `semgrep scan --config p/fastapi --config p/python --metrics=off --json --output semgrep_fastapi.json --quiet /workspace`
+- **ast-grep**: find route decorators missing `Depends`/`Security` or `response_model` — structural greps on `@app.$METHOD`/`@router.$METHOD` patterns.
+
+## Pro Tips
+
+1. The #1 FastAPI finding class: an endpoint group where one route skipped the auth dependency — schema `security` diffs surface it fast.
+2. Mounted sub-apps are the second-highest yield: parent dependencies do not propagate through `app.mount`.
+3. Docs endpoints in production give you `securitySchemes` and servers — mine them before fuzzing.
+4. FastAPI has no CSRF protection anywhere: any cookie-based auth scheme is CSRF-testable by default.
+5. Compare dev vs prod OpenAPI output — dev schemas often expose internal routes absent from prod docs but still deployed.

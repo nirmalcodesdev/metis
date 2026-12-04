@@ -19,6 +19,27 @@ in subtle ways — `python3` works only with `login=False` (because the
 SDK adds `-l`/`-i`), and other interpreters (`node`, `ruby`, `perl`)
 take `-e` not `-c` so they fail even with `login=False`.
 
+## Proxy Integration
+
+The sandbox's `HTTP_PROXY` / `HTTPS_PROXY` env vars route **all** outbound
+HTTP(S) through the Caido proxy, which intercepts, decrypts, and persists
+every request. `NO_PROXY=localhost,127.0.0.1` keeps local/CDP traffic out.
+
+- `requests` honors the env vars automatically. The Python `httpx` client
+  honors them with `trust_env=True` (the default) — pass
+  `httpx.Client(trust_env=False)` only when you deliberately need an
+  unproxied request, and know why it should not be in Caido history.
+- The sandbox trusts the proxy's CA. If you see TLS certificate errors on
+  proxied HTTPS, suspect a broken proxy config or a `NO_PROXY` gap — fix
+  that rather than sprinkling `verify=False` through your scripts. If you
+  must disable verification for one lab-only check, scope it to that
+  request and say so in the evidence, never globally.
+- Traffic that never touches an HTTP client library (raw sockets, DNS,
+  non-HTTP protocols) is invisible to Caido — capture that evidence
+  manually.
+- Prefer the env-var routing over hardcoding `http://127.0.0.1:48080` in
+  scripts; the port can change and env routing keeps scripts portable.
+
 ## Proxy Automation From Python
 
 The sandbox image includes an installed `caido_api` module. Import it
@@ -73,11 +94,75 @@ Available helpers:
 - `view_sitemap_entry(entry_id)` returns one entry plus its 30 most recent related requests.
 - `scope_rules(action, allowlist=, denylist=, scope_id=, scope_name=)` manages Caido scopes.
 
-For one-off arbitrary requests (e.g. probing a fresh endpoint, hitting an
-external API), use `exec_command` with `curl` / `httpx` / `requests`. The
-sandbox's `HTTP_PROXY` env routes all such traffic through Caido
-automatically, so it shows up in `list_requests` and you can use
-`repeat_request` to replay-and-modify any of it.
+For one-off arbitrary requests (e.g. probing a fresh endpoint), `curl` /
+`requests` / `httpx` via `exec_command` is fine — the env proxy routing
+means it still shows up in `list_requests` and is replayable with
+`repeat_request`.
+
+## httpx Client Patterns
+
+Pre-installed (`requests` too). For exploit scripts, use one shared
+`httpx.Client` per principal profile — connection reuse keeps state
+consistent and throughput sane:
+
+```python
+import httpx, os, time, random
+
+client = httpx.Client(
+    trust_env=True,                      # ride the Caido proxy via env vars
+    timeout=httpx.Timeout(15.0, connect=5.0),   # explicit, every run
+    limits=httpx.Limits(max_connections=5, max_keepalive_connections=5),
+    follow_redirects=False,              # verify each hop yourself
+)
+
+def throttled(url, **kw):
+    time.sleep(random.uniform(0.4, 1.2))   # jitter; don't hammer
+    r = client.request(url=url, **kw)
+    if r.status_code in (429, 503):
+        retry_after = float(r.headers.get("Retry-After", 5))
+        time.sleep(retry_after)
+        r = client.request(url=url, **kw)
+    return r
+```
+
+Rules of thumb:
+
+- **Always set explicit timeouts.** The default is generous; a hung request
+  stalls your whole script.
+- **`follow_redirects=False` while testing** — an auth or open-redirect bug
+  lives in the 30x itself; follow manually when you need the final state.
+- **Bound concurrency.** Every request is persisted by Caido; the proxy,
+  not the target, is usually your bottleneck. Keep `max_connections` low
+  and add jitter between requests.
+- **Honor `Retry-After`** on 429/503; treat repeated 403s from
+  Cloudflare/Akamai/DataDome as `waf_challenged`, not as an application
+  verdict.
+- **Stream large downloads** (`with client.stream("GET", url) as r:`) so a
+  multi-MB response doesn't blow memory; you usually need only headers and
+  a prefix.
+
+## Evidence Capture
+
+Scripts exist to produce proof. Capture as you go, in
+`/workspace/evidence/<task-id>/`:
+
+- Write the **raw request and response pair** (bytes, status, headers,
+  body) for every observation that matters, with a UTC timestamp and the
+  Caido `request_id` when the exchange also went through the proxy — that
+  id makes the evidence cross-checkable via `view_request`.
+- Name files by intent: `01_baseline_get_id_1001.json`,
+  `02_swap_id_1002_user_b.json`. A later reader must reconstruct the
+  experiment from filenames alone.
+- Keep the PoC script itself (`poc_<task-id>.py`) as evidence — the
+  smallest script that reproduces the finding end-to-end is worth more
+  than a narrative.
+- Canary discipline: use unique markers (random ids, unique emails) so a
+  hit can't be pre-existing state; record the canary value with the
+  evidence.
+- Never write credentials, session tokens, or third-party personal data
+  into evidence files or reports; reference the vault/principal names
+  instead.
+- Prune: delete superseded evidence files once the final PoC is captured.
 
 ## Workflow
 

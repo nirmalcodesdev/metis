@@ -1,191 +1,138 @@
 ---
 name: oauth
-description: OAuth 2.0 and OIDC flow security testing covering redirect manipulation, token leakage, PKCE bypass, and client misconfiguration
+description: "OAuth 2.0/OIDC flow testing: redirect_uri validation matrix, state/PKCE binding, mix-up attacks, token-leakage surfaces, and ID-token claim trust"
 ---
 
 # OAuth 2.0 / OIDC
 
-OAuth and OIDC failures often enable account takeover, token theft, and cross-client token confusion. Treat every redirect, client identifier, and token exchange as an authorization boundary — not a convenience layer.
+OAuth and OIDC failures enable account takeover, token theft, and cross-client token confusion. Every redirect, client identifier, and token exchange is an authorization boundary. Methodology follows RFC 9700 (BCP), RFC 10017 (browser-based apps), and RFC 8252 (native apps) — deprecations there define what counts as a finding.
 
 ## Attack Surface
 
-**Flows**
-- Authorization code (with/without PKCE)
-- Implicit (legacy), hybrid, device authorization, client credentials
-- Refresh token rotation, token introspection, revocation
-
-**Endpoints**
-- `/authorize`, `/token`, `/userinfo`, `/introspect`, `/revoke`, `/logout`
-- `/.well-known/openid-configuration`, `/jwks.json`
-- Dynamic client registration (if enabled)
-
-**Token Types**
-- Authorization codes, access tokens, refresh tokens, ID tokens
-- Opaque vs JWT formats; reference tokens vs self-contained JWTs
-
-**Client Types**
-- Public clients (SPAs, mobile) vs confidential (server-side)
-- Multiple redirect URIs, wildcard/pattern matching, custom URI schemes
+**Flows**: authorization code (with/without PKCE), implicit (deprecated — presence is itself a finding), device authorization, client credentials; refresh rotation, introspection, revocation.
+**Endpoints**: `/authorize`, `/token`, `/userinfo`, `/introspect`, `/revoke`, `/logout`, `/.well-known/openid-configuration`, `/jwks.json`; dynamic client registration if enabled.
+**Token types**: codes, access, refresh, ID tokens; opaque vs JWT.
+**Clients**: public (SPA, mobile) vs confidential; multiple redirect URIs, wildcards, custom URI schemes.
 
 ## Reconnaissance
 
-**Discovery**
-```
-GET /.well-known/openid-configuration
-GET /oauth2/.well-known/openid-configuration
-GET /.well-known/oauth-authorization-server
-```
+Purpose: build the flow matrix that feeds `discover_api_surface` and the principal/session tooling. Artifacts and what each proves:
 
-Extract: `authorization_endpoint`, `token_endpoint`, `registration_endpoint`, supported `response_types`, `code_challenge_methods_supported`, `grant_types_supported`.
+- `GET /.well-known/openid-configuration` (plus `/oauth2/.well-known/...`, `/.well-known/oauth-authorization-server`) → endpoint list, supported `response_types`, `code_challenge_methods_supported`, `grant_types_supported`. Presence of `implicit`/`password` in grants or missing `S256` in challenge methods are finding leads on their own.
+- JS bundles, mobile APK/IPA configs, repos → `client_id`s, redirect URIs, scopes per client. Each client is a separate test target with its own validation rules.
+- Error-page differentials ("invalid redirect_uri" vs "unregistered client") → client/URI enumeration oracle.
 
-**Client Enumeration**
-- Inspect JS bundles, mobile APK/IPA configs, GitHub repos for `client_id`, redirect URIs, scopes
-- Check error messages for client validation hints ("invalid redirect_uri", "unregistered client")
+Recon is done when: every client is enumerated with its flows and redirect URIs, discovery metadata is recorded, and you hold sessions for at least victim and attacker identities on both IdP and client.
+
+## The redirect_uri / state / PKCE matrix
+
+Test every client across this grid — each cell is a distinct check:
+
+| Defense | Absent | Present-but-weak | Check |
+|---|---|---|---|
+| `redirect_uri` binding | Any URI accepted | Prefix/substring match, wildcard subdomains | Exact-string comparison at authorize AND token steps; fuzz per row below |
+| `state` | Missing | Predictable, reusable, not session-bound | Initiate flow, swap sessions mid-flow; verify binding survives cross-session callback |
+| PKCE | Missing on public client | `plain` accepted, verifier weakly matched | Replay code with wrong/missing verifier; downgrade S256→plain |
+| `nonce` (OIDC) | Missing | Not compared to token claim | ID-token injection/replay into callback |
+| `iss` in response | Not requested/validated | Validated only on later ID token | Mix-up defense depends on response-level `iss` validation |
+
+RFC 9700 notes correctly-bound PKCE or OIDC `nonce` can substitute for `state` as CSRF protection — establish whether that binding survives a cross-session callback before claiming a CSRF finding.
+
+**redirect_uri validation bypasses** (fuzz each): `https://app.com/callback.evil.com`, path/query/fragment injection, `%2f`/backslash variants, `@` tricks, trailing slash, case, port, scheme downgrade, param pollution (first vs last wins), wildcard subdomains (`*.app.com` → register `attacker.app.com` or find dangling subdomains), mobile custom schemes (`com.app://callback`) — custom schemes require app-ownership proof to be safe (verified App Links/Universal Links).
 
 ## Key Vulnerabilities
 
-### Redirect URI Manipulation
+### Mix-up attacks
 
-**Open Redirect Chains**
-- Register or guess permissive redirect patterns: `https://app.com/callback`, path-prefix only, subdomain wildcards
-- Test: append paths, fragments, query injection, `@` tricks, encoded slashes, backslash variants
+Two clients behind one host, or multiple IdPs per client: attacker initiates the flow with their `client_id`/`redirect_uri`, victim completes login, the code lands on attacker's redirect — or swap `client_id` between authorize and token steps. Modern defense: bind selected issuer+endpoints to the authorization transaction and validate an authorization-response `iss` (RFC 9700) — validating only the later ID token's `iss` is insufficient. Check: run the full authorize→callback→token chain with mismatched client/issuer parameters and observe whether the client detects the mismatch.
 
-```
-https://app.com/callback.evil.com
-https://app.com/callback%2f..%2f@evil.com
-https://app.com/callback?next=https://evil.com
-com.app://callback  (mobile custom scheme)
-```
+### Token leakage surfaces
 
-**Redirect URI Validation Bypasses**
-- Trailing slash, case, port, scheme downgrade (`http` vs `https`)
-- Path normalization differentials between IdP validator and consuming app
-- `redirect_uri` parameter pollution (first vs last wins)
-- Wildcard subdomain acceptance: `*.app.com` → register `attacker.app.com` or find dangling subdomain
+Enumerate every place codes/tokens transit or persist:
 
-### Authorization Code Issues
+- **Referer**: authorized redirect embedded as subresource on an attacker page; `Referrer-Policy` gaps leak `code`/`token` from the URL.
+- **Browser history & logs**: codes/tokens in URL fragments or query on implicit/hybrid flows; server access logs, analytics beacons.
+- **Extensions/sync**: full-URL history sync, malicious extensions reading tab URLs.
+- **Replay windows**: codes replayed before expiry (one-time-use enforcement missing); code sent to a different `redirect_uri` when token-endpoint binding is weak.
+- Check each surface with a canary code and observe where it lands (`configure_callback_endpoint`).
 
-**Code Leakage**
-- Codes in URL fragments, Referer headers, browser history, server logs, analytics
-- Code replay before expiry; missing one-time-use enforcement
-- Code sent to wrong redirect_uri if binding is weak
+### PKCE and code binding
 
-**Code Injection / Mix-Up**
-- Attacker initiates flow, victim completes login, code delivered to attacker's redirect
-- Mix-up attack: swap `client_id` between authorize and token steps
-- Missing `redirect_uri` binding at token endpoint
+- `code_challenge_method` downgrade to `plain`; missing PKCE requirement for public clients (RFC 9700 violation — ASs must support and public clients must use PKCE); token endpoint accepting any verifier when no challenge was issued; case-insensitive or truncated verifier comparison.
+- Test challenge stripping (proxy removes `code_challenge` between client and AS) and verifier injection for both client types.
 
-### State and Nonce
+### Client authentication
 
-- Missing, predictable, or reusable `state` → test CSRF on OAuth login (session fixation, account linking); RFC 9700 also permits correctly bound PKCE, or OIDC `nonce`, to provide CSRF protection, so establish whether that protection survives a cross-session callback
-- **Subdomain Cookie Tossing**: Exploit sibling subdomains (`*.domain.com`) to set root-domain scoped cookies (`Domain=domain.com`), overwriting victim state or session cookies.
-- Missing `nonce` in OIDC → ID token injection/replay
-- `state` not bound to client session or PKCE verifier
-- **Pre-Account Takeover via Unverified IdP Emails**: If an application automatically links incoming OAuth profiles by matching the `email` claim without verifying that the IdP has validated the email (`email_verified: true`), an attacker can register an unverified account on the IdP using the victim's email and hijack the victim's account.
+- Token/introspection endpoints accepting `client_id`-only auth for confidential clients; dynamic registration with attacker-controlled redirect URIs; secrets hardcoded in mobile apps/SPAs/repos; `client_secret` accepted in query strings (logged).
 
-### PKCE Bypass
+### Refresh tokens
 
-- `code_challenge_method` downgrade: accept `plain` instead of `S256`
-- Missing PKCE requirement on public clients
-- `code_verifier` not validated or compared case-insensitively with weak matching
-- Authorization code issued without challenge, token endpoint accepts any verifier
+- Public-client refresh tokens neither sender-constrained nor rotated-with-reuse-detection → persistent access. A non-rotating token bound to the client's key is RFC 9700-permitted — test replay **without** that key. Check rotation: refresh twice; if the first token still works and reuse detection doesn't fire, that's the finding.
 
-### Client Authentication
+### Scope & audience
 
-**Public Client Abuse**
-- Token endpoint accepts requests without `client_secret` for confidential clients
-- `client_id` only authentication on token/introspection endpoints
-- Dynamic registration with attacker-controlled redirect URIs
+- Scope escalation: server grants all requested scopes (`offline_access`, admin) beyond app registration.
+- Access tokens accepted across services — missing audience/resource binding; test cross-service replay.
+- Introspection returns `active:true` without authenticating the caller.
 
-**Secret Leakage**
-- Hardcoded secrets in mobile apps, SPAs, or public repos
-- `client_secret` accepted in query string or logged in access logs
+### ID-token claim trust
 
-### Scope and Token Issues
+Claims are assertions from the IdP, not authorization inputs — each is a distinct check:
 
-- Scope escalation: request `admin`/`offline_access`/`openid profile email` beyond app need; server grants all requested scopes
-- Public-client refresh tokens neither sender-constrained nor rotated with reuse detection → persistent access; a non-rotating token bound to the client's key is permitted by RFC 9700, so test replay without that key
-- Access token accepted across services (missing audience/resource binding)
-- Token introspection returns `active:true` without proper auth on introspection endpoint
+- **`email` without `email_verified`**: auto-linking OAuth profiles by email claim without verifying `email_verified: true` enables pre-account takeover — register an unverified IdP account with the victim's email. The highest-yield OAuth finding class.
+- **`sub`/`iss`**: `sub` collision across issuers when `iss` isn't validated; token confusion — ID tokens accepted as access tokens at resource servers.
+- **`acr`/`amr`/`auth_time`** not validated for step-up requirements; `nonce` claim not compared to the transaction.
+- Claims like `roles`/`groups` from a third-party IdP trusted for local authorization — test claim injection via attacker-controlled IdP accounts.
 
-### OpenID Connect Specific
+### Device flow & account linking
 
-- ID token accepted as access token at resource servers (token confusion)
-- `acr`, `amr`, `auth_time` not validated for step-up requirements
-- Userinfo endpoint returns PII without matching access token scope
-- `sub` collision across issuers if `iss` not validated
-
-### OAuth Security BCP (RFC 9700)
-
-Authorization servers must support PKCE, public clients must use it, and confidential clients are also recommended to use it. Test challenge stripping and verifier injection across both client types. Resource-owner-password grants must not be used; implicit access-token responses are discouraged because tokens can leak or be replayed. For mix-up defenses, bind the selected issuer and endpoints to the authorization transaction; validate an authorization-response `iss` when that defense is used, rather than merely checking the issuer of a later ID token ([RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html)).
-
-## Advanced Techniques
-
-**Referer Leakage**
-- Embed authorized redirect as subresource on attacker page; harvest `code` from Referer if policy allows
-
-**Device Flow Abuse**
-- Poll `device_code` endpoint with guessed codes; slow rate limits only
-- User approves attacker-initiated device login
-
-**Account Linking**
-- OAuth login links attacker's IdP identity to victim's local account without re-auth
-- Email collision: same email from different IdP providers
+- Poll `device_code` endpoint with guessed codes (rate limits only); user approving attacker-initiated device login.
+- Account linking: attacker's IdP identity linked to victim's local account without re-auth; email collision across IdP providers.
 
 ## Testing Methodology
 
-1. **Map flows** — Identify all grant types, clients, and redirect URIs in use
-2. **Redirect matrix** — For each client, fuzz redirect_uri validation with encoding and parser tricks
-3. **CSRF** — Initiate OAuth without `state`; swap sessions mid-flow
-4. **PKCE** — Replay codes with wrong/missing verifier; downgrade challenge method
-5. **Token exchange** — Swap codes/tokens between clients; test cross-audience acceptance
-6. **Mobile/deep links** — Custom schemes, intent filters, universal links hijacking
+1. **Map flows** — all grant types, clients, redirect URIs per client.
+2. **Redirect matrix** — fuzz each client's `redirect_uri` validation with the full bypass list.
+3. **CSRF/state** — initiate without `state`; swap sessions mid-flow; test PKCE/nonce substitution claims.
+4. **PKCE** — replay with wrong/missing verifier; downgrade; challenge stripping.
+5. **Mix-up** — mismatched client/issuer chains end to end.
+6. **Token exchange** — swap codes/tokens across clients and audiences.
+7. **Mobile/deep links** — custom schemes, intent filters, universal-link hijacking.
+8. **Claims** — tamper ID-token claims (`jwt_tool`) and observe client trust decisions.
 
 ## Validation
 
-1. Demonstrate stolen authorization code or token via redirect manipulation or Referer leak
-2. Show account takeover or access to victim resources with attacker's OAuth session
-3. Prove CSRF: victim completes login into attacker's linked session without consent UI bypass where applicable
-4. Document exact validation gap (redirect binding, PKCE, state, audience)
-5. Provide full authorize → callback → token request chain with before/after evidence
+1. Demonstrated code/token theft via redirect manipulation or Referer leak.
+2. Account takeover or victim-resource access from attacker's OAuth session.
+3. CSRF proof: victim completes login into attacker-linked session.
+4. Exact gap documented (redirect binding, PKCE, state, audience) with the full authorize→callback→token chain and before/after evidence.
 
 ## False Positives
 
-- Redirect URI rejected consistently across all bypass attempts
-- Public client correctly requires PKCE S256 with strict verifier validation
-- `state`/`nonce` enforced and bound; CSRF test fails as expected
-- Token audience/issuer correctly validated at resource server
-- Custom scheme redirects require app ownership proof (verified Android/iOS app links)
-
-## Impact
-
-- Full account takeover via stolen authorization codes or tokens
-- Persistent access through refresh token theft
-- Cross-tenant or cross-client data access via token confusion
-- PII exposure from userinfo or ID token claim leakage
-
-## Pro Tips
-
-1. Always capture the full redirect chain including intermediate 302 locations
-2. Compare authorize-step and token-step parameter binding (`redirect_uri`, `client_id`, PKCE)
-3. Test both web and mobile clients — validation rules often differ
-4. Check logout/revocation — tokens may remain valid after "logout"
-5. Chain with open redirect or XSS on the legitimate redirect_uri to exfiltrate codes
+- `redirect_uri` exact-matched and bound at both authorize and token steps.
+- Public client requires PKCE S256 with strict verifier validation; confidential client likewise.
+- `state`/`nonce` enforced and session-bound; CSRF test fails as expected.
+- Token audience/issuer validated at every resource server; ID tokens never accepted as access tokens.
+- Email linking requires `email_verified`; custom schemes require verified App Links/Universal Links.
 
 ## Tooling
 
-The sandbox ships **jwt_tool** (already cloned at `/home/pentester/tools/jwt_tool`) plus `curl` — enough for the token side of OAuth/OIDC.
+The sandbox ships **jwt_tool** (cloned at `/home/pentester/tools/jwt_tool`) plus `curl`:
 
-- **jwt_tool** (ticarpi) — inspect and tamper ID tokens / JWT access tokens: `alg:none`, `HS256`/`RS256` key confusion, `kid` injection, claim editing (`sub`, `aud`, `iss`, `exp`):
+- **jwt_tool** — inspect/tamper ID tokens and JWT access tokens:
   ```
-  python3 /home/pentester/tools/jwt_tool/jwt_tool.py <ID_TOKEN>                    # decode/inspect
-  python3 /home/pentester/tools/jwt_tool/jwt_tool.py <ID_TOKEN> -X a               # alg:none
-  python3 /home/pentester/tools/jwt_tool/jwt_tool.py <ID_TOKEN> -X k -pk pub.pem   # RS256->HS256 confusion
+  python3 /home/pentester/tools/jwt_tool/jwt_tool.py <ID_TOKEN>                  # decode/inspect
+  python3 /home/pentester/tools/jwt_tool/jwt_tool.py <ID_TOKEN> -X a             # alg:none
+  python3 /home/pentester/tools/jwt_tool/jwt_tool.py <ID_TOKEN> -X k -pk pub.pem # RS256->HS256 confusion
   ```
-- **curl** — drive the authorize → callback → token chain by hand so you control every parameter (`redirect_uri`, `client_id`, `state`, PKCE `code_challenge`/`code_verifier`) and can test the binding/downgrade cases above.
+- **curl** — drive authorize→callback→token by hand to control every parameter (`redirect_uri`, `client_id`, `state`, PKCE pair) and test binding/downgrade cases.
 
-Humans often use Burp's **EsPReSSO** (RUB-NDS) SSO extension for flow visualization; it is GUI-only, so prefer manual `curl` + `jwt_tool` in-sandbox.
+Burp's EsPReSSO extension is GUI-only — prefer manual `curl` + `jwt_tool` in-sandbox.
 
-## Summary
+## Pro Tips
 
-OAuth security hinges on strict redirect URI binding, unguessable state/nonce, PKCE for public clients, and consistent token audience validation. Any gap in the authorize-to-token chain is a potential account takeover.
+1. Capture the full redirect chain including intermediates — mix-up and binding gaps live in the middle hops.
+2. Compare authorize-step vs token-step parameter binding (`redirect_uri`, `client_id`, PKCE) — they are validated separately and drift independently.
+3. Test web and mobile clients of the same app — validation rules differ.
+4. Check logout/revocation: tokens often survive "logout".
+5. Chain redirect weaknesses with an open redirect or XSS on the legitimate redirect_uri to exfiltrate codes.

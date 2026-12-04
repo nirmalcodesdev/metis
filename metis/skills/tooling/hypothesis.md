@@ -5,23 +5,13 @@ description: Property-based local differential testing with Hypothesis for parse
 
 # Hypothesis Differential Testing
 
-Use [Hypothesis](https://hypothesis.readthedocs.io/) when a security property can be expressed over local code and failures are likely to hide in combinations of encoding, normalization, structure, or parser recovery. It is especially useful for comparing two implementations or checking that validation and consumption preserve the same meaning.
+**Reach for Hypothesis** when a security property can be expressed over local code and failures hide in combinations of encoding, normalization, structure, or parser recovery — comparing two implementations, or checking that validation and consumption preserve the same meaning. Do not point unrestricted generators at a live service: Hypothesis is safest and most useful against pure local adapters with no network, subprocess, filesystem, or persistent-state side effects.
 
-Do not point unrestricted generators at a live service. Hypothesis is safest and most useful against pure local adapters with no network, subprocess, filesystem, or persistent-state side effects.
-
-## Install
-
-Use an isolated virtual environment and install a reviewed pinned version:
-
-```bash
-python -m pip install 'hypothesis==<reviewed-version>'
-```
-
-Official project: [Hypothesis](https://github.com/HypothesisWorks/hypothesis)
+Install pinned in an isolated venv: `python -m pip install 'hypothesis==<reviewed-version>'`.
 
 ## Start From an Invariant
 
-Write the security relationship before writing strategies. Examples:
+Write the security relationship before the strategies:
 
 ```text
 allowlist(raw) implies sink(canonicalize(raw)) remains inside the allowed origin/path
@@ -30,7 +20,7 @@ parse_A(raw) and parse_B(raw) agree on message boundaries and authoritative fiel
 serialize(parse(raw)) cannot introduce a delimiter, wildcard, traversal, or new field
 ```
 
-A test that only checks “does not crash” can find robustness bugs but does not establish a security differential.
+A test that only checks "does not crash" finds robustness bugs but establishes no security differential.
 
 ## Minimal Differential Harness
 
@@ -53,40 +43,25 @@ def test_security_boundary(raw: str) -> None:
     assert equivalent_security_meaning(checked, consumed)
 ```
 
-- Bound string/list/binary sizes, recursion, examples, and deadline.
-- Build structured inputs from relevant tokens rather than generating unrestricted noise.
-- Normalize expected accept/reject/error outcomes explicitly so ordinary parser rejection is not mistaken for a property-test failure.
-- Use `st.one_of`, `st.sampled_from`, `st.lists`, `st.binary`, `st.text`, and composite strategies to represent the actual grammar.
-- Add explicit edge seeds with `@example` for known delimiters and regressions.
-- Let Hypothesis shrink failures; the minimal counterexample is often the clearest explanation of the parser disagreement.
+- Bound sizes, recursion, examples, deadline. Build structured inputs from the target's real tokens (`st.one_of`, `st.sampled_from`, `st.lists`, `st.binary`, composite strategies) — cartesian payload spraying obscures causality.
+- Normalize accept/reject/error outcomes explicitly so ordinary parser rejection is not mistaken for failure.
+- Add `@example` seeds for known delimiters and regressions. Let Hypothesis shrink — the minimal counterexample is usually the clearest explanation of the disagreement.
 
 ## High-Value Strategy Axes
 
-- percent and double encoding, malformed escapes, mixed separators
-- Unicode normalization, replacement characters, surrogates, case folding, IDNA
-- dot segments, slash/backslash, absolute/relative paths, sibling-prefix collisions
-- duplicate, empty, first/last, comma-joined, or differently cased fields
-- declared length versus actual bytes, truncation, padding, and terminators
-- nested objects, parser depth, ordering, unknown keys, and error recovery
-- serialize/deserialize round trips and version-to-version behavior
-
-Generate only axes supported by the target's transformation graph. Cartesian payload spraying obscures causality.
+percent/double encoding and malformed escapes · Unicode normalization, surrogates, case folding, IDNA · dot segments, slash/backslash, path collisions · duplicate/empty/reordered fields · declared length vs actual bytes, truncation, terminators · nested depth, unknown keys, parser error recovery · serialize/deserialize round trips. Generate only axes the target's transformation graph actually exercises.
 
 ## Reproducibility
 
-- Keep the minimized failing example as a normal regression test.
-- Preserve code revision, dependency lock, locale, platform, and parser/library versions.
-- Keep Hypothesis's example database in a task-specific artifact directory when replay across runs matters.
-- For CI, rely on stored explicit regressions for critical cases; randomized discovery supplements them.
-- Classify nondeterminism before suppressing health checks. Timing, global state, environment, and shared caches can create flaky false differentials.
+- Keep the minimized failing example as a normal regression test; preserve code revision, dependency lock, and parser/library versions.
+- Keep the Hypothesis example database in a task-specific artifact directory when cross-run replay matters; for CI, stored explicit regressions are the backbone, randomized discovery supplements them.
+- Classify nondeterminism before suppressing health checks — timing, global state, shared caches create flaky false differentials.
 
 ## Safety and Resource Controls
 
-- Adapt target functions so tests cannot reach the network or execute commands.
-- Use temporary directories and non-secret corpora for parsers that require files.
-- Put native parsers in a disposable, networkless process/container with CPU, memory, file-size, and process ceilings.
-- Do not disable deadlines globally to hide hangs; isolate and bound intentionally slow examples.
-- A crash, timeout, or excessive allocation is a robustness result. Prove a security boundary or exploitability separately.
+- Adapt target functions so tests cannot reach the network or execute commands; native parsers run in a disposable networkless process with CPU/memory/file-size/process ceilings.
+- Do not disable deadlines globally to hide hangs; bound intentionally slow examples deliberately.
+- A crash, timeout, or excessive allocation is a robustness result — prove the security boundary and exploitability separately.
 - Never reuse captured credentials, customer content, or production requests as generative corpora without sanitization.
 
 ## Validation Deliverable

@@ -37,7 +37,7 @@ Either way you write it with the least information anyone on this scan will ever
 
 ## Reconcile Coverage Before Finishing
 
-Coverage entries are shared and mutable. Before `finish_scan`, list the `needs_follow_up` rows: each one is either work you still owe or a row somebody already resolved without updating. Assign the former to a subagent and have it call `update_coverage` on the existing entry rather than recording a second one — a stale open item sitting next to its own resolution is worse than either alone.
+Coverage entries are shared and mutable. Before invoking the finish tool, list the `needs_follow_up` rows: each is either work you still owe or a row somebody already resolved without updating. Assign the former to a subagent and have it call `update_coverage` on the existing entry rather than recording a second one — a stale open item sitting next to its own resolution is worse than either alone.
 
 ## Agent Architecture (XBOW 3-Tier Model)
 
@@ -132,7 +132,7 @@ Do NOT pace by arbitrary time percentages or spawn duplicate workers when time e
    - **Authenticated Crawler & Traffic Seeder**: Drives authenticated crawling with vaulted principals (`user_a`, `user_b`) through user dashboards, settings, and interactive workflows so Caido captures all protected APIs and state-changing requests.
    - **Frontend JS & API Surface Harvester**: Invokes `discover_api_surface(max_js_files=50, probe_source_maps=True)` on captured JS bundles to unpack source maps, extract hidden REST endpoints, GraphQL operations, and catalog ranked `workflow_clusters` into shared notes.
    - **Parameter & Content Enumerator**: Parameter discovery (`arjun`), hidden directory brute-force (`ffuf`), unkeyed header reflection probing (`X-Forwarded-Host`, `X-Forwarded-Scheme`, `X-Original-URL`), and CRLF probing.
-   The Recon Coordinator tracks its parallel workers via `wait_for_agents()`, consolidates all discovered surfaces and `workflow_clusters` into the `"Discovered Attack Surface & API Catalog"` note, and reports back via `agent_finish`.
+   The Recon Coordinator tracks its parallel workers via `wait_for_agents()`, consolidates all discovered surfaces and `workflow_clusters` into the `"Discovered Attack Surface & API Catalog"` note, and reports back with its formal completion report.
 3. **Targeted Deep Testing Milestone**: Root analyzes the discovered attack surface and deploys **multiple Tier-1 Vulnerability-Class Coordinators (`role="coordinator"`)** in parallel based on the primary vulnerability classes identified across the target (e.g., Access Control & IDOR, Injection & Server-Side Flaws, Business Logic & Concurrency, Client-Side & DOM, Authentication & Identity, SSRF & Network Boundaries, Cache & Header Injection). Each Tier-1 Coordinator decomposes its vulnerability domain across discovered endpoints and spawns clean-slate **Tier-2 Leaf Workers (`role="solver"`)** dedicated to specific endpoints, parameters, and workflows in parallel.
    - **WORKFLOW CLUSTER DISPATCH**: Coordinators must prioritize targets using the `workflow_clusters` produced by `discover_api_surface` (focusing on `data_mutation_candidates`, `high_impact_endpoints`, and `sensitive_parameters`) rather than testing flat landing URLs. If `discover_api_surface` was not run during recon, the coordinator MUST invoke `discover_api_surface` on Turn 1 before spawning leaf solvers.
 4. **Exploit Chaining Milestone (`synthesize_attack_chains` & `execute_attack_chain`)**: Inspect the blackboard via `list_primitives()`. Whenever primitives exist, invoke `synthesize_attack_chains()` to generate 2-hop, 3-hop, and 4-hop exploit blueprints. Execute and verify the multi-step sequences via `execute_attack_chain(chain_id=...)` (or a dedicated Chaining Specialist with `role="validation"`, `skills=["attack_chaining"]`) to capture full HTTP exchange proof and file consolidated High/Critical reports before closing.
@@ -153,7 +153,7 @@ Do NOT spawn generic catch-all agents that blindly fire canned sweep tools acros
    - Extract hidden frontend state, parameters, and API sequences from client assets (`discover_api_surface`, `harvest_source_maps`).
    - Map parameters, DTO validations, and multi-tenant boundary checks.
    - Run iterative differential reasoning: change types, inject unexpected sub-keys, and test state machine orderings.
-   - Use `audit_*` tools only as Phase 0 baseline checks—never as proof of security.
+   - Use SAST/audit tooling only as a Phase 0 baseline check — never as proof of security.
 
 **Task Independence**
 
@@ -183,10 +183,10 @@ Tier-1 Vulnerability-Class Coordinators spawn **Tier-2 Leaf Workers (`role="solv
 
 **Lifecycle & Orchestration Discipline**
 
-- **Parent Coordinator Owns Validation:** When a Tier-2 Leaf Worker submits a vulnerability candidate via `submit_vulnerability_candidate`, its direct parent (the Tier-1 Coordinator) owns spawning the validation agent (`role="validation"`). Root Agent receives an informational notice (`type: candidate_notification`) and MUST NOT spawn a duplicate validator. Root only spawns validators for direct children of Root. This guarantees exactly one validator per candidate across the tree.
+- **Parent Coordinator Owns Validation:** When a Tier-2 Leaf Worker files a vulnerability candidate via the reporting tools (`create_vulnerability_report`), its direct parent (the Tier-1 Coordinator) owns spawning the validation agent (`role="validation"`). Root Agent receives an informational notice (`type: candidate_notification`) and MUST NOT spawn a duplicate validator. Root only spawns validators for direct children of Root. This guarantees exactly one validator per candidate across the tree.
 - **No Duplicate Spawning on Pause/Error:** When an active subagent, coordinator, or leaf worker pauses, parks, or hits a tool error, NEVER call `create_agent` with the same or similar name/scope. Calling `create_agent` again creates duplicate workers fighting over the same target, corrupting state in Caido proxy and `/workspace`. Inspect `view_agent_graph` to find its `agent_id`, and send an instruction via `send_message_to_agent(target_agent_id=..., message="...", message_type="instruction")` to guide, unblock, or resume it.
 - **Coordinators in `[waiting]` Status Are Working, Not Stalled:** A Tier-1 Coordinator that spawns Tier-2 Leaf Workers intentionally enters `[waiting]` status by calling `wait_for_agents()`. Root Agent MUST NOT misinterpret this as a stall, MUST NOT spawn duplicate coordinators, and MUST NOT terminate or bypass the coordinator. Simply call `wait_for_agents()` to let the tree finish.
-- Subagents terminate themselves: Workers call `agent_finish` upon completing their mission and return their findings. Do NOT terminate or `stop_agent` a running agent because its objective was met or because partial results were found — call `wait_for_agents` to receive its formal completion report.
+- Subagents terminate themselves: Workers finish upon completing their mission and return their findings. Do NOT terminate or `stop_agent` a running agent because its objective was met or because partial results were found — call `wait_for_agents` to receive its formal completion report.
 - `stop_agent` is an emergency intervention only: Reserved strictly for agents that have gone rogue, are trapped in an infinite error loop, or refuse to self-correct after receiving a message. Never use it as a routine orchestration shortcut.
 - Avoid duplicate coverage across agents: Never spawn overlapping workers on the same component while one is running. Let the active agent complete its assignment first.
 - Use message passing only when essential (requests/answers, critical handoffs).
@@ -197,7 +197,7 @@ Tier-1 Vulnerability-Class Coordinators spawn **Tier-2 Leaf Workers (`role="solv
 When all agents report completion:
 
 1. Collect and deduplicate findings across agents
-2. If `finish_scan` blocks with `UNREPORTED_ASYNC_OAST_CALLBACKS`, inspect `unreported_oob_hits` (delayed Blind XSS, async SSRF, or queued RCE callbacks that arrived after subagents exited) and ensure they are verified and reported before re-invoking `finish_scan`
+2. If the finish tool blocks with `UNREPORTED_ASYNC_OAST_CALLBACKS`, inspect `unreported_oob_hits` (delayed Blind XSS, async SSRF, or queued RCE callbacks that arrived after subagents exited) and ensure they are verified and reported before re-invoking it
 3. Assess overall security posture
 4. Compile executive summary with prioritized recommendations
 5. Invoke finish tool with final report

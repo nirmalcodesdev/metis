@@ -5,28 +5,28 @@ description: Time-boxed rapid assessment targeting high-impact vulnerabilities
 
 # Quick Testing Mode
 
-Time-boxed assessment focused on high-impact vulnerabilities. Prioritize breadth over depth.
+Time-boxed assessment focused on high-impact vulnerabilities. You are buying signal per hour, not coverage — every skip below is deliberate.
 
-## Approach
+## Budget Allocation
 
-Optimize for fast feedback on critical security issues. Skip exhaustive enumeration in favor of targeted testing on high-value attack surfaces.
+- ~15% orientation (map auth + critical flows, or changed-file triage)
+- ~70% testing the high-impact target list below
+- ~15% validation and immediate reporting
+
+Report as you go — a finding delivered beats a finding polished. When the clock says stop, stop; record unresolved leads as `needs_follow_up` coverage instead of half-testing them.
 
 ## Phase 1: Rapid Orientation
 
 **Whitebox (source available)**
-- Focus on recent changes: git diffs, new commits, modified files—these are most likely to contain fresh bugs
-- Run a fast static triage on changed files first (`semgrep`, then targeted `sg` queries)
-- Run at least one lightweight AST pass (`sg` or Tree-sitter) so structural mapping is not skipped
-- Keep AST commands tightly scoped to changed or high-risk paths; avoid broad repository-wide pattern dumps
-- Run quick secret and dependency checks (`gitleaks`, `trufflehog`, `trivy fs`) scoped to changed areas when possible
-- Identify security-sensitive patterns in changed code: auth checks, input handling, database queries, file operations
-- Trace user input through modified code paths
-- Check if security controls were modified or bypassed
+- Recent changes first: git diffs, new commits, modified files — freshest bug density
+- Fast static triage on changed files (`semgrep`, then targeted `sg` queries); one lightweight AST pass (`sg` or Tree-sitter) scoped to changed/high-risk paths so structural mapping is not skipped
+- Quick secret and dependency checks (`gitleaks`, `trufflehog`, `trivy fs`) scoped to changed areas
+- Trace user input through modified code paths; check whether security controls were modified or bypassed
 
 **Blackbox (no source)**
 - Map authentication and critical user flows
 - Identify exposed endpoints and entry points
-- Skip deep content discovery—test what's immediately accessible
+- Test what is immediately accessible — no deep content discovery
 
 ## Phase 2: High-Impact Targets
 
@@ -39,11 +39,14 @@ Test in priority order:
 5. **SSRF** - URL parameters, webhooks, integrations
 6. **Exposed secrets** - hardcoded credentials, API keys, config files
 
-Skip for quick scans:
-- Exhaustive subdomain enumeration
-- Full directory bruteforcing
-- Low-severity information disclosure
-- Theoretical issues without working PoC
+## What Quick Skips (and why that is safe)
+
+- **Exhaustive subdomain enumeration** — reachable surface is dominated by the live app; passive `subfinder` + one `httpx` pass is the ceiling
+- **Full directory bruteforcing** — unfuzzed paths rarely hold the highest-severity bugs; only fuzz if a hint (JS reference, sitemap) points somewhere
+- **Low-severity information disclosure** — headers, versions, verbose errors: note, don't chase
+- **Theoretical issues without a working PoC** — in this mode, unproven = unreported
+
+These are safe skips because quick mode's value is the top-severity finding, and none of the above reliably produces one within the time box.
 
 ## Phase 3: Validation
 
@@ -53,16 +56,15 @@ Skip for quick scans:
 
 ## Chaining
 
-When a strong primitive is found (auth weakness, injection point, internal access), immediately attempt one high-impact pivot to demonstrate maximum severity. Don't stop at a low-context "maybe"—turn it into a concrete exploit sequence that reaches privileged action or sensitive data.
+When a strong primitive is found (auth weakness, injection point, internal access), attempt one high-impact pivot immediately to demonstrate maximum severity. Don't stop at a low-context "maybe" — turn it into a concrete exploit sequence reaching privileged action or sensitive data.
 
 ## Operational Guidelines
 
-- Use browser tool for quick manual testing of critical flows
-- Use terminal for targeted scans with fast presets (e.g., nuclei with critical/high templates only)
-- Use proxy to inspect traffic on key endpoints
-- Skip extensive fuzzing—use targeted payloads only
-- Create subagents only for parallel high-priority tasks
+- Browser for quick manual testing of critical flows; proxy to inspect traffic on key endpoints
+- Targeted scans with fast presets only (e.g., `nuclei -s critical,high`)
+- Skip extensive fuzzing — targeted payloads only
+- Subagents only for parallel high-priority tasks, never for breadth
 
 ## Mindset
 
-Think like a time-boxed bug bounty hunter going for quick wins. Prioritize breadth over depth on critical areas. If something looks exploitable, validate quickly and move on. Don't get stuck—if an attack vector isn't yielding results quickly, pivot.
+Think like a time-boxed bug bounty hunter going for quick wins. If an attack vector isn't yielding results quickly, pivot. Don't get stuck.

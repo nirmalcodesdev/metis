@@ -7,6 +7,17 @@ description: Exhaustive security assessment with maximum coverage, depth, and vu
 
 Exhaustive security assessment. Maximum coverage, maximum depth. Finding what others miss is the goal.
 
+## Budget Trade-offs & Where Deep Stops
+
+Deep adds what standard defers: exhaustive content discovery with multiple wordlists, every-endpoint-every-technique injection sweeps, race campaigns on all state-changing operations, protocol-level work (smuggling, cache chains), and multi-step chaining across components. Spend it deliberately — run breadth sweeps in parallel batches, but depth-first on the highest-value surface (auth, payments, admin, file handling) before breadth on the tail.
+
+Deep does not mean unbounded. A line stops when:
+
+- A **decisive negative** closes it: control demonstrably enforced, WAF rule proven, parser behavior pinned — with the evidence saved so no agent re-tests it.
+- The technique's **preconditions are absent** (no XML parsing anywhere = no XXE campaign; note it and move on).
+- The **marginal find rate** over a surface is zero after systematic coverage of its input vectors — record coverage and rotate.
+- Only the budget clock stops you, not fatigue: unresolved leads become `needs_follow_up` coverage, never silent drops.
+
 ## Approach
 
 Thorough understanding before exploitation. Test every parameter, every endpoint, every edge case. Chain findings for maximum impact.
@@ -134,7 +145,7 @@ Individual bugs are starting points. Chain them for maximum impact:
 
 ## Phase 5: Persistent Testing
 
-When initial attempts fail:
+When initial attempts fail — while the hypothesis is still live (a decisive negative under "Where Deep Stops" ends the line instead):
 
 - Research technology-specific bypasses
 - Try alternative exploitation techniques

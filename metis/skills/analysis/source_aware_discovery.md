@@ -40,6 +40,11 @@ the developer knew better, not that the concatenated one is safe.
 concrete implementation. Multi-location findings that don't say which
 line is which force the reader to re-derive your analysis.
 
+**Record the reachability argument at discovery time, not at filing time.**
+A candidate without a stated attacker-controlled source and a plausible path
+is a guess. Plausibility is the discovery bar — runtime proof comes later —
+but "some caller somewhere might pass user input" is below even that bar.
+
 ## Where the Real Control Lives
 
 The most common discovery error is anchoring on the dramatic sink and
@@ -204,7 +209,9 @@ escape.
 
 Not worth it: "this could use more validation" with no path, style and
 maintainability complaints, and cosmetic variants of a candidate you
-already opened.
+already opened. A candidate that fails the plausibility bar gets no row —
+but a plausible candidate you could not confirm is an `open_proof_gap`
+(see `counterevidence`), never a silent drop.
 
 Keep reading until no distinct plausible candidate remains — then record
 what you swept with `record_coverage`, including the families that came

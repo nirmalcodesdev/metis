@@ -1,260 +1,139 @@
 ---
 name: nestjs
-description: Security testing playbook for NestJS applications covering guards, pipes, decorators, module boundaries, and multi-transport auth
+description: "NestJS security testing: guard gaps across decorator stacks, ValidationPipe bypasses, cross-transport auth drift, serialization leaks, and ORM injection"
 ---
 
 # NestJS
 
-Security testing for NestJS applications. Focus on guard gaps across decorator stacks, validation pipe bypasses, module boundary leaks, and inconsistent auth enforcement across HTTP, WebSocket, and microservice transports.
+Test NestJS applications. Enforcement is decorator-driven (guards, pipes, interceptors), so findings come from gaps in decorator stacks, metadata mismatches, and auth that exists on HTTP but not on WebSocket/microservice transports. Each default below is paired with the check that catches it.
 
-## Attack Surface
+## Version Triage
 
-**Decorator Pipeline**
-- Guards: `@UseGuards`, `CanActivate`, execution context (HTTP/WS/RPC), `Reflector` metadata
-- Pipes: `ValidationPipe` (whitelist, transform, forbidNonWhitelisted), `ParseIntPipe`, custom pipes
-- Interceptors: response mapping, caching, logging, timeout — can modify request/response flow
-- Filters: exception filters that may leak information
-- Metadata: `@SetMetadata`, `@Public()`, `@Roles()`, `@Permissions()`
+Resolve installed Nest (v11 requires all `@nestjs/*` packages in lockstep), adapter (Express v5 / Fastify v5), and GraphQL driver (Apollo Server v4) versions:
 
-**Module System**
-- `@Module` boundaries, provider scoping (DEFAULT/REQUEST/TRANSIENT)
-- Dynamic modules: `forRoot`/`forRootAsync`, global modules
-- DI container: provider overrides, custom providers
+- **Express 5 adapter**: path-to-regexp breaking changes — `*` wildcard route patterns and optional params behave differently; auth middleware registered with old-style patterns can silently stop matching. Verify whether middleware/guards actually cover the routed paths, including root vs child path registration ([migration reference](https://nestjs.io/tutorials/what-s-new-in-express-5-eeb51579)). Resolve the effective query-parser setting (`extended` vs `simple`) before applying `qs` nested-operator attacks.
+- **Fastify 5 adapter**: schema enforcement is stricter; verify whether route schemas are actually enforced before relying on DTO declarations ([migration guide](https://fastify.dev/docs/v5.0.x/Guides/Migration-Guide-V5/)).
+- **Standard Schema routes**: `@Body({ schema })`, `@Query({ schema })`, `@Param(..., { schema })`, `@RawBody({ schema })` attach metadata; enforcement requires `StandardSchemaValidationPipe`. Probe schema-decorated routes for accepted invalid values when the pipe is absent. Outgoing enforcement uses `StandardSchemaSerializerInterceptor` — check actual output, not class-transformer decorators.
+- **GraphQL transport**: inspect installed packages, enabled IDE, WebSocket subprotocol; recheck connection and per-operation auth on the deployed transport ([migration guide](https://docs.nestjs.com/migration-guide)).
 
-**Controllers & Transports**
-- REST: `@Controller`, versioning (URI/Header/MediaType)
-- GraphQL: `@Resolver`, playground/sandbox exposure
-- WebSocket: `@WebSocketGateway`, gateway guards, room authorization
-- Microservices: TCP, Redis, NATS, MQTT, gRPC, Kafka — often lack HTTP-level auth
-
-**Data Layer**
-- TypeORM: repositories, QueryBuilder, raw queries, relations
-- Prisma: `$queryRaw`, `$queryRawUnsafe`
-- Mongoose: operator injection, `$where`, `$regex`
-
-**Auth & Config**
-- `@nestjs/passport` strategies, `@nestjs/jwt`, session-based auth
-- `@nestjs/config`, ConfigService, `.env` files
-- `@nestjs/throttler`, rate limiting with `@SkipThrottle`
-
-**API Documentation**
-- `@nestjs/swagger`: OpenAPI exposure, DTO schemas, auth schemes
-
-## High-Value Targets
-
-- Swagger/OpenAPI endpoints in production (`/api`, `/api-docs`, `/api-json`, `/swagger`)
-- Auth endpoints: login, register, token refresh, password reset, OAuth callbacks
-- Admin controllers decorated with `@Roles('admin')` — test with user-level tokens
-- File upload endpoints using `FileInterceptor`/`FilesInterceptor`
-- WebSocket gateways sharing business logic with HTTP controllers
-- Microservice handlers (`@MessagePattern`, `@EventPattern`) — often unguarded
-- CRUD generators (`@nestjsx/crud`) with auto-generated endpoints
-- Background jobs and scheduled tasks (`@nestjs/schedule`)
-- Health/metrics endpoints (`@nestjs/terminus`, `/health`, `/metrics`)
-- GraphQL playground/sandbox in production (`/graphql`)
+Mark version-unresolved checks unverified rather than skipped.
 
 ## Reconnaissance
 
-**Swagger Discovery**
-```
-GET /api
-GET /api-docs
-GET /api-json
-GET /swagger
-GET /docs
-GET /v1/api-docs
-GET /api/v2/docs
-```
+Purpose: build the route inventory that feeds `discover_api_surface` and later `query_surface`. Artifacts and what each proves:
 
-Extract: paths, parameter schemas, DTOs, auth schemes, example values. Swagger may reveal internal endpoints, deprecated routes, and admin-only paths not visible in the UI.
+- Swagger probes (`/api`, `/api-docs`, `/api-json`, `/swagger`, `/docs`, `/v1/api-docs`, `/api/v2/docs`) → path list, DTO schemas, auth schemes, examples. `@nestjs/swagger` often exposes internal/deprecated/admin routes not visible in the UI. Docs enabled in production is itself a finding.
+- GraphQL playground/sandbox probe at `/graphql` → IDE exposure plus schema availability.
+- Health/metrics probes (`/health`, `/metrics`, terminus) → component topology without auth.
 
-**Guard Mapping**
+Guard mapping (white-box or inferred): identify global guards (`main.ts`/app module), controller-level `@UseGuards`, method-level guards, and any `@Public()`/`@SkipThrottle()` metadata that opts out.
 
-For each controller and method, identify:
-- Global guards (applied in `main.ts` or app module)
-- Controller-level guards (`@UseGuards` on the class)
-- Method-level guards (`@UseGuards` on individual handlers)
-- `@Public()` or `@SkipThrottle()` decorators that bypass protection
+Recon is done when: Swagger presence/absence recorded, all transports (HTTP/WS/microservice) enumerated, and guard layout mapped.
 
-## Key Vulnerabilities
+## Defaults → Checks
 
-### Adapter and Schema Version Boundaries
+### Guard gaps
 
-- **Express adapter:** resolve the installed Nest/Express versions and effective query-parser setting from configuration or a harmless nested-query probe. Apply `qs`/nested-operator attacks only when the parser constructs nested objects. Check the matching router documentation and test both root and child paths against authentication middleware ([migration reference](https://nestjs.io/tutorials/what-s-new-in-express-5-eeb51579)).
-- **Fastify adapter:** inspect the installed version's schema requirements and any custom validator configuration. Verify whether the route schema is actually enforced before relying on a DTO or shorthand-schema declaration ([migration reference](https://fastify.dev/docs/v5.0.x/Guides/Migration-Guide-V5/)).
-- **Standard Schema, where supported:** `@Body({ schema })`, `@Query({ schema })`, `@Param(..., { schema })`, and `@RawBody({ schema })` attach metadata; enforcement requires `StandardSchemaValidationPipe`. Probe schema-decorated routes for accepted invalid values when the pipe is absent or transport-local. Outgoing schema enforcement uses `StandardSchemaSerializerInterceptor`; check actual output rather than relying only on class-transformer decorators.
-- **GraphQL transport:** inspect installed packages, enabled IDE, and negotiated WebSocket subprotocol. Verify supported/deprecated transports against the matching Nest documentation, then recheck connection and per-operation authentication on the deployed transport ([migration guide](https://docs.nestjs.com/migration-guide)).
+- **Method missing `@UseGuards`**: global → controller → method order means a method-level route without a guard relies on controller/global coverage. New methods added to controllers without inheriting the guard are the #1 finding. Check: hit every schema operation unauthenticated; diff against siblings.
+- **`@Public()` over-application**: composed decorators can apply public metadata broadly (controller level) while developers assume method scope. Check: read the `applyDecorators` composition in white-box; in black-box, test whether routes believed protected return data anonymously.
+- **Reflector key mismatch**: guard reads `SetMetadata('roles', ...)` while decorator sets `'role'` (singular) — guard sees no metadata and defaults to allow. Check: request admin-only routes with a user token; a 200 with a silent metadata miss is the signature.
+- **ExecutionContext switching**: guards handling only HTTP (`getRequest()`) may fail open (return `true`) on WS/RPC contexts. Check: replay the same operation over WebSocket and microservice transport (`replay_across_principals`).
+- **Guard-before-pipe desync**: guards execute before `ValidationPipe`. Any guard inspecting raw `req.body`/`req.query`/`req.params` evaluates unvalidated, untransformed input — audit custom ownership/tenant guards for desynchronization from the transformed DTO the controller receives. Check: send payloads whose raw and transformed shapes differ (type coercion, `@Transform`, whitelist stripping) and observe whether the guard's decision changes.
 
-### Guard Bypass
+### ValidationPipe defaults
 
-**Decorator Stack Gaps**
-- Guards execute: global → controller → method. A method missing `@UseGuards` when siblings have it is the #1 finding.
-- `@Public()` metadata causing global `AuthGuard` to skip enforcement — check if applied too broadly.
-- New methods added to existing controllers without inheriting the expected guard.
+- **`whitelist: true` without `forbidNonWhitelisted: true`**: extra properties are silently stripped — but only after guards/interceptors have seen them. Check: send privileged fields (`role`, `tenantId`); if business logic mutates, earlier stages consumed them.
+- **Missing `@Type(() => ChildDto)`**: `@ValidateNested()` without `@Type` never validates nested objects; `@IsArray()` alone doesn't validate elements (`@ValidateNested({ each: true })` + `@Type` required). Check: inject objects/arrays whose nested fields violate all constraints; acceptance proves the gap.
+- **`transform: true` coercion**: strings→numbers, `"true"`→bool, `"null"`→null — exploit truthiness downstream.
+- **`@ValidateIf()` / validation groups**: paths where fields skip validation entirely.
+- **Missing parse pipes**: `@Param('id')` without `ParseIntPipe`/`ParseUUIDPipe` passes raw strings into ORM queries.
+- **Structured filter pass-through**: DTOs without strict `@ValidateNested` + `@Type` may let `where`/`select`/`relations`/Prisma `connect` clauses reach repository calls. Check: send structured filter shapes into list/detail routes and diff returned rows.
 
-**ExecutionContext Switching**
-- Guards handling only HTTP context (`getRequest()`) may fail silently on WebSocket or RPC, returning `true` by default.
-- Test same business logic through alternate transports to find context-specific bypasses.
+### Passport / JWT defaults
 
-**Reflector Mismatches**
-- Guard reads `SetMetadata('roles', [...])` but decorator sets `'role'` (singular) — guard sees no metadata, defaults to allow.
-- `applyDecorators()` compositions accidentally overriding stricter guards with permissive ones.
+- Pin `algorithms` (no `none`, no HS/RS confusion), `ignoreExpiration` false, audience/issuer enforced (cross-service token reuse otherwise).
+- `validate()` returning the full DB record leaks sensitive fields into `req.user` and downstream serialization.
+- Multiple strategies (JWT + session) — one may bypass the other's restrictions.
+- Custom guards returning `true` for unauthenticated as "optional auth" — verify they truly fall through safely.
+- Plain string comparison instead of bcrypt/argon2 in the local strategy → timing attack.
 
-### Validation Pipe Exploits
+### Serialization defaults
 
-**Whitelist Bypass**
-- `whitelist: true` without `forbidNonWhitelisted: true`: extra properties silently stripped but may have been processed by earlier middleware/interceptors.
-- Missing `@Type(() => ChildDto)` on nested objects: `@ValidateNested()` without `@Type` means nested payload is never validated.
-- Array elements: `@IsArray()` doesn't validate elements without `@ValidateNested({ each: true })` and `@Type`.
+- **Missing global `ClassSerializerInterceptor`** → `@Exclude()` fields (password hashes, internal IDs) returned raw. Check: diff response fields against DTO declarations.
+- **`@Expose()` groups** not enforced per-request → admin-only fields leak to users.
+- **Eager relations** exposing whole object graphs; incomplete response-mapping interceptors leaking entity fields.
 
-**Type Coercion**
-- `transform: true` enables implicit coercion: strings → numbers, `"true"` → `true`, `"null"` → `null`.
-- Exploit truthiness assumptions in business logic downstream.
+### Interceptor & cache defaults
 
-**Conditional Validation**
-- `@ValidateIf()` and validation groups creating paths where fields skip validation entirely.
+- `CacheInterceptor` without user/tenant identity in the cache key serves one user's response to another. Check: authenticated request then unauthenticated/different-user request returning cached data (`verify_boolean_differential` on identity-dependent fields).
 
-**Missing Parse Pipes**
-- `@Param('id')` without `ParseIntPipe`/`ParseUUIDPipe` — string values reach ORM queries directly.
+### Transport parity (highest-yield Nest class)
 
-### Auth & Passport
+- **WebSocket gateways**: HTTP guards do not auto-apply — `@UseGuards` must be explicit per gateway/handler; auth deferred from `handleConnection` to message handlers allows unauthenticated messages; room/namespace joins without authorization.
+- **Microservice transports** (`@MessagePattern`/`@EventPattern`): handlers treated as "internal" and left unguarded; if Redis/NATS/Kafka/gRPC are network-reachable, messages bypass all HTTP security. `ValidationPipe` may be HTTP-only — microservice payloads skip validation. Check: white-box read the handlers; black-box, note when transport reachability is out of scope.
+- **GraphQL field resolvers**: `@UseGuards()` on a root `@Query()` does not protect `@ResolveField()` resolvers when the parent `@ObjectType()` is reachable via an alternate query or federation `_entities`. Check: reach guarded objects through sibling queries and compare field-level authorization.
+- **Singleton scope leakage**: `Scope.DEFAULT` services caching request-specific tenant state across concurrent requests; conversely REQUEST-scoped providers mis-scoped as DEFAULT.
 
-**JWT Strategy**
-- Check `ignoreExpiration` is false, `algorithms` is pinned (no `none` or HS/RS confusion)
-- Weak `secretOrKey` values
-- Cross-service token reuse when audience/issuer not enforced
+### ORM injection
 
-**Passport Strategy Issues**
-- `validate()` return value becomes `req.user` — if it returns full DB record, sensitive fields leak downstream
-- Multiple strategies (JWT + session): one may bypass restrictions of the other
-- Custom guards returning `true` for unauthenticated as "optional auth"
+- **TypeORM**: `QueryBuilder`/`.query()` with template-literal interpolation; query-param-driven relation loading.
+- **Prisma**: `$queryRaw`/`$executeRaw` string interpolation (tagged templates are safe); `$queryRawUnsafe`.
+- **Mongoose**: operator injection `{ password: { $gt: "" } }` via unsanitized bodies (requires `qs`-style nested parsing — confirm parser setting); `$where`/`$regex` from user input.
 
-**Timing Attacks**
-- Plain string comparison instead of bcrypt/argon2 in local strategy
+### Rate limiting & CRUD generators
 
-### Serialization Leaks
+- `@SkipThrottle()` on login/reset/OTP; in-memory throttler storage (per-instance, resets on restart); `trust proxy` misconfiguration making all requests share one IP or making the IP header spoofable.
+- `@nestjsx/crud` auto-generated endpoints not inheriting guards; bulk ops (`createMany`/`updateMany`) bypassing per-entity authorization; query-param injection (`filter`, `sort`, `join`, `select`) exposing unauthorized data.
 
-**Missing ClassSerializerInterceptor**
-- If not applied globally, `@Exclude()` fields (passwords, internal IDs) returned in responses.
-- `@Expose()` with groups: admin-only fields exposed when groups not enforced per-request.
+### Module & config boundaries
 
-**Circular Relations**
-- Eager-loaded TypeORM/Prisma relations exposing entire object graph without careful serialization.
-
-### Interceptor Abuse
-
-**Cache Poisoning**
-- `CacheInterceptor` without user/tenant identity in cache key — responses from one user served to another.
-- Test: authenticated request, then unauthenticated request returning cached data.
-
-**Response Mapping**
-- Transformation interceptors may leak internal entity fields if mapping is incomplete.
-
-### Module Boundary Leaks
-
-**Global Module Exposure**
-- `@Global()` modules expose all providers to every module without explicit imports.
-- Sensitive services (admin operations, internal APIs) accessible from untrusted modules.
-
-**Config Leaks**
-- `forRoot`/`forRootAsync` configuration secrets accessible via `ConfigService` injection in any module.
-
-**Scope Issues**
-- Request-scoped providers (`Scope.REQUEST`) incorrectly scoped as DEFAULT (singleton) — request context leaks across concurrent requests.
-
-### WebSocket Gateway
-
-- HTTP guards don't automatically apply to WebSocket gateways — `@UseGuards` must be explicit.
-- Authentication deferred from `handleConnection` to message handlers allows unauthenticated message sending.
-- Room/namespace authorization: users joining rooms they shouldn't access.
-- `@SubscribeMessage()` handlers relying on connection-level auth instead of per-message validation.
-
-### Microservice Transport
-
-- `@MessagePattern`/`@EventPattern` handlers often lack guards (considered "internal").
-- If transport (Redis, NATS, Kafka) is network-accessible, messages can be injected bypassing all HTTP security.
-- `ValidationPipe` may only be configured for HTTP — microservice payloads skip validation.
-
-### ORM Injection
-
-**TypeORM**
-- `QueryBuilder` and `.query()` with template literal interpolation → SQL injection.
-- Relations: API allowing specification of which relations to load via query params.
-
-**Mongoose**
-- Query operator injection: `{ password: { $gt: "" } }` via unsanitized request body.
-- `$where` and `$regex` operators from user input.
-
-**Prisma**
-- `$queryRaw`/`$executeRaw` with string interpolation (but not tagged template).
-- `$queryRawUnsafe` usage.
-
-### Rate Limiting
-
-- `@SkipThrottle()` on sensitive endpoints (login, password reset, OTP).
-- In-memory throttler storage: resets on restart, doesn't work across instances.
-- Behind proxy without `trust proxy`: all requests share same IP, or header spoofable.
-
-### CRUD Generators
-
-- Auto-generated CRUD endpoints may not inherit manual guard configurations.
-- Bulk operations (`createMany`, `updateMany`) bypassing per-entity authorization.
-- Query parameter injection in CRUD libraries: `filter`, `sort`, `join`, `select` exposing unauthorized data.
+- `@Global()` modules exposing admin/internal providers everywhere; `ConfigService` secrets reachable from untrusted modules; request-scoped state bleeding across concurrent requests.
 
 ## Bypass Techniques
 
-- `@Public()` / skip-metadata applied via composed decorators at method level causing global guards to skip via `Reflector` metadata checks
-- Route param pollution: `/users/123?id=456` — which `id` wins in guards vs handlers?
-- Version routing: v1 of endpoint may still be registered without the guard added to v2
-- `X-HTTP-Method-Override` or `_method` processed by Express before guards
-- Content-type switching: `application/x-www-form-urlencoded` instead of JSON to bypass JSON-specific validation
-- Exception filter differences: guard throwing results in generic error that leaks route existence info
+- Composed decorators applying `@Public()` metadata wider than intended.
+- Route param pollution: `/users/123?id=456` — which wins in guards vs handlers.
+- Version routing: v1 registered without the guard added to v2.
+- `X-HTTP-Method-Override`/`_method` processed before guards (Express adapters).
+- Content-type switching (form vs JSON) to bypass JSON-specific validation.
+- Exception-filter differences: guard failures leaking route-existence info.
 
 ## Testing Methodology
 
-1. **Enumerate** — Fetch Swagger/OpenAPI, map all controllers, resolvers, and gateways
-2. **Guard audit** — Map decorator stack per method: which guards, pipes, interceptors are applied at each level
-3. **Matrix testing** — Test each endpoint across: unauth/user/admin × HTTP/WS/microservice
-4. **Validation probing** — Send extra fields, wrong types, nested objects, arrays to find pipe gaps
-5. **Transport parity** — Same operation via HTTP, WebSocket, and microservice transport
-6. **Module boundaries** — Check if providers from one module are accessible without proper imports
-7. **Serialization check** — Compare raw entity fields with API response fields
-
-## Lifecycle & ORM Assessment Focus (2026)
-
-- **Guard-Before-Pipe Execution Order Desynchronization**:
-  In NestJS's request lifecycle (`Middleware -> Guards -> Interceptors -> Pipes -> Controller`), `CanActivate` Guards execute **before** `ValidationPipe`. Any authorization Guard that inspects raw `req.body`, `req.query`, or `req.params` evaluates unvalidated, untransformed input prior to `ValidationPipe` (`whitelist: true`, `transform: true`, or `@Transform()` decorators). Audit custom Ownership/Tenant Guards to ensure they cannot be desynchronized from the transformed DTO received by the controller.
-- **Prisma & TypeORM Structured Filter / Relation Validation**:
-  When DTOs omit strict `@ValidateNested()` + `@Type()` decorators on nested objects, verify whether structured ORM filter operators (`where`, `select`, `relations`, or Prisma relational `connect` clauses) can be passed through request bodies into repository calls.
-- **GraphQL `@ResolveField()` & Scoped Provider Isolation**:
-  `@UseGuards()` applied at a `@Query()` root does not automatically protect `@ResolveField()` resolvers when the parent `@ObjectType()` is reachable through an alternate query or federation `_entities` lookup. Also verify that `Scope.DEFAULT` singleton services do not cache request-specific tenant state across concurrent requests.
-
-## Tooling
-
-- **semgrep**: `semgrep scan --config p/typescript --config p/nodejs --metrics=off --json --output semgrep_nestjs.json --quiet /workspace`
-- **ast-grep**: Audit controllers and DTOs for missing `@UseGuards` or `@ValidateNested` without `@Type`.
-
-## Lifecycle & ORM Assessment Focus (2026)
-
-- **Guard-Before-Pipe Execution Order Desynchronization**:
-  In NestJS's request lifecycle (`Middleware -> Guards -> Interceptors -> Pipes -> Controller`), `CanActivate` Guards execute **before** `ValidationPipe`. Any authorization Guard that inspects raw `req.body`, `req.query`, or `req.params` evaluates unvalidated, untransformed input prior to `ValidationPipe` (`whitelist: true`, `transform: true`, or `@Transform()` decorators). Audit custom Ownership/Tenant Guards to ensure they cannot be desynchronized from the transformed DTO received by the controller.
-- **Prisma & TypeORM Structured Filter / Relation Validation**:
-  When DTOs omit strict `@ValidateNested()` + `@Type()` decorators on nested objects, verify whether structured ORM filter operators (`where`, `select`, `relations`, or Prisma relational `connect` clauses) can be passed through request bodies into repository calls.
-- **GraphQL `@ResolveField()` & Scoped Provider Isolation**:
-  `@UseGuards()` applied at a `@Query()` root does not automatically protect `@ResolveField()` resolvers when the parent `@ObjectType()` is reachable through an alternate query or federation `_entities` lookup. Also verify that `Scope.DEFAULT` singleton services do not cache request-specific tenant state across concurrent requests.
-
-## Tooling
-
-- **semgrep**: `semgrep scan --config p/typescript --config p/nodejs --metrics=off --json --output semgrep_nestjs.json --quiet /workspace`
-- **ast-grep**: Audit controllers and DTOs for missing `@UseGuards` or `@ValidateNested` without `@Type`.
+1. **Enumerate** — Swagger, GraphQL, gateways, transport config → `record_coverage`.
+2. **Guard audit** — map decorator stack per method (global/controller/method levels, metadata keys).
+3. **Matrix** — unauth/user/admin × HTTP/WS/microservice (`replay_across_principals`).
+4. **Validation probing** — extra fields, wrong types, nested objects, arrays, structured filters.
+5. **Transport parity** — same operation via HTTP, WebSocket, microservice transport.
+6. **Serialization check** — raw entity fields vs API response fields.
 
 ## Validation Requirements
 
-- Guard bypass: request to guarded endpoint succeeding without auth, showing guard chain break point
-- Validation bypass: payload with extra/malformed fields affecting business logic
-- Cross-transport inconsistency: same action authorized via HTTP but exploitable via WebSocket/microservice
-- Module boundary leak: accessing provider or data across unauthorized module boundaries
-- Serialization leak: response containing excluded fields (passwords, internal metadata)
-- IDOR: side-by-side requests from different users showing unauthorized data access
-- ORM injection: raw query with user-controlled input returning unauthorized data, or error-based evidence of query structure
-- Cache poisoning: response from unauthenticated or different-user request matching a prior authenticated user's cached response
+- Guard bypass: request to guarded endpoint succeeding anonymously, showing the exact break point in the guard chain.
+- Validation bypass: extra/malformed fields affecting business logic (persistence, not just echo).
+- Cross-transport inconsistency: authorized via HTTP, exploitable via WS/microservice.
+- Serialization leak: response containing excluded fields (passwords, internal metadata).
+- IDOR: side-by-side requests from different users.
+- ORM injection: user-controlled raw query returning unauthorized data or error-based structure evidence.
+- Cache poisoning: unauthenticated/different-user response matching a prior user's cached response.
+
+## False Positives
+
+- Global guards (`APP_GUARD`) covering all controllers and transports, with `@Public()` scoped as intended.
+- `whitelist + forbidNonWhitelisted` both enabled and nested DTOs fully typed.
+- Cache interceptor keyed by user/tenant identity.
+- Microservice transports confirmed network-isolated (out of reach for the attacker).
+- GraphQL field resolvers individually guarded or object-level checks applied in every branch.
+
+## Tooling
+
+- **semgrep**: `semgrep scan --config p/typescript --config p/nodejs --metrics=off --json --output semgrep_nestjs.json --quiet /workspace`
+- **ast-grep**: audit controllers/DTOs for missing `@UseGuards` and `@ValidateNested` without `@Type`.
+
+## Pro Tips
+
+1. Guard-before-pipe ordering means anything a guard reads from the raw request is attacker-shaped — audit guards, not just pipes.
+2. Transport parity is the Nest-specific goldmine: WS gateways and `@MessagePattern` handlers are almost always weaker than HTTP.
+3. Reflector metadata key mismatches fail silently open — a 200 from an admin route with a user token is the signature.
+4. Version-routed apps: enumerate every version prefix; older versions keep weaker decorators.
+5. Compare Swagger-declared auth schemes with observed enforcement per operation.

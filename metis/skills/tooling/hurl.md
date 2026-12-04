@@ -5,20 +5,7 @@ description: Reproducible, reviewable HTTP request chains and response assertion
 
 # Hurl Security Regression Playbook
 
-Use [Hurl](https://hurl.dev/) when a security proof requires an ordered HTTP session whose requests, captured values, and assertions should be code-reviewed and replayed. It is well suited to authentication flows, redirects, cookies, CSRF tokens, upload lifecycles, patch regression, and paired semantic-differential cases.
-
-Hurl sends exactly what the file describes. It does not make state-changing requests safe. Review scope, methods, targets, and captured secrets before every run.
-
-## Install
-
-Prefer an official release binary or package. On macOS:
-
-```bash
-brew install hurl
-hurl --version
-```
-
-Official alternatives include release packages and `cargo install --locked hurl`; see [installation](https://hurl.dev/docs/installation.html). Record the tool version with results.
+**Reach for Hurl** when a security proof requires an ordered HTTP session whose requests, captured values, and assertions should be code-reviewed and replayed — auth flows, redirects, cookie/CSRF token handling, upload lifecycles, vulnerable-vs-fixed regression pairs, low-rate semantic oracles. Hurl sends exactly what the file describes; it does not make state-changing requests safe. Review scope, methods, targets, and captured secrets before every run.
 
 ## Minimal Chain
 
@@ -39,61 +26,43 @@ operation: noop
 HTTP 204
 ```
 
-Hurl keeps cookies across requests in the same file, so an explicit `Cookie` header is unnecessary here.
-
-Run one reviewed case against one authorized target first:
+Cookies persist across requests in one file — no explicit `Cookie` header needed here.
 
 ```bash
 hurl --test --jobs 1 --connect-timeout 5s --max-time 15s \
   --variable base_url=https://lab.example lab-regression.hurl
 ```
 
-When credentials are required, pass them with `--secrets-file local-secrets.env`, keep that file outside version control, and avoid verbose/debug output that could expose headers or bodies. Use `--variables-file` only for non-secret environment values.
+Pass credentials via `--secrets-file local-secrets.env` (outside version control); `--variables-file` only for non-secret values. Avoid verbose/debug output that could expose headers or bodies.
 
 ## Designing a Security Regression
 
-- Assert the security invariant, not only a status code: denied identity, final normalized location, absence/presence of a structural field, unchanged object state, or exact benign result.
-- Capture only values needed by later requests. Do not write tokens, personal data, or response bodies into committed reports.
+- Assert the security invariant, not just a status code: denied identity, final normalized location, presence/absence of a structural field, unchanged object state, exact benign result.
 - Encode a malformed but non-triggering control alongside the suspected case.
-- Run the same file against vulnerable and fixed builds through `base_url` or other explicit variables.
-- Keep state-changing methods in a clearly labeled lab/staging file; prefer no-op actions, inert markers, and cleanup requests.
-- Check every redirect step when the vulnerability crosses routing, origin, or authentication boundaries. Blindly following redirects can hide the relevant transition.
-- Use unique canaries so cached or pre-existing state cannot create a false positive.
+- Run the same file against vulnerable and fixed builds via `base_url` or explicit variables.
+- Keep state-changing methods in a clearly labeled lab file; prefer no-op actions, inert markers, cleanup requests.
+- Check every redirect step when the vulnerability crosses routing/origin/auth boundaries — blind following hides the transition.
+- Use unique canaries so cached or pre-existing state cannot create false positives.
 
 ## Chain Structure
 
-Organize longer files around capability transitions:
-
-```text
-fingerprint -> establish session -> reach boundary -> prove primitive -> verify state -> cleanup
-```
-
-At each response, assert the condition required by the next request. A final success assertion cannot explain which earlier assumption failed.
-
-Useful Hurl features include:
-
-- captures from headers, cookies, JSONPath, XPath, and regex queries
-- assertions over status, headers, body, JSON/XML, redirects, and timing
-- request-local options and variables
-- `--test` plus JSON, JUnit, TAP, or HTML reports
-
-Consult the [Hurl manual](https://hurl.dev/docs/manual.html) for version-specific syntax instead of guessing an option.
+Organize longer files around capability transitions: `fingerprint → establish session → reach boundary → prove primitive → verify state → cleanup`. At each response, assert the condition the next request depends on — a final success assertion cannot explain which earlier assumption failed. Features to use: captures from headers/cookies/JSONPath/XPath/regex, assertions over status/headers/body/JSON/XML/redirects/timing, `--test` with JSON/JUnit/TAP/HTML reports. Check the [Hurl manual](https://hurl.dev/docs/manual.html) for version-specific syntax instead of guessing an option.
 
 ## Safety Rules
 
-- Use an explicit `base_url`; never derive the destination from untrusted response data without validating scheme, host, and port.
-- Review POST/PUT/PATCH/DELETE requests and server-side side effects before replay.
-- Set bounded timeouts and retries for the target; do not use polling as an unbounded brute-force loop.
-- Do not use Hurl for raw HTTP parser/smuggling cases when its HTTP stack normalizes the bytes being tested; use an appropriate raw harness in an isolated lab.
-- Use `--path-as-is` when literal `/../` or `/./` path segments are the behavior under test; otherwise Hurl's underlying URL handling can normalize them.
-- Redact reports. HTML/JSON/JUnit artifacts may contain request URLs, headers, captured variables, and response snippets.
-- Keep authentication material in local secret storage and use dedicated test accounts with minimum privilege.
+- Explicit `base_url` only; never derive the destination from untrusted response data.
+- Review POST/PUT/PATCH/DELETE and server-side side effects before replay.
+- Bounded timeouts and retries; polling is not an unbounded brute-force loop.
+- Not for raw HTTP parser/smuggling cases — Hurl's stack normalizes the bytes under test; use a raw harness in an isolated lab.
+- Use `--path-as-is` when literal `/../` or `/./` segments are the behavior under test.
+- Redact reports — HTML/JSON/JUnit artifacts carry URLs, headers, captures, and response snippets.
+- Dedicated minimum-privilege test accounts; secrets stay in local secret storage.
 
 ## Validation Deliverable
 
-1. reviewed `.hurl` file with variableized target and no embedded secrets
-2. vulnerable, fixed, and negative-control environment descriptions
+1. reviewed `.hurl` file, variableized target, no embedded secrets
+2. vulnerable/fixed/negative-control environment descriptions
 3. assertion at every capability transition
 4. deterministic results with tool version and timestamps
-5. side effects, cleanup, and residual-state check
+5. side effects, cleanup, residual-state check
 6. redacted report appropriate for sharing

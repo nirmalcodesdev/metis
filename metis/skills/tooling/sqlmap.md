@@ -5,63 +5,32 @@ description: sqlmap target syntax, non-interactive execution, and common validat
 
 # sqlmap CLI Playbook
 
-Official docs:
-- https://github.com/sqlmapproject/sqlmap/wiki/usage
-- https://sqlmap.org
+**Reach for sqlmap** to confirm and enumerate SQL injection once a parameter looks injectable — it automates fingerprinting, technique selection, and data extraction. It answers "is this injectable, and what can be pulled through it". For proving the bug, a single hand-crafted payload with visible impact is often faster and quieter; reach for sqlmap when you need structured enumeration.
 
-Canonical syntax:
-`sqlmap -u "<target_url_with_params>" [options]`
+Canonical syntax: `sqlmap -u "<target_url_with_params>" [options]`
 
-High-signal flags:
-- `-u, --url <url>` target URL
-- `-r <request_file>` raw HTTP request input
-- `-p <param>` test specific parameter(s)
-- `--batch` non-interactive mode
-- `--level <1-5>` test depth
-- `--risk <1-3>` payload risk profile
-- `--threads <n>` concurrency
-- `--technique <letters>` technique selection
-- `--forms` parse and test forms from target page
-- `--cookie <cookie>` and `--headers <headers>` authenticated context
-- `--timeout <seconds>` and `--retries <n>` transport stability
-- `--tamper <scripts>` WAF/input-filter evasion
-- `--random-agent` randomize user-agent
-- `--ignore-proxy` bypass configured proxy
-- `--dbs`, `-D <db> --tables`, `-D <db> -T <table> --columns`, `-D <db> -T <table> -C <cols> --dump`
-- `--flush-session` clear cached scan state
+Flags that matter:
+- `-u <url>` / `-r <request_file>` targets; `-p <param>` narrow testing to the parameter that matters
+- `--batch` — always, in automation; no interactive prompts
+- `--level <1-5>` / `--risk <1-3>` — start `--level 1-2 --risk 1`, escalate gradually only if detection misses
+- `--technique <letters>` technique selection; `--threads <n>`; `--timeout`/`--retries`
+- `--cookie`/`--headers` authenticated context; `--forms` parse target page forms
+- `--tamper <scripts>` WAF evasion; `--random-agent`
+- Extraction ladder: `--dbs` → `-D <db> --tables` → `-D <db> -T <table> -C <cols> --dump`
+- `--flush-session` clear cached scan state after request/profile changes
 
-Agent-safe baseline for automation:
+Agent-safe baseline:
 `sqlmap -u "https://target.tld/item?id=1" -p id --batch --level 2 --risk 1 --threads 5 --timeout 10 --retries 1 --random-agent`
 
-Common patterns:
-- Baseline injection check:
-  `sqlmap -u "https://target.tld/item?id=1" -p id --batch --level 2 --risk 1 --threads 5`
-- POST parameter testing:
-  `sqlmap -u "https://target.tld/login" --data "user=admin&pass=test" -p pass --batch --level 2 --risk 1`
-- Form-driven testing:
-  `sqlmap -u "https://target.tld/login" --forms --batch --level 2 --risk 1 --random-agent`
-- Enumerate DBs:
-  `sqlmap -u "https://target.tld/item?id=1" -p id --batch --dbs`
-- Enumerate tables in DB:
-  `sqlmap -u "https://target.tld/item?id=1" -p id --batch -D appdb --tables`
-- Dump selected columns:
-  `sqlmap -u "https://target.tld/item?id=1" -p id --batch -D appdb -T users -C id,email,role --dump`
+Patterns:
+- POST body: `sqlmap -u "https://target.tld/login" --data "user=admin&pass=test" -p pass --batch --level 2 --risk 1`
+- Enumerate then dump narrow: `sqlmap -u "<url>" -p id --batch -D appdb -T users -C id,email,role --dump`
 
-Critical correctness rules:
-- Always include `--batch` in automation to avoid interactive prompts.
-- Keep target parameter explicit with `-p` when possible.
-- Use `--flush-session` when retesting after request/profile changes.
-- Start conservative (`--level 1-2`, `--risk 1`) and escalate only when needed.
+**Output signal**: `Parameter 'id' is vulnerable` plus DBMS fingerprint, then the injection technique per parameter. When enumerating, prefer narrow extraction (`-D/-T/-C`) over broad dump-first behavior — evidence needs a few rows, not the whole table.
 
-Usage rules:
-- Keep authenticated context (`--cookie`/`--headers`) aligned with manual validation state.
-- Prefer narrow extraction (`-D/-T/-C`) over broad dump-first behavior.
-- Do not use `-h`/`--help` during normal execution unless absolutely necessary.
+Correctness rules:
+- Keep authenticated context (`--cookie`/`--headers`) aligned with your manual validation state.
+- Retest after request/profile changes with `--flush-session` — stale session state produces results that conflict with manual testing.
+- Blocked by WAF → reduce `--threads`, test targeted `--tamper` chains rather than firing every script.
 
-Failure recovery:
-- If results conflict with manual testing, rerun with `--flush-session`.
-- If blocked by filtering/WAF, reduce `--threads` and test targeted `--tamper` chains.
-- If initial detection misses likely injection, increment `--level`/`--risk` gradually.
-
-If uncertain, query web_search with:
-`site:github.com/sqlmapproject/sqlmap/wiki/usage sqlmap <flag>`
+Cannot do: it does not test NoSQL/LDAP/XPath injection, second-order injection needs careful manual setup, and its noisy payloads trip rate limits and WAFs — keep `--threads` low and expect to hand-craft around filters it can't bypass.

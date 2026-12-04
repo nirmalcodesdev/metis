@@ -251,7 +251,7 @@ Ensure every query joins or filters by `tenant_id`/`org_id` derived from JWT con
 
 ## Testing Methodology
 
-1. **Inventory surfaces** - Map REST, Storage, GraphQL, Realtime, Auth, Functions endpoints
+1. **Inventory surfaces** - Map REST, Storage, GraphQL, Realtime, Auth, Functions endpoints; fetch the PostgREST OpenAPI spec (`GET /rest/v1/?apikey=<key>`) to enumerate every table and RPC function
 2. **Obtain principals** - Collect tokens for anon, user A/B, admin; check for `service_role` leaks
 3. **Build matrix** - Resource × Action × Principal
 4. **REST vs GraphQL** - Test both to find parity gaps
@@ -273,7 +273,6 @@ Ensure every query joins or filters by `tenant_id`/`org_id` derived from JWT con
 - Mis-scoped RPC or Storage signed URL usable by another user/tenant
 - Realtime or GraphQL exposure matching missing policy checks
 - Minimal reproducible requests with role contexts documented
----
 
 ## Secondary Trust Domain Playbook (Billing & Auth Auxiliary Portals)
 
@@ -308,14 +307,6 @@ Auxiliary domain tokens frequently clear the authentication gate on primary API 
 - Extract the public keys / JWKS from `https://<ref>.supabase.co/auth/v1/.well-known/jwks.json`.
 - Test replaying the minted JWT against the main application gateways (e.g. `api.target.com`, `eu.target.com`).
 - Check if the main gateway validates only token signature and issuer without checking project-specific audience or tenant mapping.
-
-### 5. PostgREST Relational Embedding, `SECURITY DEFINER` RPCs & Storage RLS
-- **PostgREST Foreign-Key Resource Embedding**:
-  When querying `/rest/v1/<table>?select=*,related_table(*)`, verify that every joined table enforces Row Level Security (RLS) independently and that views created without `security_invoker = true` do not bypass underlying table RLS policies.
-- **`/rest/v1/rpc/<function>` & `raw_user_meta_data` Trust**:
-  Inspect all RPC functions exposed in the PostgREST OpenAPI schema. PostgreSQL functions defined as `SECURITY DEFINER` execute with the function owner's privileges (bypassing RLS) unless they explicitly validate `auth.uid()` and caller role. Also verify that RLS policies and database triggers do not trust user-editable `raw_user_meta_data` (updatable via `/auth/v1/user` or signup `data`) over `raw_app_meta_data`.
-- **Supabase Storage (`storage.objects`) & Realtime Channels**:
-  Test `/storage/v1/bucket` and `/storage/v1/object/list/<bucket>` across anonymous and authenticated principals to verify RLS policies on `storage.objects`, and verify that Supabase Realtime (`postgres_changes` / `broadcast`) enforces channel authorization.
 
 ### 5. PostgREST Relational Embedding, `SECURITY DEFINER` RPCs & Storage RLS
 - **PostgREST Foreign-Key Resource Embedding**:

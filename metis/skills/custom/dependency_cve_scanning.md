@@ -77,6 +77,30 @@ For each entry under `.Results[].Vulnerabilities[]` in `trivy-sca.json`, collect
 - `CVSS` — the published advisory base score
 - `PrimaryURL` / references — to verify the advisory
 
+### Verify the match before reporting
+
+Scanner output is a candidate list, not a verdict. For each entry:
+
+- **Version-range check.** Confirm `InstalledVersion` actually falls inside the
+  advisory's affected range on the NVD/GHSA/OSV page. Mismatched ecosystem
+  version parsing (notably `gomod`, distro packages, and pre-release/`v`-less
+  tags) produces real false positives. If the installed version is outside the
+  affected range, drop the entry — do not report it with a caveat.
+- **Ecosystem sanity.** Distro results (`apk`, `deb`, `rpm` scanners) describe
+  the base image, not application dependencies — report them only when the
+  image is the deliverable or the CVE is exploited via the shipped OS package.
+  Documentation/example/vendor-test modules pulled in only for the build are
+  still reported (the build ships them) but the contextual CVSS reflects the
+  limited reach.
+- **CVE identity.** Verify the CVE exists and the description matches the
+  package (scanner DBs occasionally mis-map GHSA→CVE). When anything is
+  uncertain, cross-check against OSV (`https://api.osv.dev/v1/query` or the
+  OSV web UI) with `web_search`/`web_get_contents`. Never report a CVE id you
+  have not seen in at least one authoritative source.
+- **KEV prioritization.** CISA KEV entries indicate real-world exploitation —
+  do those first when budget is tight, and mention KEV status in
+  `technical_analysis` when applicable.
+
 Deduplicate by `(CVE, PkgName, Target)` — the same CVE/package observed in two
 different manifests (e.g. two workspaces of a monorepo) is two findings, one
 per manifest. File one `create_dependency_report` per CVE — do not batch
@@ -185,9 +209,9 @@ fi
 Cheap-first budgeting: the import check is one search per package — always do
 it. Do the per-CVE symbol match for every CVE whose advisory names affected
 symbols (they can be batched into one multi-pattern search per package);
-prioritize `critical`/`high`/KEV when the budget is tight; a CVE whose symbol
-search was skipped may still be reported as `imported` (the import check is
-real evidence), but its `reachability_evidence` must state that the
+prioritize KEV and `critical`/`high` when the budget is tight; a CVE whose
+symbol search was skipped may still be reported as `imported` (the import
+check is real evidence), but its `reachability_evidence` must state that the
 affected-symbol check was not performed, so a skipped search is never
 mistaken for a completed one with no hits. Never let this analysis stall
 reporting — `unknown` with a reason beats an unverified claim.
@@ -338,6 +362,8 @@ hallucinate a CVE id.
 - Do not report a dependency CVE with `create_vulnerability_report`; use
   `create_dependency_report`.
 - Do not report a finding without a verified CVE id.
+- Do not report an entry whose installed version falls outside the advisory's
+  affected range — that is a scanner false positive, not a defensible finding.
 - Do not batch multiple CVEs into one report.
 - Do not omit `advisory_cvss` — the tool rejects it, and it rates every finding
   that carries no contextual breakdown.

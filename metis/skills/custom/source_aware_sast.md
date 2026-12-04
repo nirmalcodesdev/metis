@@ -174,22 +174,48 @@ eslint --no-config-lookup --rule '{"no-eval":2,"no-implied-eval":2}' \
 ```
 
 When you hit a minified bundle, run `js-beautify <file>` for a readable
-view before greppping — and use `jshint --reporter=unix <file>` as a
+view before grepping — and use `jshint --reporter=unix <file>` as a
 lighter syntax/anti-pattern check when ESLint is over-eager. The
 `JS-Snooper` / `jsniper.sh` tools (in `katana.md`) are the right next
 step to mine those bundles for endpoint candidates.
 
 ## Converting Static Signals Into Exploits
 
-When source contains model-provider SDKs, prompt templates, retrieval/vector stores, tool/function calling, model loading, training/feedback pipelines, or token/agent-loop accounting, load `llm_applications`. Use its OWASP 2026 LLM01-LLM10 map to trace data provenance, model output, retrieval authorization, tool authority, and resource multipliers rather than treating the provider call as the sink.
+A scanner hit is a candidate, not a finding. Promote it only through this
+ladder, and record which rung each candidate reached:
 
-1. Rank candidates by impact and exploitability.
-2. Trace source-to-sink flow for top candidates.
-3. Build dynamic PoCs that reproduce the suspected issue.
-4. Report only after dynamic validation succeeds.
+1. **Confirm the sink is real** — read the code at the hit; patterns match
+   wrappers, tests, and dead code constantly. A sink in an unreachable,
+   test-only, or comment context is dropped, not reported.
+2. **Trace source-to-sink** — name the attacker-controlled input and the path
+   to the sink, and note every control on the path (validation, authz,
+   encoding, feature flags). No plausible path → drop the candidate and note
+   the miss in `record_coverage`.
+3. **Build a dynamic PoC** that reproduces the issue through the real entry
+   point.
+4. **Report only after dynamic validation succeeds** — except known-CVE
+   dependency findings (`create_dependency_report`), which are the one
+   exception to this rule.
+
+Never report a scanner hit as-is, and never mark a scanned area clean because
+the scanner was quiet — a scanner that cannot parse the framework misses whole
+classes. Silence is `unknown` until a human-level sweep says otherwise.
+
+When source contains model-provider SDKs, prompt templates, retrieval/vector
+stores, tool/function calling, model loading, training/feedback pipelines, or
+token/agent-loop accounting, load `llm_applications`. Use its OWASP 2026
+LLM01-LLM10 map to trace data provenance, model output, retrieval
+authorization, tool authority, and resource multipliers rather than treating
+the provider call as the sink.
 
 ## Anti-Patterns
 
-- Do not treat scanner output as final truth.
+- Do not treat scanner output as final truth — verify the sink and the path
+  in source before promoting anything.
 - Do not spend full cycles on low-signal pattern matches.
-- Do not report source-only findings without validation evidence.
+- Do not report source-only findings without validation evidence (static
+  trace with named gaps, or dynamic PoC — see `counterevidence`).
+- Do not let a sanitizer hit suppress a candidate without reading the actual
+  call: "an encoder appears somewhere in the file" is not a control; confirm
+  it runs on every attacker-reachable path, in the right context, before the
+  sink.

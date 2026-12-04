@@ -5,78 +5,38 @@ description: ProjectDiscovery httpx probing syntax, exact probe flags, and autom
 
 # httpx CLI Playbook
 
-Official docs:
-- https://docs.projectdiscovery.io/opensource/httpx/usage
-- https://docs.projectdiscovery.io/opensource/httpx/running
-- https://github.com/projectdiscovery/httpx
+**Reach for httpx** to turn a host/subdomain list into live web services with fingerprints — status, title, server, tech stack — and to feed the survivors to nuclei or crawling. It answers "which of these is actually serving HTTP(S), and what is it".
 
-Canonical syntax:
-`httpx [flags]`
+Canonical syntax: `httpx [flags]`
 
-High-signal flags:
-- `-u, -target <url>` single target
-- `-l, -list <file>` target list
-- `-nf, -no-fallback` probe both HTTP and HTTPS
-- `-nfs, -no-fallback-scheme` do not auto-switch schemes
-- `-sc` status code
-- `-title` page title
-- `-server, -web-server` server header
-- `-td, -tech-detect` technology detection
-- `-fr, -follow-redirects` follow redirects
-- `-mc <codes>` / `-fc <codes>` match or filter status codes
-- `-path <path_or_file>` probe specific paths
-- `-p, -ports <ports>` probe custom ports
-- `-proxy, -http-proxy <url>` proxy target requests
-- `-tlsi, -tls-impersonate` experimental TLS impersonation
-- `-j, -json` JSONL output
-- `-sr, -store-response` store request/response artifacts
-- `-srd, -store-response-dir <dir>` custom directory for stored artifacts
-- `-silent` compact output
-- `-rl <n>` requests/second cap
-- `-t <n>` threads
-- `-timeout <seconds>` request timeout
-- `-retries <n>` retry attempts
-- `-o <file>` output file
+Flags that matter:
+- `-u <url>` / `-l <file>` targets; `-path <path_or_file>` probe specific paths; `-p, -ports` custom ports
+- Probes: `-sc` status, `-title`, `-server`, `-td` tech detect, `-ip`, `-cdn`, `-location`, `-fr` follow redirects
+- Scheme behavior: default probes HTTPS first and falls back to HTTP. `-nf, -no-fallback` disables that fallback; `-nfs, -no-fallback-scheme` probes only the scheme as given. Use them when you need exact scheme probing, not default convenience.
+- `-mc`/`-fc` status matchers/filters; `-fd` filter near-duplicate responses
+- `-proxy, -http-proxy <url>` route through proxy; `-rl <n>` rate cap, `-t <n>` threads, `-timeout <seconds>`, `-retries <n>`
+- `-j, -json` JSONL output; `-o <file>`; `-sr -srd <dir>` store raw request/response artifacts for later parsing; `-irr` include full request/response in JSONL
 
-Agent-safe baseline for automation:
+Agent-safe baseline:
 `httpx -l hosts.txt -sc -title -server -td -fr -timeout 10 -retries 1 -rl 50 -t 25 -silent -j -o httpx.jsonl`
 
-Common patterns:
-- Quick live+fingerprint check:
-  `httpx -l hosts.txt -sc -title -server -td -silent -o httpx.txt`
-- Probe known admin paths:
-  `httpx -l hosts.txt -path /,/login,/admin -sc -title -silent -j -o httpx_paths.jsonl`
-- Probe both schemes explicitly:
-  `httpx -l hosts.txt -nf -sc -title -silent`
-- Vhost detection pass:
-  `httpx -l hosts.txt -vhost -sc -title -silent -j -o httpx_vhost.jsonl`
-- Proxy-instrumented probing:
-  `httpx -l hosts.txt -sc -title -proxy http://127.0.0.1:48080 -silent -j -o httpx_proxy.jsonl`
-- Response-storage pass for downstream content parsing:
-  `httpx -l hosts.txt -fr -sr -srd recon/httpx_store -sc -title -server -cl -ct -location -probe -silent`
+Patterns:
+- Known admin paths: `httpx -l hosts.txt -path /,/login,/admin -sc -title -silent -j -o httpx_paths.jsonl`
+- Vhost detection: `httpx -l hosts.txt -vhost -sc -title -silent -j -o httpx_vhost.jsonl`
+- Response-storage pass for downstream JS/route extraction: `httpx -l hosts.txt -fr -sr -srd recon/httpx_store -sc -title -server -cl -ct -location -probe -silent`
 
-Critical correctness rules:
-- For machine parsing, prefer `-j -o <file>`.
-- Keep `-rl` and `-t` explicit for reproducible throughput.
-- Use `-nf` when you need dual-scheme probing from host-only input.
-- When using `-path` or `-ports`, keep scope tight to avoid accidental scan inflation.
-- Use `-sr -srd <dir>` when later steps need raw response artifacts (JS/route extraction, grepping, replay).
+**Output signal**: one line (or JSONL object) per live host — `URL [status] [title] [server] [tech]`. `-probe` distinguishes "host up, HTTP failed" from "no service"; a `-title` like "Dashboard"/"Sign in" on an unexpected host is a priority lead.
 
-Usage rules:
-- Use `-silent` for pipeline-friendly output.
-- Use `-mc/-fc` when downstream steps depend on specific response classes.
-- Prefer `-proxy` flag over global proxy env vars when only httpx traffic should be proxied.
-- Do not use `-h`/`--help` for routine runs unless absolutely necessary.
+Correctness rules:
+- `-j -o <file>` for machine parsing; keep `-rl`/`-t` explicit for reproducible throughput.
+- Keep `-path`/`-ports` scope tight to avoid scan inflation.
+- Prefer the `-proxy` flag over env vars when only httpx traffic should be proxied.
 
 Failure recovery:
-- If too many timeouts occur, reduce `-rl/-t` and/or increase `-timeout`.
-- If output is noisy, add `-fc` filters or `-fd` duplicate filtering.
-- If HTTPS-only probing misses HTTP services, rerun with `-nf` (and avoid `-nfs`).
+- Too many timeouts: lower `-rl`/`-t`, raise `-timeout`.
+- Noisy output: add `-fc`/`-fd`.
+- HTTPS-only probing missing HTTP services: rerun with `-nf` (avoid `-nfs`).
 
-If uncertain, query web_search with:
-`site:docs.projectdiscovery.io httpx <flag> usage`
+Cannot do: content discovery (use ffuf/katana), vulnerability verification (use nuclei + manual checks), or JS parsing.
 
-Companion: `wafw00f <url>` fingerprints the WAF/CDN in front of a target
-(Cloudflare, Akamai, AWS WAF, etc.). Run it once after httpx confirms the
-host is live — the WAF identity decides whether to throttle fuzzing,
-swap to evasion payload sets, or assume blocking and route differently.
+Companion: `wafw00f <url>` fingerprints the WAF/CDN in front — run once after httpx confirms the host is live; the WAF identity decides whether to throttle fuzzing, swap payload sets, or assume blocking.

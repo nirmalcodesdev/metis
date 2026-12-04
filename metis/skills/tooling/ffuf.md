@@ -5,74 +5,35 @@ description: ffuf fuzzing syntax with matcher/filter strategy and non-interactiv
 
 # ffuf CLI Playbook
 
-Official docs:
-- https://github.com/ffuf/ffuf
+**Reach for ffuf** when you need surgical fuzzing of any input position — path, header, vhost, body parameter — with precise match/filter control. For a quick broad directory sweep with no setup, use `dirsearch -u <url> -e php,html,js,json` instead.
 
-Canonical syntax:
-`ffuf -w <wordlist> -u <url_with_FUZZ> [flags]`
+Canonical syntax: `ffuf -w <wordlist> -u <url_with_FUZZ> [flags]`
 
-High-signal flags:
-- `-u <url>` target URL containing `FUZZ`
-- `-w <wordlist>` wordlist input (supports `KEYWORD` mapping via `-w file:KEYWORD`)
-- `-mc <codes>` match status codes
-- `-fc <codes>` filter status codes
-- `-fs <size>` filter by body size
-- `-ac` auto-calibration
-- `-t <n>` threads
-- `-rate <n>` request rate
-- `-timeout <seconds>` HTTP timeout
-- `-x <proxy_url>` upstream proxy (HTTP/SOCKS)
-- `-ignore-body` skip downloading response body
-- `-noninteractive` disable interactive console mode
-- `-recursion` and `-recursion-depth <n>` recursive discovery
-- `-H <header>` custom headers
-- `-X <method>` and `-d <body>` for non-GET fuzzing
-- `-o <file> -of <json|ejson|md|html|csv|ecsv>` structured output
+Flags that matter:
+- `-u` target URL containing `FUZZ` at the mutation point; `-w <file>` wordlist (map keyword: `-w file:KEYWORD`)
+- `-mc`/`-fc` match/filter status codes; `-fs <size>` filter by body size; `-ac` auto-calibration
+- `-t <n>` threads, `-rate <n>` request rate, `-timeout <seconds>`
+- `-x <proxy_url>` upstream proxy; `-H` headers; `-X`/`-d` for non-GET fuzzing
+- `-recursion -recursion-depth <n>`; `-ignore-body` skip response bodies
+- `-noninteractive` mandatory in agent runs; `-o <file> -of json` structured output
 
-Agent-safe baseline for automation:
+Agent-safe baseline:
 `ffuf -w wordlist.txt -u https://target.tld/FUZZ -mc 200,204,301,302,307,401,403,405 -ac -t 20 -rate 50 -timeout 10 -noninteractive -of json -o ffuf.json`
 
-Common patterns:
-- Basic path fuzzing:
-  `ffuf -w /path/wordlist.txt -u https://target.tld/FUZZ -mc 200,204,301,302,307,401,403 -ac -t 40 -rate 200 -noninteractive`
-- Vhost fuzzing:
-  `ffuf -w vhosts.txt -u https://target.tld -H 'Host: FUZZ.target.tld' -fs 0 -ac -noninteractive`
-- Parameter value fuzzing:
-  `ffuf -w values.txt -u 'https://target.tld/search?q=FUZZ' -mc all -fs 0 -ac -t 30 -noninteractive`
-- POST body fuzzing:
-  `ffuf -w payloads.txt -u https://target.tld/login -X POST -H 'Content-Type: application/x-www-form-urlencoded' -d 'username=admin&password=FUZZ' -fc 401 -noninteractive`
-- Recursive discovery:
-  `ffuf -w dirs.txt -u https://target.tld/FUZZ -recursion -recursion-depth 2 -ac -t 30 -noninteractive`
-- Proxy-instrumented run:
-  `ffuf -w wordlist.txt -u https://target.tld/FUZZ -x http://127.0.0.1:48080 -mc 200,301,302,403 -ac -noninteractive`
+Patterns:
+- Vhosts: `ffuf -w vhosts.txt -u https://target.tld -H 'Host: FUZZ.target.tld' -fs 0 -ac -noninteractive`
+- POST body: `ffuf -w payloads.txt -u https://target.tld/login -X POST -H 'Content-Type: application/x-www-form-urlencoded' -d 'username=admin&password=FUZZ' -fc 401 -noninteractive`
 
-Critical correctness rules:
-- `FUZZ` must appear exactly at the mutation point in URL/header/body.
-- If using `-w file:KEYWORD`, that same `KEYWORD` must be present in URL/header/body.
-- Always include `-noninteractive` in agent/script execution to prevent ffuf console mode from swallowing subsequent shell commands.
-- Save structured output with `-of json -o <file>` for deterministic parsing.
+**Output signal**: JSONL entries whose URL/status/size survive auto-calibration — those are the deltas worth checking by hand. `-ac` on a random nonexistent path absorbs SPA catch-all `200` shells and uniform JSON error wrappers; without it, everything "exists".
 
-Usage rules:
-- **Mandatory auto-calibration (`-ac`) on SPAs and modern APIs**: Modern web apps frequently return catch-all `200 OK` HTML shells or uniform JSON error wrappers for unknown routes. Always pass `-ac` (or calibrate `-fs`/`-fw` against a random nonexistent path first) so catch-all responses are never mistaken for discovered endpoints.
-- Prefer explicit matcher/filter strategy (`-mc`/`-fc`/`-fs`) over default-only output.
-- Start conservative (`-rate 20`, `-t 10`) on WAF-protected targets and scale only if target tolerance is known.
-- Do not use `-h`/`--help` during normal execution unless absolutely necessary.
+Correctness rules:
+- `FUZZ` (or the mapped `KEYWORD`) must appear exactly at the mutation point in URL/header/body.
+- Always `-noninteractive` in scripts — console mode swallows subsequent shell commands. If ffuf drops into interactive mode, `C-c` and rerun.
+- Start conservative (`-rate 20 -t 10`) on WAF-protected targets; scale only when tolerance is known.
 
-Proxy load discipline (every request already flows through the in-container Caido proxy):
-- All sandbox HTTP(S) traffic is intercepted, decrypted, and persisted by the Caido sidecar, so `-t 40 -rate 200` fuzzing multiplies proxy load by your thread count. Keep fuzzing at `-t 10 -rate 50` or below; scale up only after checking proxy health with `list_requests`.
-- If requests start failing with connection errors mid-run, the proxy is saturated or restarting — do NOT retry the same full sweep immediately. Reduce to `-t 5 -rate 20`, wait a few seconds, and resume with a narrowed wordlist.
-- Prefer `-ignore-body` and tight `-mc/-fc` filters on large sweeps: response bodies are stored per request, and byte volume is what stalls the proxy.
+Proxy load discipline (all sandbox HTTP(S) traffic already flows through Caido):
+- `-t 40 -rate 200` multiplies proxy load by your thread count. Ceiling `-t 10 -rate 50`; scale up only after `list_requests` shows the proxy healthy.
+- Connection errors mid-run = proxy saturated/restarting: drop to `-t 5 -rate 20`, wait, resume narrowed — do not re-fire the full sweep.
+- Prefer `-ignore-body` and tight `-mc/-fc` on large sweeps; stored response bodies are what stalls the proxy.
 
-Failure recovery:
-- If ffuf drops into interactive mode, send `C-c` and rerun with `-noninteractive`.
-- If response noise is too high, tighten `-mc/-fc/-fs` instead of increasing load.
-- If runtime is too long, lower `-rate/-t` and tighten scope.
-
-If uncertain, query web_search with:
-`site:github.com/ffuf/ffuf <flag> README`
-
-Alternate tool for path/file enumeration: `dirsearch -u <url> -e php,html,js,json`
-ships with curated wordlists, sane defaults, and built-in recursion. Reach
-for ffuf when you need surgical fuzzing of any input position (header,
-body, vhost) or precise filter control; reach for dirsearch for a quick
-broad sweep with no setup.
+Cannot do: it will not discover what your wordlist omits, parse JS for endpoints (use `katana`/`extract_endpoints_from_js`), or de-noise responses beyond `-mc/-fc/-fs/-fw` — if noise persists, tighten filters instead of increasing load.

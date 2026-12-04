@@ -75,6 +75,36 @@ Validated findings are owned by their **validators** (with editorial oversight f
 8. **Severity justified + duplicates checked** — CVSS reflects demonstrated
    impact only; `list_reports` shows no same root-cause + endpoint report.
 
+## The three verdicts and their evidence bars
+
+**File** (`create_vulnerability_report`): you reproduced it clean-room, the
+response differential is in the *body* against a benign baseline, the impact
+is the demonstrated consequence (not the capability), the strongest
+counterargument (intended behaviour, a control you may have missed,
+actor-is-authorized — see `counterevidence`) was tested and failed, and
+severity reflects demonstrated impact. If you reproduced a weaker version
+than the finder claims, file at the level you proved and note the delta.
+
+**Downgrade-then-file**: the finding is real but a confirmed constraint
+(internal-only, a required role, a narrower blast radius) caps it. Keep the
+finding, fix the CVSS metrics to what you demonstrated, and record the
+constraint in `counterevidence`. Do not delete real findings because they
+are smaller than submitted.
+
+**Reject** (`reject_finding_candidate`): any of — you could not reproduce
+it and the finder's evidence cannot be re-derived; the actor in the PoC is
+exactly the actor the feature authorizes (intended behaviour); the impact
+was an anomaly (status code, timeout, error message) with no security
+consequence; the finding class is rejected; or it duplicates an existing
+report. State the disproving evidence concretely — "owner's own request
+returns the same 404" or "the marker never appears in the response body" —
+not a generic "not reproducible".
+
+A validator that cannot decide (blocked environment, missing credentials)
+rejects nothing and files nothing: hand the candidate back with the specific
+gap via `send_message_to_agent` so root can re-route or the gap can be
+recorded as `open_proof_gap`. Silence is not a verdict.
+
 ## Rejected standalone finding classes
 
 `rate_limit_missing`, `rate_limit_bypass`, `brute_force_exposure`,

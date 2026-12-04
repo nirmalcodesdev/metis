@@ -5,119 +5,39 @@ description: Katana crawler syntax, depth/js/known-files behavior, and stable co
 
 # Katana CLI Playbook
 
-Official docs:
-- https://docs.projectdiscovery.io/opensource/katana/usage
-- https://docs.projectdiscovery.io/opensource/katana/running
-- https://github.com/projectdiscovery/katana
+**Reach for katana** to map an app's URL surface: crawl pages, parse JS for endpoints, and pick up robots.txt/sitemap references. It answers "what URLs and endpoints exist here". For deep JS-only endpoint mining, pair it with `extract_endpoints_from_js` / `harvest_source_maps`; for an alternate second pass when output looks thin, use `gospider -s <url> -d 3 -c 10 -t 20` or `~/tools/JS-Snooper/js_snooper.sh <domain>` / `~/tools/jsniper.sh/jsniper.sh <domain>` (both take a bare domain and handle JS discovery internally).
 
-Canonical syntax:
-`katana [flags]`
+Canonical syntax: `katana [flags]`
 
-High-signal flags:
-- `-u, -list <url|file>` target URL(s)
-- `-d, -depth <n>` crawl depth
-- `-jc, -js-crawl` parse JavaScript-discovered endpoints
-- `-jsl, -jsluice` deeper JS parsing (memory intensive)
-- `-kf, -known-files <all|robotstxt|sitemapxml>` known-file crawling mode
-- `-proxy <http|socks5 proxy>` explicit proxy setting
-- `-c, -concurrency <n>` concurrent fetchers
-- `-p, -parallelism <n>` concurrent input targets
-- `-rl, -rate-limit <n>` request rate limit
-- `-timeout <seconds>` request timeout
-- `-ct, -crawl-duration <s|m|h|d>` maximum time to crawl the target
-- `-retry <n>` retry count
-- `-mdp, -max-domain-pages <n>` cap pages crawled per domain (default: unlimited)
-- `-fsu, -filter-similar` collapse similar URLs (e.g. /users/123 and /users/456)
-- `-fs, -field-scope <dn|rdn|fqdn|regex>` crawl scope (default `rdn` = root domain + ALL subdomains)
-- `-f, -field <url|path|...>` emit only one field (e.g. `-f url` for a plain URL list)
-- `-or, -omit-raw` omit raw request/response from JSONL output
-- `-ob, -omit-body` omit response body from JSONL output
-- `-mrs, -max-response-size <bytes>` cap per-response bytes read (default 4194304)
-- `-ef, -extension-filter <list>` extension exclusions
-- `-tlsi, -tls-impersonate` experimental JA3/TLS impersonation
-- `-hl, -headless` enable hybrid headless crawling
-- `-sc, -system-chrome` use local Chrome for headless mode
-- `-ho, -headless-options <csv>` extra Chrome options (for example proxy-server)
-- `-nos, -no-sandbox` run Chrome headless with no-sandbox
-- `-noi, -no-incognito` disable incognito in headless mode
-- `-cdd, -chrome-data-dir <dir>` persist browser profile/session
-- `-xhr, -xhr-extraction` include XHR endpoints in JSONL output
-- `-silent`, `-j, -jsonl`, `-o <file>` output controls
+Flags that matter:
+- `-u`/`-list` targets; `-d, -depth <n>` crawl depth; `-jc, -js-crawl` parse JS for endpoints; `-jsl, -jsluice` deeper JS parsing (memory intensive)
+- `-kf, -known-files <all|robotstxt|sitemapxml>` known-file mode (keep depth ≥ 3 so they're covered)
+- `-hl, -headless` + `-sc, -system-chrome` headless crawling; `-xhr, -xhr-extraction`; `-ho <csv>` extra Chrome options (e.g. `proxy-server=http://127.0.0.1:48080`); `-cdd <dir>` persist browser profile
+- Scope/volume caps: `-mdp, -max-domain-pages <n>` page cap, `-fsu, -filter-similar`, `-fs, -field-scope <dn|rdn|fqdn|regex>` (default `rdn` = root domain + ALL subdomains — use `-fs fqdn` to stay on-host), `-ct, -crawl-duration`, `-ef, -extension-filter`
+- Output shaping: `-f url` plain URL list, `-or`/`-ob` omit raw/body from JSONL, `-mrs` cap per-response bytes, `-silent -j -o <file>`
+- `-proxy <url>` single proxy URL string; `-c/-p/-rl` concurrency, parallelism, rate cap; `-timeout`, `-retry`
 
-Agent-safe baseline for automation:
+Agent-safe baseline:
 `mkdir -p crawl && katana -u https://target.tld -d 3 -ct 10m -mdp 2000 -fsu -jc -kf robotstxt -c 10 -p 10 -rl 50 -timeout 10 -retry 1 -ef png,jpg,jpeg,gif,svg,css,woff,woff2,ttf,eot,map -silent -j -o crawl/katana.jsonl`
 
-Common patterns:
-- Fast crawl baseline:
-  `katana -u https://target.tld -d 3 -jc -silent`
-- Deeper JS-aware crawl (narrowed target; keep it time-bounded):
-  `katana -u https://target.tld -d 5 -ct 15m -jc -jsl -kf all -c 10 -p 10 -rl 50 -o katana_urls.txt`
-- Multi-target run with JSONL output:
-  `katana -list urls.txt -d 3 -jc -silent -j -o katana.jsonl`
-- Headless crawl with local Chrome:
-  `katana -u https://target.tld -hl -sc -nos -xhr -j -o crawl/katana_headless.jsonl`
-- Headless crawl through proxy:
-  `katana -u https://target.tld -hl -sc -ho proxy-server=http://127.0.0.1:48080 -j -o crawl/katana_proxy.jsonl`
+**Output signal**: JSONL records (or `-f url` list) of discovered endpoints, with `xhr` records flagging API calls the SPA makes. Before running, plan for volume — katana has NO default page cap.
 
-Critical correctness rules:
-- `-kf` must be followed by one of `all`, `robotstxt`, or `sitemapxml`.
-- Use documented `-hl` for headless mode.
-- `-proxy` expects a single proxy URL string (for example `http://127.0.0.1:48080`).
-- `-ho` expects comma-separated Chrome options (example: `-ho --disable-gpu,proxy-server=http://127.0.0.1:48080`).
-- For `-kf`, keep depth at least `-d 3` so known files are fully covered.
-- If writing to a file, ensure parent directory exists before `-o`.
-
-Keeping output small (katana has NO default page cap, so plan for volume):
-- Bound scope and volume: `-fs fqdn` (or `-cs`/`-cos` regex) so the crawl doesn't wander across every subdomain, `-mdp <n>` to cap pages per domain, `-fsu` to collapse near-identical URLs, and `-ct`/`-d` to bound time and depth.
-- Shrink each record: default JSONL is verbose. If you only need endpoints, emit a plain URL list with `-f url` instead of `-j`. If you need JSONL, drop the heavy parts with `-or` (omit raw) and `-ob` (omit body), and lower `-mrs` to cap per-response bytes.
-- Reserve `-jsl` / `-kf all` / higher `-d` for a specific narrowed target — they multiply output fast on large sites.
-- Reduce, then delete: once the crawl finishes, extract just what you need (e.g. `katana ... -f url -o urls.txt` or `sort -u` a URL list, or a short note of interesting paths) and remove the raw crawl file/dir. Don't keep large raw crawls around after you've distilled them.
-- Sanity-check size (`du -sh <out>`); if it's outsized for the scope, tighten `-fs`/`-mdp`/`-fsu`/`-d`/`-ct` and re-run rather than keeping it.
+Keeping output small:
+- Bound scope: `-fs fqdn`, `-mdp`, `-fsu`, `-ct`/`-d`; emit `-f url` when you only need endpoints; drop `-or`/`-ob` if you keep JSONL.
+- Reserve `-jsl` / `-kf all` / higher `-d` for a narrowed target — they multiply output fast.
+- Distill then delete: extract the URL list/notes you need and remove raw crawl artifacts; sanity-check with `du -sh` and re-run tighter rather than keeping oversized output.
 
 Usage rules:
-- Keep `-d`, `-c`, `-p`, and `-rl` explicit for reproducible runs.
-- Use `-ef` early to reduce static-file noise before fuzzing.
-- Prefer `-proxy` over environment proxy variables when proxying only Katana traffic.
-- Use `-hc` only for one-time diagnostics, not routine crawling loops.
-- Do not use `-h`/`--help` for routine runs unless absolutely necessary.
-- Proxy load discipline: all sandbox HTTP(S) traffic already flows through the in-container Caido proxy, which intercepts and persists every request. Keep `-c 10 -p 10 -rl 50` as your ceiling; when the crawl grows past `-mdp 2000` pages, the proxy — not the target — is usually the bottleneck. If requests fail with connection errors, pause a few seconds and resume with `-fs`/`-mdp` tightened instead of restarting the full crawl.
+- Keep `-d, -c, -p, -rl` explicit for reproducible runs; `-ef` early to cut static-file noise.
+- `-proxy` for katana-only proxying; `-kf` takes only `all|robotstxt|sitemapxml`; ensure the parent directory of `-o` exists.
+- Proxy load discipline: everything already flows through Caido. Ceiling `-c 10 -p 10 -rl 50`; past ~`-mdp 2000` pages the proxy, not the target, is the bottleneck. On connection errors, pause and resume with `-fs`/`-mdp` tightened — never restart the full crawl.
 
-Failure recovery:
-- If crawl runs too long, lower `-d` and optionally add `-ct`.
-- If memory spikes, disable `-jsl` and lower `-c/-p`.
-- If headless fails with Chrome errors, drop `-sc` or install system Chrome.
-- If output is noisy, tighten scope and add `-ef` filters.
+Failure recovery: crawl too long → lower `-d`, add `-ct`; memory spikes → drop `-jsl`, lower `-c/-p`; headless Chrome errors → drop `-sc` or check Chrome install; noisy output → tighten `-fs`/`-ef`.
 
-If uncertain, query web_search with:
-`site:docs.projectdiscovery.io katana <flag> usage`
+## Anti-Bot Clearance Guardrail
 
-
-## Anti-Bot Clearance Rehydration & Quality Guardrail (2026)
-
-### 1. Pre-Crawl Clearance Check
-Mature targets frequently employ bot defenses (Kasada, Cloudflare Turnstile, DataDome, Akamai, AWS WAF).
-Before launching a raw HTTP crawl, verify whether clearance tokens are stored in `/workspace/.metis/clearance.json` (or invoke `harvest_antibot_clearance(target_url=...)`).
-If tokens exist, rehydrate Katana with the required headers:
-```bash
-# Example passing harvested cookies and stealth User-Agent:
-katana -u https://target.tld -d 3 -jc -H "Cookie: KP_UIDz=...; cf_clearance=..." -H "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36..." -silent -j -o crawl/katana.jsonl
-```
-
-### 2. Crawl Quality Guardrail (Never Silently Abandon Crawl)
-- **The Pitfall**: The root landing page (`/`) is frequently static or unprotected, but deeper paths (`/api/*`, `/login`, `/dashboard`) return 403/429 with tiny HTML challenge stubs containing an inline `<script>` tag. A raw HTTP crawler parsing these stubs discovers 0 subsequent links and concludes after 1 or 2 pages.
-- **The Guardrail Rule**: If Katana finishes with <= 2 discovered endpoints on a live web application, or if response logs indicate 403/429/script challenge barriers:
-  1. **DO NOT ABANDON THE RECON** or conclude the application has no attack surface.
-  2. Invoke `harvest_antibot_clearance(target_url=...)` immediately. This launches the stealth browser in the sandbox, completes the Proof-of-Work/canvas challenge, captures clearance tokens, and writes `/workspace/.metis/clearance.json`.
-  3. Re-run Katana with the harvested `-H "Cookie: ..."` and `-H "User-Agent: ..."`.
-  4. If the target requires per-request single-use Proof-of-Work tokens (e.g. Kasada endpoint protection), pivot to bundle/chunk mining (`extract_endpoints_from_js`, `harvest_source_maps`) and browser-based link harvesting with `agent-browser` rather than reporting an empty surface.
+Mature targets (Kasada, Cloudflare Turnstile, DataDome, Akamai, AWS WAF) make raw HTTP crawls fail silently: `/` is static, deeper paths return 403/429 challenge stubs, the crawler finds 0 links and quits. **If katana finishes with ≤ 2 endpoints on a live web app, or logs show 403/429/challenge barriers — do NOT conclude the app has no attack surface.** Instead:
 
-Complementary crawlers / JS endpoint extractors in the sandbox:
-- `gospider -s https://target.tld -d 3 -c 10 -t 20` — alternate crawler;
-  picks up things Katana misses on weird sites; use it as a second
-  pass when Katana output looks thin.
-- `~/tools/JS-Snooper/js_snooper.sh <domain>` and
-  `~/tools/jsniper.sh/jsniper.sh <domain>` — both take a bare domain and
-  run their own JS-file discovery internally (jsniper drives httpx +
-  katana + nuclei file templates). Reach for them when you want a quick
-  "find endpoints/keys/secrets in any JS this domain serves" sweep
-  without wiring it up yourself.
+1. Check `/workspace/.metis/clearance.json`, or invoke `harvest_antibot_clearance(target_url=...)` — it completes the PoW/canvas challenge in the stealth browser and writes clearance tokens to that file.
+2. Re-run katana with the harvested headers: `-H "Cookie: cf_clearance=..." -H "User-Agent: <harvested UA>"`.
+3. Per-request single-use PoW tokens (e.g. Kasada) can't be replayed — pivot to bundle mining (`extract_endpoints_from_js`, `harvest_source_maps`) and browser-based harvesting with `agent-browser` instead of reporting an empty surface.

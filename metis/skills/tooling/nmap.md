@@ -5,62 +5,35 @@ description: Canonical Nmap CLI syntax, two-pass scanning workflow, and sandbox-
 
 # Nmap CLI Playbook
 
-Official docs:
-- https://nmap.org/book/man-briefoptions.html
-- https://nmap.org/book/man.html
-- https://nmap.org/book/man-performance.html
+**Reach for nmap** for scoped verification and service/script enrichment of targets naabu already found open — version detection (`-sV`), default NSE scripts (`-sC`). For broad port discovery, naabu is the better first pass.
 
-Canonical syntax:
-`nmap [Scan Type(s)] [Options] {target specification}`
+Canonical syntax: `nmap [Scan Type(s)] [Options] {target specification}`
 
-High-signal flags:
-- `-n` skip DNS resolution
-- `-Pn` skip host discovery when ICMP/ping is filtered
-- `-sS` SYN scan (root/privileged)
-- `-sT` TCP connect scan (no raw-socket privilege)
-- `-sV` detect service versions
-- `-sC` run default NSE scripts
-- `-p <ports>` explicit ports (`-p-` for all TCP ports)
-- `--top-ports <n>` quick common-port sweep
-- `--open` show only hosts with open ports
-- `-T<0-5>` timing template (`-T4` common)
-- `--max-retries <n>` cap retransmissions
-- `--host-timeout <time>` give up on very slow hosts
-- `--script-timeout <time>` bound NSE script runtime
-- `-oA <prefix>` output in normal/XML/grepable formats
+Flags that matter:
+- `-n` skip DNS; `-Pn` skip host discovery when ping is filtered
+- `-sS` SYN scan (root) vs `-sT` connect scan (no root); `-sV` versions; `-sC` default scripts
+- `-p <ports>` (or `-p-` full range — avoid in sandbox) / `--top-ports <n>`; `--open` only open ports
+- `-T4` timing; `--max-retries`, `--host-timeout`, `--script-timeout` bounds
+- `-oA <prefix>` normal/XML/grepable artifacts
 
-Agent-safe baseline for automation:
+Agent-safe baseline:
 `nmap -n -Pn --open --top-ports 100 -T4 --max-retries 1 --host-timeout 90s -oA nmap_quick <host>`
 
-Common patterns:
-- Fast first pass:
-  `nmap -n -Pn --top-ports 100 --open -T4 --max-retries 1 --host-timeout 90s <host>`
-- Very small important-port pass:
-  `nmap -n -Pn -p 22,80,443,8080,8443 --open -T4 --max-retries 1 --host-timeout 90s <host>`
-- Service/script enrichment on discovered ports:
-  `nmap -n -Pn -sV -sC -p <comma_ports> --script-timeout 30s --host-timeout 3m -oA nmap_services <host>`
-- No-root fallback:
-  `nmap -n -Pn -sT --top-ports 100 --open --host-timeout 90s <host>`
+Two-pass workflow:
+1. Discovery: `nmap -n -Pn --top-ports 100 --open -T4 --max-retries 1 --host-timeout 90s <host>`
+2. Enrichment on discovered ports only: `nmap -n -Pn -sV -sC -p <comma_ports> --script-timeout 30s --host-timeout 3m -oA nmap_services <host>`
+3. No-root fallback: use `-sT`.
 
-Critical correctness rules:
-- Always set target scope explicitly.
-- Prefer two-pass scanning: discovery pass, then enrichment pass.
-- Always set a timeout boundary with `--host-timeout`; add `--script-timeout` whenever NSE scripts are involved.
-- Keep discovery scans tight: use explicit important ports or a small `--top-ports` profile unless broader coverage is explicitly required.
-- In sandboxed runs, avoid exhaustive sweeps (`-p-`, very high `--top-ports`, or wide host ranges) unless explicitly required.
-- Do not spam traffic; start with the smallest port set that can answer the question.
-- Prefer `naabu` for broad port discovery; use `nmap` for scoped verification/enrichment.
+**Output signal**: `-sV` service/version lines that turn "port 8080 open" into "Apache Tomcat 9.0.83" — a version string is a CVE lookup input; `-sC` output surfaces default-config issues (anonymous FTP, open relays, weak TLS). Add `-n` by default in automation to avoid DNS delays.
 
-Usage rules:
-- Add `-n` by default in automation to avoid DNS delays.
+Correctness rules:
+- Always set target scope explicitly and a `--host-timeout` boundary; add `--script-timeout` whenever NSE runs.
+- Avoid exhaustive sweeps (`-p-`, wide host ranges) in sandboxed runs unless explicitly required — start with the smallest port set that answers the question.
 - Use `-oA` for reusable artifacts.
-- Prefer `-p 22,80,443,8080,8443` or `--top-ports 100` before considering larger sweeps.
-- Do not use `-h`/`--help` for routine usage unless absolutely necessary.
 
 Failure recovery:
-- If host appears down unexpectedly, rerun with `-Pn`.
-- If scan stalls, tighten scope (`-p` or smaller `--top-ports`) and lower retries.
-- If scripts run too long, add `--script-timeout`.
+- Host appears down → rerun with `-Pn`.
+- Scan stalls → tighten scope, lower retries.
+- Scripts run long → `--script-timeout`.
 
-If uncertain, query web_search with:
-`site:nmap.org/book nmap <flag>`
+Cannot do: it does not fuzz content, crawl, or verify app-layer vulnerabilities — and unscoped `-sC` against fragile targets can disrupt services; keep scripts bounded and targeted.

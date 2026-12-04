@@ -1,241 +1,135 @@
 ---
 name: django
-description: Security testing playbook for Django applications covering ORM injection, middleware gaps, auth/session flaws, and template issues
+description: "Django/DRF security testing: permission-class gaps, session/JWT defaults, DEBUG and settings leakage, serializer mass assignment, ORM and raw-query injection"
 ---
 
 # Django
 
-Security testing for Django web applications and Django REST Framework (DRF) APIs. Focus on ORM/raw query misuse, middleware ordering, permission class gaps, and session/auth configuration across views, admin, and channels.
+Test Django applications and Django REST Framework (DRF) APIs. Django's core defaults (CSRF middleware, template autoescape, ORM parameterization) rarely produce findings alone; findings come from deployment settings and API-layer defaults that opt out of those protections. Each default below is paired with the check that catches it.
 
-## Attack Surface
+## Version Triage
 
-**Core Components**
-- URL routing (`urls.py`), class-based and function views, middleware stack
-- ORM (QuerySet filters), raw SQL, `extra()`, `RawSQL`, annotations
-- Templates (Django template language, Jinja2 if configured)
-- Forms, ModelForms, serializers (DRF)
+Resolve the installed Django/DRF versions from lockfiles, requirements, or `X-Frame-Options` + `Set-Cookie: sessionid,csrftoken` fingerprints before applying version-gated checks:
 
-**Authentication**
-- Session framework, `AuthenticationMiddleware`, `@login_required`, DRF `permission_classes`
-- Token auth, JWT (djangorestframework-simplejwt), OAuth integrations
-- Django admin (`/admin/`), staff/superuser flags
+- Django < 5.0 lacks async security hardening; 5.2/6.0 carry current fixes (Django 6.0 shipped Dec 2025; check the release weblog for active branches).
+- Apply advisory-specific checks only for the installed branch. Two current input paths:
+  - **ASGI header collision** — under ASGI, compare underscore/hyphen forms of proxy-injected identity headers (`X-Client-IP` vs `X-Client_IP`) through `ASGIRequest` normalization into `request.META`. Only meaningful if the app trusts such headers for auth/rate-limit decisions ([advisory](https://www.djangoproject.com/weblog/2026/apr/07/security-releases/)).
+  - **GeoDjango spatial lookups** — trace attacker-controlled spatial lookup strings/dicts into `GDALRaster` (server-side requests, file writes). Include custom filter APIs and admin changelist filtering ([advisory](https://www.djangoproject.com/weblog/2026/aug/04/security-releases/)).
+- `pip-audit -r requirements.txt` for known CVEs in Django/DRF/djangorestframework-simplejwt.
 
-**Deployment**
-- `DEBUG=True` exposure, `ALLOWED_HOSTS`, `SECRET_KEY` leakage
-- Static/media serving, reverse proxies, ASGI (Channels, Daphne, Uvicorn)
-
-## High-Value Targets
-
-- `/admin/` — brute force, credential stuffing, IDOR on admin objects
-- API endpoints with mixed permission classes across ViewSets
-- File upload (`FileField`, `ImageField`), import/export (django-import-export)
-- Search/filter endpoints using `filter()`, `Q` objects, or raw SQL
-- Password reset, email verification, invitation tokens
-- WebSocket consumers (Django Channels) with weaker auth than HTTP equivalents
-- Celery task triggers accepting user IDs without ownership checks
+Mark version-unresolved checks as unverified rather than skipped.
 
 ## Reconnaissance
 
-**Fingerprinting**
-```
-curl -I https://target/ -H "Cookie: sessionid=test"
-# X-Frame-Options, Set-Cookie (sessionid, csrftoken), Server header
-GET /admin/login/
-GET /api/  /api/v1/  /swagger/  /api/schema/
-```
+Purpose: build the endpoint inventory that feeds `discover_api_surface` and later `query_surface` checks. Artifacts and what each proves:
 
-**Settings Leakage (when DEBUG=True or misconfigured)**
-- Yellow debug page exposes `SECRET_KEY`, database credentials, installed apps
-- `/static/`, error pages with stack traces revealing paths and ORM queries
+- `GET /admin/login/` → 200 proves `django.contrib.admin` is mounted; also fingerprints Django.
+- `GET /api/schema/`, `/swagger.json`, `/docs` (drf-spectacular/drf-yasg) → path list, authentication classes, and per-route security declarations. Compare declared auth vs observed enforcement later.
+- A forced 404 / exception (`/%27%22><`, `?x='`) → if the yellow debug page returns, it leaks settings, `SECRET_KEY`, DB credentials, installed apps. This single artifact upgrades the whole engagement — treat settings leakage as a finding and mine it for session engine, `ALLOWED_HOSTS`, middleware stack.
+- `OPTIONS` on API routes → DRF returns metadata including allowed methods and auth requirements.
 
-**OpenAPI / DRF**
-```
-GET /api/schema/
-GET /swagger.json
-```
-Map endpoints, authentication classes, and permission classes per route.
+Recon is done when: every URLconf prefix is probed, schema (or its absence) is recorded, DEBUG status is established, and admin presence is confirmed. Do not start authorization testing without at least two principals.
 
-## Key Vulnerabilities
+## Defaults → Checks
 
-### Request and Spatial Input Handling
+### DRF permission defaults
 
-- Under ASGI, compare underscore/hyphen forms of proxy-injected identity headers through `ASGIRequest` normalization into `request.META`. Resolve the installed branch, vendor backports, and support status from package metadata and current Django release/advisory information ([header-collision advisory](https://www.djangoproject.com/weblog/2026/apr/07/security-releases/)).
-- For GeoDjango, trace attacker-controlled spatial lookup strings/dictionaries into `GDALRaster`: driver behavior can turn them into server-side requests or file writes. Include custom filter APIs and admin changelist filtering; direct model-field assignment is a separate input path ([spatial lookup advisory](https://www.djangoproject.com/weblog/2026/aug/04/security-releases/)).
+- **`AllowAny` fallback**: DRF's global default is `DEFAULT_PERMISSION_CLASSES = AllowAny`; ViewSets that never set `permission_classes` (or `@api_view` without `@permission_classes`) are open. Check: unauthenticated `GET`/`POST` against every route in the schema; `replay_across_principals` to separate public-by-design from open-by-omission.
+- **`is_authenticated`-only custom permissions**: they check identity, not ownership → IDOR. Check: swap object IDs between two principals on `retrieve`/`update`/`destroy` (`evaluate_differential_access`).
+- **`has_object_permission` is only invoked via `self.get_object()`**: custom `@action(detail=True)` or `APIView` handlers that call `Model.objects.get(pk=pk)` directly bypass object-level permission classes entirely. Check: hit every `@action` and non-generic detail route with a foreign ID and compare against the sibling list route's behavior.
+- **Partial method coverage**: `get_permissions()` branching on `self.action` — `list` protected but `destroy`/custom actions return a weaker class. Check: enumerate actions via the schema, then request each with the lowest-privilege principal.
 
-### Authentication & Authorization
+### Serializer defaults
 
-**Permission Class Gaps**
-- ViewSet with `list` protected but `retrieve`/`update` missing `permission_classes`
-- Custom permissions checking authentication but not object ownership (IDOR)
-- `@api_view` without explicit permissions inheriting permissive defaults
-- Admin actions or custom management commands without staff checks
+- **`fields = '__all__'`** on `ModelSerializer` exposes `is_staff`, `is_superuser`, `role`, `balance`, `email_verified`. Check: POST/PATCH such fields as a normal user; accept-and-persist proves mass assignment.
+- **Writable relational fields** (`PrimaryKeyRelatedField`/`SlugRelatedField`): verify the field's `queryset` is tenant-scoped (`Project.objects.all()` vs filtered by organization). Unscoped querysets allow cross-tenant FK association on POST/PATCH — schema-level validation passes; only the differential shows the leak.
+- **`read_only_fields` omissions** on sensitive columns; nested writes updating foreign keys across tenants.
 
-**Session Issues**
-- `SESSION_COOKIE_SECURE=False` on HTTPS sites; missing `HttpOnly`
-- Session fixation if session key not rotated on login
-- Weak or leaked `SECRET_KEY` → forge session cookies (`django.contrib.sessions.backends.signed_cookies`)
+### ORM lookup exposure
 
-**JWT (simplejwt)**
-- RS256→HS256 confusion if algorithm pinning is misconfigured
-- Missing `user_id`/`token` blacklist on logout
-- Refresh token rotation not enforced
+- `.filter(**request.query_params)` unpacking or broad `filterset_fields` / `OrderingFilter` without field whitelists → relational traversal (`?user__is_staff=true`, `?ordering=password`) leaks restricted attributes via boolean/ordering differentials. Check: `verify_boolean_differential` on a traversal key that only an unauthorized state satisfies.
+- Raw SQL / `extra()` / `RawSQL` with f-string or `%` interpolation (legacy code): time-based and error-based payloads; database-specific syntax.
 
-### Injection
+### Session & auth defaults
 
-**ORM SQL Injection**
-Vulnerable patterns (more common in legacy code):
-```python
-User.objects.raw(f"SELECT * FROM auth_user WHERE username = '{user_input}'")
-User.objects.extra(where=[f"username = '{user_input}'"])
-```
-Test: `' OR 1=1 --`, time-based payloads, database-specific syntax.
+- `SESSION_COOKIE_SECURE` defaults to `False`; `SESSION_COOKIE_SAMESITE` defaults to `Lax` (does not stop top-level POST CSRF). Check: cookie flags on `Set-Cookie`; cross-origin state-changing POST with a victim session.
+- **Session fixation**: Django rotates the session key on login by default (`cycle_key`); a finding requires custom login flows or manually preserved sessions. Check: set a session pre-login, verify the key after login.
+- **`SECRET_KEY` leaked** (debug page, repo, env dump): forge `signing.dumps()` values; the session-RCE path requires `PickleSerializer` sessions (`SESSION_SERIALIZER`) — JSON sessions only enable forgery of session contents, not code execution. Password-reset tokens use `PasswordResetTokenGenerator` (user state + timestamp digest), not generic signing — do not conflate the two.
+- **simplejwt defaults**: `ROTATE_REFRESH_TOKENS = False` and `BLACKLIST_AFTER_ROTATION = False` by default → refresh tokens stay valid after rotation attempts; no server-side logout unless a blacklist app is installed. Algorithm confusion requires misconfiguration (algorithms list including HS256 alongside RS256). Check: replay a refresh token post-rotation; test token reuse after "logout".
 
-**DRF Filter Backends**
-- `django-filter` with unsafe field exposure: `?username__icontains=` on unintended columns
-- Ordering injection via `?ordering=` if field whitelist missing
+### CSRF defaults
 
-**Template Injection**
-Django templates auto-escape by default; risk rises with:
-```python
-mark_safe(user_input)
-|safe filter in templates
-Template(user_input).render(...)  # SSTI if user controls template source
-```
-Jinja2 backend without autoescape: `{{7*7}}`, RCE gadgets if sandbox misconfigured.
+- DRF `SessionAuthentication` enforces CSRF on unsafe methods by default; `TokenAuthentication`/JWT deliberately does not. Findings appear when cookie-based auth is mixed with token-auth patterns, or `@csrf_exempt` is applied to session views. Check: cross-origin POST with only the session cookie; JSON bodies count.
+- `CSRF_TRUSTED_ORIGINS` entries without scheme or with wildcards (`https://*.example.com`) broaden acceptance; Django ≥ 4.0 requires scheme in entries — misformatted entries silently fail or over-accept depending on version.
 
-### CSRF
+### Host header & password reset
 
-- `@csrf_exempt` on state-changing views
-- DRF session authentication without CSRF enforcement on unsafe methods
-- CSRF cookie not set (`CSRF_USE_SESSIONS`, trusted origins misconfiguration)
-- `CSRF_TRUSTED_ORIGINS` too broad
+- `ALLOWED_HOSTS = ['*']` or permissive subdomain entries → `Host`-header-driven absolute URLs. Password reset links built from `Host` → poisoned reset links sent to victims. Check: send reset with attacker `Host`, inspect the email body (use `check_mailbox` if test inboxes exist); also test `X-Forwarded-Host` when `USE_X_FORWARDED_HOST` is on.
+- Cache poisoning via unkeyed `Host` on cached pages.
 
-**Test:** Cross-origin POST with victim session cookie; JSON endpoints with session auth.
+### DEBUG & admin defaults
 
-### IDOR and Mass Assignment
-
-**DRF Serializers**
-- `fields = '__all__'` exposing `is_staff`, `is_superuser`, `role`, `balance`
-- `read_only_fields` missing on sensitive ModelSerializer fields
-- Nested writes updating foreign keys across tenants
-
-**Object-Level Permissions**
-- `get_object()` without filtering queryset by request.user
-- Generic views with `queryset = Model.objects.all()` and weak permissions
-
-### File Handling
-
-- `MEDIA_ROOT` served directly in DEBUG or via misconfigured nginx
-- Path traversal in custom file download views using user-supplied paths
-- SVG/HTML uploads served with `Content-Type` that enables XSS
-- Missing file size/type validation on uploads
-
-### SSRF
-
-- `requests.get(user_url)` in webhooks, preview, import features
-- Celery tasks fetching user URLs server-side
-- Test loopback, metadata IPs, redirect chains
-
-### Host Header / Password Reset
-
-- `ALLOWED_HOSTS = ['*']` or permissive subdomain patterns
-- Password reset emails built from `Host` header → poisoned reset links
-- Cache poisoning via unkeyed Host header on cached pages
-
-### Django Admin
-
-- Default `/admin/` path with weak credentials
-- `has_add_permission` / `has_change_permission` overrides with logic bugs
-- ModelAdmin exposing sensitive fields in list_display or export
+- Yellow debug page (see Recon) — settings, `SECRET_KEY`, SQL queries on error.
+- Admin at `/admin/`: brute force, and for low-priv staff users check `ModelAdmin.get_queryset` overrides — staff-only views frequently expose all rows regardless of org. Admin auth is separate from API auth; API tokens do not work there and vice versa.
 
 ### Channels / WebSocket
 
-- Consumer accepts connection without session/auth parity to HTTP
-- Group name derived from user input → subscribe to other users' channels
-- Missing origin validation on WebSocket handshake
+- Consumers with weaker auth than HTTP equivalents; group names from user input (subscribe to other users' channels); missing origin validation on handshake. Check: mirror every REST authorization rule over WebSocket (`replay_across_principals`).
+
+### File handling & SSRF
+
+- Path traversal in download views from user-supplied paths; SVG/HTML uploads served XSS-able; missing size/type validation.
+- `requests.get(user_url)` in webhooks/imports/preview, and in Celery tasks (async SSRF is harder to observe — use `configure_callback_endpoint`/`check_callback_hits`).
 
 ## Bypass Techniques
 
-- Content negotiation: JSON vs form data hitting different parser/permission paths
-- HTTP method override or trailing slash routing to alternate view
-- Parameter pollution: duplicate `id` fields in query and body
-- Race on state transitions (coupon redemption, inventory) via parallel requests
-- Versioned API (`/api/v1/` vs `/api/v2/`) with weaker auth on older version
+- Content negotiation: JSON vs form hits different parser/permission paths.
+- Trailing-slash and method-override routing to alternate views.
+- Duplicate `id` in query + body; last-wins vs first-wins differences.
+- Race on state transitions (coupons, inventory) — `send_race_burst`.
+- Older API versions (`/api/v1/`) with weaker auth than v2.
 
 ## Testing Methodology
 
-1. **Map surface** — URLs, DRF schema, admin, static/media paths
-2. **Auth matrix** — Unauthenticated/user/staff for each endpoint and method
-3. **Object ownership** — Swap IDs across two user accounts on every CRUD route
-4. **Serializer audit** — Identify writable sensitive fields and nested relations
-5. **Middleware order** — Confirm auth runs before business logic; check CSRF on session APIs
-6. **Channel parity** — Same authorization on WebSocket actions as REST equivalents
-7. **Settings review (white-box)** — DEBUG, ALLOWED_HOSTS, SECRET_KEY, session/cookie flags
+1. **Map surface** — schema, admin, static/media, versioned prefixes → `record_coverage`.
+2. **Auth matrix** — unauth/user/staff × every endpoint × method (`replay_across_principals`).
+3. **Object ownership** — swapped IDs on every CRUD route and `@action`.
+4. **Serializer audit** — writable sensitive fields, unscoped relational querysets.
+5. **Middleware order** — auth before business logic; CSRF on session APIs.
+6. **Channel parity** — WebSocket vs REST for the same resource.
+7. **Settings review (white-box)** — DEBUG, ALLOWED_HOSTS, SECRET_KEY, session flags.
 
 ## Validation
 
-1. Side-by-side requests proving unauthorized access (IDOR, privilege escalation)
-2. CSRF PoC executing state change with victim session (for session-authenticated endpoints)
-3. SQLi/template injection with deterministic oracle (error, timing, or `7*7` equivalent)
-4. Document view/serializer/permission class where enforcement failed
-5. Show admin or staff capability gained from regular user context if applicable
+1. Side-by-side requests proving unauthorized access (IDOR, privilege escalation).
+2. CSRF PoC executing state change with a victim session (session-authenticated endpoints only).
+3. SQLi/SSTI with deterministic oracle (error, timing, `{{7*7}}`).
+4. Name the exact view/serializer/permission class where enforcement failed.
+5. Show admin/staff capability gained from a regular-user context.
 
 ## False Positives
 
-- `queryset.filter(user=request.user)` consistently applied including nested routes
-- Object-level permission class correctly validates ownership on all actions
-- DEBUG=False and generic error pages with no settings leakage confirmed
-- Mark_safe used only on server-generated trusted content
-- CSRF correctly enforced on all session-authenticated unsafe methods
-
-## Impact
-
-- Account takeover via session forgery or password reset poisoning
-- Horizontal/vertical privilege escalation through IDOR and mass assignment
-- Data breach via ORM/SQL injection or excessive serializer fields
-- Server compromise via SSTI, pickle in cache (if used), or SSRF to internal services
-
-## Pro Tips
-
-1. DRF ViewSets often protect `list` but forget `destroy` or custom `@action` routes
-2. Check `APIView` subclasses for missing `permission_classes` — common oversight
-3. Test `?format=` and browsable API HTML responses for CSRF on session auth
-4. `django.contrib.admin` uses separate auth — don't assume API auth covers admin
-5. Compare ASGI WebSocket consumers against REST permissions for the same resource
+- `queryset.filter(user=request.user)` applied consistently, including nested routes and `@action`s.
+- Object-level permission class invoked via `get_object()` on all detail paths.
+- DEBUG=False with generic error pages confirmed across routes.
+- `mark_safe` only on server-generated content.
+- CSRF enforced on all session-authenticated unsafe methods.
 
 ## Tooling
 
-Static analysis is the fastest way to reach the sinks above in white-box scope. The sandbox ships `python`/`pipx`, `semgrep`, `bandit`, `ast-grep`, and `ripgrep`.
+Static analysis is the fastest route to the sinks above in white-box scope. Sandbox ships `python`/`pipx`, `semgrep`, `bandit`, `ast-grep`, `ripgrep`.
 
-- **bandit** (preinstalled) — Python security linter; flags `mark_safe`, `extra()`, `RawSQL`, `subprocess`, weak crypto, hardcoded secrets: `bandit -r . -ll`
-- **semgrep** (preinstalled) with the Django ruleset — higher-signal than bandit for framework-specific bugs (`.extra()`, `RawSQL`, `|safe`, `csrf_exempt`, `ALLOWED_HOSTS=['*']`): `semgrep --config p/django .`
-- **pip-audit** (PyPA) — dependency CVE scanner for known-vuln Django/DRF/simplejwt versions: `pipx install pip-audit && pip-audit -r requirements.txt`
-- **ast-grep** (preinstalled) — quick structural grep for risky calls without a full SAST run: `ast-grep run -p 'mark_safe($X)' -l python`
+- **bandit** — flags `mark_safe`, `extra()`, `RawSQL`, weak crypto, hardcoded secrets: `bandit -r . -ll`
+- **semgrep** — framework-specific rules (`.extra()`, `|safe`, `csrf_exempt`, `ALLOWED_HOSTS=['*']`): `semgrep --config p/django .`
+- **pip-audit** — dependency CVEs: `pipx install pip-audit && pip-audit -r requirements.txt`
+- **ast-grep** — quick structural probes: `ast-grep run -p 'mark_safe($X)' -l python`
 
-For the `SECRET_KEY` → signed-cookie forgery path noted under Session Issues, Django's own `django.core.signing` is the "tool": with a leaked key you can mint valid `signing.dumps()` values using the consumer's serializer and signing salt. Inspect `SESSION_SERIALIZER` and the installed implementation: the session-RCE path requires a reachable pickle-backed serializer; JSON sessions do not provide it. Password-reset tokens instead use `PasswordResetTokenGenerator`, with user state and timestamp in the digest, rather than the generic `signing.dumps()` format ([Django 5.0 removals](https://docs.djangoproject.com/en/5.0/releases/5.0/#features-removed-in-5-0), [token implementation](https://github.com/django/django/blob/stable/5.2.x/django/contrib/auth/tokens.py)).
+For the `SECRET_KEY` → signed-cookie path, use Django's own `django.core.signing` with the leaked key (match the app's `signing.dumps` salt and serializer). Verify `SESSION_SERIALIZER` before claiming code execution.
 
-## Modern DRF & Django 5.x Assessment Focus (2026)
+## Pro Tips
 
-- **DRF `has_object_permission` Omission in Custom `@action` Handlers**:
-  In Django REST Framework, `Permission.has_object_permission()` is only invoked when a view calls `self.get_object()`. Custom `@action(detail=True)` methods or `APIView` handlers that query `Model.objects.get(pk=pk)` directly bypass object-level permission classes unless `self.check_object_permissions(request, obj)` is called explicitly.
-- **Writable Relational Fields (`PrimaryKeyRelatedField` / `SlugRelatedField`)**:
-  Verify whether serializer relational fields scope their `queryset` to the caller's tenant (`queryset=Project.objects.all()` vs filtering by `request.user.organization` in `get_fields()`). Unscoped relational querysets allow cross-tenant foreign-key association on `POST`/`PATCH`.
-- **ORM Relational Lookup (`__`) & `JSONField` Filter Exposure**:
-  Audit endpoints that unpack query parameters into `.filter(**request.query_params)` or configure overly broad `django-filter` `filterset_fields` / `OrderingFilter`. Relational traversal across sensitive foreign keys or `JSONField` key paths can expose restricted attributes via boolean or ordering differentials.
-- **Async View Decorator & Cache Key Alignment**:
-  When `@cache_page` is applied to authenticated DRF views without `Vary: Authorization` / `Vary: Cookie`, cached responses can bleed across principals. Verify that sync-only permission decorators are not misapplied to `async def` views.
-
-## Modern DRF & Django 5.x Assessment Focus (2026)
-
-- **DRF `has_object_permission` Omission in Custom `@action` Handlers**:
-  In Django REST Framework, `Permission.has_object_permission()` is only invoked when a view calls `self.get_object()`. Custom `@action(detail=True)` methods or `APIView` handlers that query `Model.objects.get(pk=pk)` directly bypass object-level permission classes unless `self.check_object_permissions(request, obj)` is called explicitly.
-- **Writable Relational Fields (`PrimaryKeyRelatedField` / `SlugRelatedField`)**:
-  Verify whether serializer relational fields scope their `queryset` to the caller's tenant (`queryset=Project.objects.all()` vs filtering by `request.user.organization` in `get_fields()`). Unscoped relational querysets allow cross-tenant foreign-key association on `POST`/`PATCH`.
-- **ORM Relational Lookup (`__`) & `JSONField` Filter Exposure**:
-  Audit endpoints that unpack query parameters into `.filter(**request.query_params)` or configure overly broad `django-filter` `filterset_fields` / `OrderingFilter`. Relational traversal across sensitive foreign keys or `JSONField` key paths can expose restricted attributes via boolean or ordering differentials.
-- **Async View Decorator & Cache Key Alignment**:
-  When `@cache_page` is applied to authenticated DRF views without `Vary: Authorization` / `Vary: Cookie`, cached responses can bleed across principals. Verify that sync-only permission decorators are not misapplied to `async def` views.
-
-## Summary
-
-Django's defaults help (CSRF middleware, template auto-escape) but DRF, raw SQL, custom permissions, and deployment settings introduce frequent gaps. Test every endpoint with role-separated principals and verify object-level enforcement on querysets, not just authentication presence.
+1. DRF ViewSets often protect `list` but forget `destroy` or custom `@action` routes — highest-yield check.
+2. `OPTIONS` responses declare per-route auth; diff declared vs observed.
+3. Test `?format=` and browsable-API HTML responses for CSRF on session auth.
+4. `django.contrib.admin` is a separate auth realm — never assume API auth covers it.
+5. Permission findings live in queryset scoping, not in authentication presence: a fully authenticated request can still cross tenants.
