@@ -8,11 +8,17 @@ sees is one this process serves.
 
 from __future__ import annotations
 
+import json
 import secrets
 import threading
 import time
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 DEFAULT_TTL = 3600.0
@@ -48,11 +54,82 @@ class Ticket:
 
 @dataclass
 class TicketStore:
-    """Tickets are opaque, bound to a run and a user, and expire."""
+    """Tickets are opaque, bound to a run and a user, and expire.
+
+    The store persists to a JSON file beside the database: a console restart
+    must not strand an operator's open desktop — a gateway redeploy wiped
+    every live ticket once and left the noVNC page loading assets that all
+    answered ``browser session expired``.
+    """
 
     ttl: float = DEFAULT_TTL
+    store_path: Path | None = None
     _tickets: dict[str, Ticket] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def __post_init__(self) -> None:
+        if self.store_path is not None:
+            self._load_persisted()
+
+    def _load_persisted(self) -> None:
+        if self.store_path is None or not self.store_path.is_file():
+            return
+        try:
+            raw = json.loads(self.store_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(raw, list):
+            return
+        for entry in raw:
+            if not isinstance(entry, dict):
+                continue
+            target = entry.get("target") or {}
+            if not isinstance(target, dict):
+                continue
+            try:
+                ticket = Ticket(
+                    token=str(entry.get("token") or ""),
+                    run_id=str(entry.get("run_id") or ""),
+                    user_id=str(entry.get("user_id") or ""),
+                    target=Target(
+                        scheme=str(target.get("scheme") or "http"),
+                        host=str(target.get("host") or ""),
+                        port=int(target.get("port") or 0),
+                        base_path=str(target.get("base_path") or "/"),
+                    ),
+                    expires_at=float(entry.get("expires_at") or 0.0),
+                )
+            except (TypeError, ValueError):
+                continue
+            if not ticket.token or ticket.expires_at <= time.time():
+                continue
+            if not ticket.target.host or not ticket.target.port:
+                continue
+            self._tickets[ticket.token] = ticket
+
+    def _persist(self) -> None:
+        if self.store_path is None:
+            return
+        payload = [
+            {
+                "token": ticket.token,
+                "run_id": ticket.run_id,
+                "user_id": ticket.user_id,
+                "target": {
+                    "scheme": ticket.target.scheme,
+                    "host": ticket.target.host,
+                    "port": ticket.target.port,
+                    "base_path": ticket.target.base_path,
+                },
+                "expires_at": ticket.expires_at,
+            }
+            for ticket in self._tickets.values()
+        ]
+        try:
+            self.store_path.parent.mkdir(parents=True, exist_ok=True)
+            self.store_path.write_text(json.dumps(payload), encoding="utf-8")
+        except OSError:
+            pass
 
     def issue(self, *, run_id: str, user_id: str, target: Target) -> Ticket:
         token = secrets.token_urlsafe(24)
@@ -66,6 +143,7 @@ class TicketStore:
         with self._lock:
             self._purge_locked()
             self._tickets[token] = ticket
+            self._persist()
         return ticket
 
     def redeem(self, token: str) -> Ticket | None:
@@ -77,6 +155,7 @@ class TicketStore:
         with self._lock:
             for token in [key for key, value in self._tickets.items() if value.run_id == run_id]:
                 self._tickets.pop(token, None)
+            self._persist()
 
     def _purge_locked(self) -> None:
         now = time.time()

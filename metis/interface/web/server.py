@@ -246,7 +246,7 @@ class ConsoleServer(ThreadingHTTPServer):
         self.secure_cookie = secure_cookie
         self.runs = runs
         self.throttle = LoginThrottle()
-        self.tickets = TicketStore()
+        self.tickets = TicketStore(store_path=db_path.parent / "browser_tickets.json")
         self.browser_base_domain = browser_base_domain or None
         limit = os.environ.get("METIS_MUTATION_LIMIT", "").strip()
         self.rate = RateLimiter(limit=int(limit)) if limit.isdigit() else RateLimiter()
