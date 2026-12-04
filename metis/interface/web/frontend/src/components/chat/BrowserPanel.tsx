@@ -28,7 +28,7 @@ export function BrowserPanel({
         if (result.url) setUrl(result.url);
         else
           setNote(
-            "No desktop yet — the sandbox publishes one once its browser starts."
+            "No desktop yet — the sandbox publishes one once its browser starts. Ask the agent to launch (or relaunch) the interactive browser gateway and reopen this panel.",
           );
       })
       .catch((exception: unknown) => {
@@ -55,10 +55,12 @@ export function BrowserPanel({
             href={url}
             target="_blank"
             rel="noreferrer"
-            className="ml-auto grid h-6 w-6 place-items-center rounded text-[var(--color-faint)] hover:bg-white/5 hover:text-white"
-            aria-label="Open in a new tab"
+            className="ml-auto flex h-6 items-center gap-1 rounded px-1.5 text-[11.5px] text-[var(--color-muted)] hover:bg-white/5 hover:text-white"
+            aria-label="Open the desktop in a new tab"
+            title="Open the desktop full-screen in a new tab"
           >
             <ExternalLink size={12} />
+            New tab
           </a>
         )}
         <button
