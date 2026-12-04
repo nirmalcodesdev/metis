@@ -372,9 +372,14 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
               aria-label="Open browser desktop"
               title="Show the sandbox browser beside the transcript"
               onClick={() => setBrowserOpen((value) => !value)}
-              className="grid h-7 w-7 place-items-center rounded-md text-[var(--color-muted)] transition-colors duration-120 hover:bg-[var(--color-raised)] hover:text-[var(--color-ink)]"
+              className={`flex h-7 items-center gap-1.5 rounded-md px-2 text-[12px] transition-colors duration-120 ${
+                browserOpen
+                  ? "bg-[var(--color-raised)] text-[var(--color-ink)]"
+                  : "text-[var(--color-muted)] hover:bg-[var(--color-raised)] hover:text-[var(--color-ink)]"
+              }`}
             >
               <Monitor size={13} />
+              Browser
             </button>
             <a
               href={`/api/runs/${runId}/export`}
