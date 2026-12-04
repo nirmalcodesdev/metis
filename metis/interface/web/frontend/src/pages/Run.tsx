@@ -517,12 +517,6 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
           />
         </main>
 
-        <BrowserPanel
-          runId={runId}
-          open={browserOpen}
-          onClose={() => setBrowserOpen(false)}
-        />
-
         <aside
           aria-label="Findings"
           className="hidden w-[19rem] shrink-0 flex-col overflow-y-auto border-l border-[var(--color-line)] bg-[var(--color-panel)]/30 lg:flex"
@@ -536,6 +530,12 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
           <FindingsList findings={findings} onOpen={(finding) => setReport(finding)} />
         </aside>
       </div>
+
+      <BrowserPanel
+        runId={runId}
+        open={browserOpen}
+        onClose={() => setBrowserOpen(false)}
+      />
 
       <Dialog
         open={treeOpen}
