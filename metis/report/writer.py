@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
 import json
 import logging
 import re
 import tempfile
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -290,17 +292,27 @@ def atomic_write_text(path: Path, payload: str) -> None:
     ) as tmp:
         tmp.write(payload)
         tmp_path = Path(tmp.name)
-    tmp_path.replace(path)
+    # On Windows, os.replace fails with WinError 5 while another process holds
+    # the target open — antivirus and indexers do exactly that to freshly
+    # rewritten JSON state. The lock clears in milliseconds, so retry instead
+    # of losing the write.
+    for attempt in range(5):
+        try:
+            tmp_path.replace(path)
+        except PermissionError:
+            if attempt == 4:
+                with contextlib.suppress(OSError):
+                    tmp_path.unlink(missing_ok=True)
+                raise
+            time.sleep(0.2 * (attempt + 1))
+        else:
+            return
 
 
 def render_vulnerability_md(report: dict[str, Any]) -> str:  # noqa: PLR0912, PLR0915
     vuln_id = str(report.get("id") or "VULN-UNKNOWN")
     raw_title = str(report.get("title") or "Untitled Vulnerability")
-    title = (
-        f"[{vuln_id}] {raw_title}"
-        if not raw_title.startswith(f"[{vuln_id}]")
-        else raw_title
-    )
+    title = f"[{vuln_id}] {raw_title}" if not raw_title.startswith(f"[{vuln_id}]") else raw_title
 
     lines: list[str] = [
         f"# {title}\n",
@@ -396,9 +408,7 @@ def render_vulnerability_md(report: dict[str, Any]) -> str:  # noqa: PLR0912, PL
         lines.append("")
 
     if sev in ("critical", "high") or report.get("poc_script_code"):
-        lines.append(
-            f"*Standalone reproduction script available at `pocs/{report['id']}_poc.py`.*"
-        )
+        lines.append(f"*Standalone reproduction script available at `pocs/{report['id']}_poc.py`.*")
         lines.append("")
 
     if report.get("evidence"):

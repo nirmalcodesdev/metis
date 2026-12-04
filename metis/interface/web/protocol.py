@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import queue
 import socket
 import struct
@@ -192,6 +193,11 @@ class ProtocolClient:
                 self._handle(self._read_message())
         except (EOFError, OSError, ProtocolError, ValueError):
             pass
+        except Exception:
+            # A dead reader silently freezes every browser watching the run:
+            # the socket stays open, the worker keeps writing into a buffer
+            # nobody drains. At minimum, say so.
+            logging.getLogger(__name__).exception("worker protocol reader died")
         finally:
             self._closed.set()
             self._fail_pending()
@@ -365,9 +371,7 @@ class ProtocolClient:
         pairs.sort(key=lambda pair: pair[0])
         page = pairs[:limit]
         next_cursor = page[-1][0] if page else cursor
-        return [
-            {**item, "seq": seq, "rev": changed} for changed, seq, item in page
-        ], next_cursor
+        return [{**item, "seq": seq, "rev": changed} for changed, seq, item in page], next_cursor
 
     def event_total(self) -> int:
         """How many distinct events this run has emitted so far."""

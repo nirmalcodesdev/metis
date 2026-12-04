@@ -523,9 +523,19 @@ class _Handler(BaseHTTPRequestHandler):
         if root not in candidate.parents or not candidate.is_file():
             return False
         content_type = mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
+        if content_type.startswith("text/") or content_type in {
+            "application/javascript",
+            "application/json",
+            "image/svg+xml",
+        }:
+            body = candidate.read_text(encoding="utf-8")
+        else:
+            # Fonts and images are binary; decoding them as text crashed the
+            # request thread on every page load.
+            body = candidate.read_bytes()
         self._respond(
             HTTPStatus.OK,
-            body=candidate.read_text(encoding="utf-8"),
+            body=body,
             content_type=content_type,
         )
         return True
@@ -1590,13 +1600,13 @@ class _Handler(BaseHTTPRequestHandler):
         self,
         status: HTTPStatus,
         *,
-        body: str = "",
+        body: str | bytes = "",
         content_type: str = "text/html; charset=utf-8",
         cookies: Sequence[str] = (),
         location: str | None = None,
         extra_headers: Mapping[str, str] | None = None,
     ) -> None:
-        payload = body.encode("utf-8")
+        payload = body.encode("utf-8") if isinstance(body, str) else bytes(body)
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))

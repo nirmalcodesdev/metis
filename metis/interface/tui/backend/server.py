@@ -523,17 +523,22 @@ class TuiBackendServer:
             await self._send_collection_bootstrap(name)
 
     async def _broadcast_loop(self) -> None:
-        try:
-            while True:
+        while True:
+            try:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self._broadcast_event.wait(), timeout=1.0)
                 self._broadcast_event.clear()
                 await asyncio.sleep(0.05)
                 await self._flush_updates()
-        except asyncio.CancelledError:
-            raise
-        except (_MessageTooLargeError, ValueError):
-            logger.exception("TUI projection could not be framed")
-            self._close_socket()
-        except (ConnectionError, OSError):
-            self._close_socket()
+            except asyncio.CancelledError:
+                raise
+            except (_MessageTooLargeError, ConnectionError, OSError):
+                logger.exception("TUI projection stream closed")
+                self._close_socket()
+                return
+            except Exception:
+                # One malformed projection must not end the stream: the operator's
+                # run page goes permanently dark while the scan keeps burning
+                # budget. Log, skip this tick, and re-push whatever changed next.
+                logger.exception("TUI projection flush failed; retrying")
+                await asyncio.sleep(1.0)
