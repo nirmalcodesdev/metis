@@ -2,7 +2,6 @@
 name: xss
 description: Cross-Site Scripting (XSS) testing covering reflected, stored, DOM-based, CSP bypasses, prototype pollution, CSTI, and browser validation
 class: xss
-recipe: xss
 tier: core
 display_name: XSS (Cross-Site Scripting - Reflected, Stored, DOM)
 cwe:

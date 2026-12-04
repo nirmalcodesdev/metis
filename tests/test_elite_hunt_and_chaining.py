@@ -5,7 +5,7 @@ Validates:
 2. Mandatory finish_scan gates and TIME_GATE_ACTIVE enforcement.
 3. 3-Tier agent hierarchy (Root -> Coordinator -> Leaf) and depth-2 capping.
 4. Clean-slate Leaf Worker briefing without context pollution.
-5. Reactive Attack Chaining engine and newly added mature-target exploit recipes.
+5. Reactive Attack Chaining engine and newly added mature-target exploit chains.
 6. Shallow exit rejection for leaf workers when hunt time remains.
 """
 
@@ -214,11 +214,11 @@ def test_clean_slate_briefing_generation() -> None:
 
 
 # =========================================================================
-# 6. Reactive Attack Chaining with New Recipes
+# 6. Reactive Attack Chaining
 # =========================================================================
 
 @pytest.mark.asyncio
-async def test_reactive_attack_chaining_and_new_recipes() -> None:
+async def test_reactive_attack_chaining() -> None:
     # 1. Record CSPT sink -> verify automatic chain synthesis
     cspt_raw = await record_primitive.on_invoke_tool(
         _tctx("record_primitive", {

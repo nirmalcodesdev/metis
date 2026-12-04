@@ -31,7 +31,6 @@ from metis.skills import (
     get_available_skills,
     load_skills,
 )
-from metis.skills.recipes.schema import load_recipes
 from metis.skills.registry import risk_class_registry
 
 
@@ -133,14 +132,8 @@ def test_every_agent_skill_returns_a_body() -> None:
     assert not thin, f"skills with a suspiciously thin body: {thin}"
 
 
-def test_recipe_and_registry_skills_are_loadable() -> None:
-    """A recipe whose skill will not load is a procedure with no reference."""
-    broken = [
-        f"{cls} -> {rec.skill}"
-        for cls, rec in load_recipes().items()
-        if not load_skills([rec.skill])
-    ]
-    assert not broken, "recipes point at unloadable skills: " + ", ".join(broken)
+def test_registry_skills_are_loadable() -> None:
+    """A risk class whose skill will not load is a label with no playbook."""
     broken_reg = [
         f"{key} -> {spec.skill}"
         for key, spec in risk_class_registry().items()

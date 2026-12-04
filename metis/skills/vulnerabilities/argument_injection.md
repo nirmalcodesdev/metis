@@ -2,7 +2,6 @@
 name: argument-injection
 description: Test shell-free command argument injection across argv builders and CLI parsers, including option smuggling, response/config-file parsing, argument-boundary reparsing, and Windows Unicode-to-ANSI Best-Fit transformations
 class: argument_injection
-recipe: argument_injection
 tier: conditional
 display_name: Argument Injection (CLI/Process Argument Manipulation)
 cwe:

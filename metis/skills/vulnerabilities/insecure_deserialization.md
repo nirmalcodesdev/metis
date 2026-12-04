@@ -2,7 +2,6 @@
 name: insecure-deserialization
 description: Insecure deserialization testing for Java, Python, PHP, .NET, Ruby, and Node.js covering gadget chains, type confusion, and safe validation
 class: insecure_deserialization
-recipe: insecure_deserialization
 tier: conditional
 display_name: Insecure Deserialization (Object Injection, Pickle/Java/YAML Gadgets)
 cwe:

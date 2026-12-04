@@ -2,7 +2,6 @@
 name: header-injection
 description: HTTP header injection testing covering CRLF / response splitting, cache poisoning, Host-header confusion, cookie fixation, and proxy / forwarding header smuggling
 class: header_injection
-recipe: header_injection
 tier: conditional
 display_name: HTTP Header Injection (CRLF, Response Splitting, Forwarded-Header Abuse)
 cwe:

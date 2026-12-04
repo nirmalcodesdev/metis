@@ -2,7 +2,6 @@
 name: authentication_jwt
 description: Authentication and JWT security testing covering token forgery, algorithm confusion, and session bypass
 class: authentication_jwt
-recipe: authentication_jwt
 tier: conditional
 display_name: JWT & Token Mechanism Flaws (alg:none, kid Confusion, Weak HMAC)
 cwe:

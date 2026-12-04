@@ -2,7 +2,6 @@
 name: idor
 description: Insecure Direct Object Reference (IDOR/BOLA) testing for horizontal and cross-tenant access
 class: idor
-recipe: idor
 tier: core
 display_name: IDOR/BOLA (Insecure Direct Object Reference / Broken Object Level Authorization)
 cwe:

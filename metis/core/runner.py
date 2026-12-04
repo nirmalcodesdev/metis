@@ -339,9 +339,6 @@ async def run_metis_scan(
     hydrate_hypotheses_from_disk(state_dir)
     hydrate_principals_from_disk(state_dir)
     hydrate_primitives_from_disk(state_dir)
-    from metis.skills.recipes.runtime import hydrate_recipes_from_disk
-
-    hydrate_recipes_from_disk(state_dir)
     hydrate_surface_from_disk(state_dir)
     hydrate_candidates_from_disk(state_dir)
     set_callback_targets(scan_config.get("targets") or [])

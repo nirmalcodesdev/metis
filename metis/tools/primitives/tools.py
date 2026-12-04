@@ -37,8 +37,7 @@ logger = logging.getLogger(__name__)
 # advisory vocabulary, not a gate: ``add_primitive`` accepts any kind slug and
 # unknown kinds are recorded rather than rejected — an enum always loses to an
 # agent that discovers something new. Capabilities for known kinds are derived
-# from the catalog; the recipe (or an explicit override) declares them for
-# custom kinds.
+# from the catalog; an explicit override declares them for custom kinds.
 VALID_PRIMITIVE_TYPES: frozenset[str] = frozenset(get_lattice().kinds)
 
 #: Sentinel header values proving a binding's secret was redacted at rest (§3.5).
@@ -644,7 +643,7 @@ def add_primitive(
     """Record a primitive on the blackboard (Python API). Open-world (§3.1).
 
     Any kind slug is accepted; capabilities for known kinds come from the
-    catalog — the recipe declares them, the agent does not type them — and
+    catalog — the agent does not type them — and
     ``produces``/``consumes`` override for custom kinds. ``binding`` stores
     the actual exchange so execution replays evidence instead of fiction.
     """
@@ -662,7 +661,7 @@ def add_primitive(
     if ptype not in VALID_PRIMITIVE_TYPES and spec is None:
         logger.info(
             "primitive kind '%s' is outside the catalog; recorded open-world (declare "
-            "capabilities via produces/consumes or a recipe)",
+            "capabilities via produces/consumes)",
             ptype,
         )
 
@@ -2004,7 +2003,7 @@ _FAILURE_REPLAN: dict[str, str] = {
         "route shape wrong — surface recall, re-derive the route (version drift, "
         "alias routes, method upgrades)"
     ),
-    "blocked_filter": "WAF — branch to the WAF bypass recipe (403_waf_bypass) before retrying",
+    "blocked_filter": "WAF — load the 403_waf_bypass playbook before retrying",
     "unreachable": "topology — a different egress primitive is needed (origin IP, SSRF, smuggling)",
     "oracle_failed": (
         "the oracle did not match — the capability may be present but unproven; "
@@ -2478,7 +2477,7 @@ def plan_attack_objective(
     the user asked for. Every backward search ends one of three ways and they
     mean different things: ``reachable`` → dispatch the plan (execute each step;
     hop-library steps carry their own request + oracle); ``surface_gap`` → a
-    producer Metis never found — dispatch recipe work to find it and record it
+    producer Metis never found — dispatch testing work to find it and record it
     with a binding; ``hop_library_gap`` → the engine's vocabulary cannot express
     the goal — report it as an engine gap.
 

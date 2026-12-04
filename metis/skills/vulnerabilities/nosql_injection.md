@@ -2,7 +2,6 @@
 name: nosql-injection
 description: NoSQL injection testing covering MongoDB operator injection, authentication bypass, blind extraction, GraphQL variable injection, and Redis/DynamoDB/Elasticsearch/Neo4j-specific attack surfaces
 class: nosql_injection
-recipe: nosql_injection
 tier: conditional
 display_name: NoSQL Injection (Operator Injection, Document Store Query Flaws)
 cwe:

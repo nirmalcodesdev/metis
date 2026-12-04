@@ -1,5 +1,12 @@
 # Metis — Chaining & Skill Recipes
 
+> **Status, 2026-12-04:** the recipe half of this plan was removed from the
+> codebase — the runtime, gates, hypothesis ledger, kill-control grading and the
+> `skills/data` tables are gone, because the state machine was never used in
+> practice (1 capture across 84 runs). The chain-engine half (§3, §5) is still
+> implemented under `metis/tools/primitives/`. Read sections about recipes as
+> design history, not as a description of the current system.
+
 **Vision and plan** · Nov 24, 2026 · measured, corrected and extended Nov 25, 2026 · reviewed for production use Nov 25, 2026 · single authoritative document
 **North star:** on any mature program, Metis finds what a top human hunter finds — in every class — and proves it.
 **Scope:** two systems — skills as enforced recipes, and a chain engine that executes what they find.

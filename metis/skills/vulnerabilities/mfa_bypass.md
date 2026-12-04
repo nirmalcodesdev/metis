@@ -2,7 +2,6 @@
 name: mfa-bypass
 description: MFA/2FA bypass testing — step skipping, OTP replay and race, response manipulation, prefix oracles, backup factors, recovery flows, and device trust
 class: mfa_bypass
-recipe: mfa_bypass
 tier: conditional
 display_name: MFA/2FA Bypass (OTP Flaws, Step-Skip, Response Tampering)
 cwe:

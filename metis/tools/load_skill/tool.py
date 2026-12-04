@@ -10,7 +10,6 @@ from metis.skills import (
     resolve_related_skills,
     validate_requested_skills,
 )
-from metis.skills.recipes.runtime import recipe_brief_for_skill
 
 
 @function_tool(timeout=10)
@@ -49,8 +48,5 @@ async def load_skill(ctx: RunContextWrapper, skills: list[str]) -> str:
             if name not in existing:
                 existing.append(name)
         meta["skills"] = existing
-    sections = [
-        f"## Skill: {name}\n\n{body}{recipe_brief_for_skill(name)}"
-        for name, body in contents.items()
-    ]
+    sections = [f"## Skill: {name}\n\n{body}" for name, body in contents.items()]
     return "\n\n---\n\n".join(sections)

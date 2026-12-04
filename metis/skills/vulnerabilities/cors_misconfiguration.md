@@ -2,7 +2,6 @@
 name: cors_misconfiguration
 description: Cross-Origin Resource Sharing (CORS) trust-boundary evaluation, credentialed origin reflection, and cross-origin data exposure verification
 class: cors_misconfiguration
-recipe: cors_misconfiguration
 tier: conditional
 display_name: CORS Misconfiguration (Origin Reflection, Credential Exfiltration)
 cwe:

@@ -2,7 +2,6 @@
 name: broken-function-level-authorization
 description: BFLA testing for action-level authorization failures across endpoints, admin functions, and API operations
 class: broken_function_level_authorization
-recipe: broken_function_level_authorization
 tier: conditional
 display_name: BFLA (Broken Function Level Authorization / Vertical Privilege Escalation)
 cwe:

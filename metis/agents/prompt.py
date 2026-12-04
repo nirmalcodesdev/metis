@@ -9,7 +9,6 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from metis.skills import get_available_skills, load_skills, skill_search_dirs
 from metis.skills.applicability import evaluate_scan_applicability
-from metis.skills.recipes.runtime import augment_skill_bodies
 from metis.skills.registry import risk_class_registry
 from metis.utils.resource_paths import get_metis_resource_path
 
@@ -179,9 +178,7 @@ def render_system_prompt(
             is_root=is_root,
             is_diff_scoped=is_diff_scoped,
         )
-        skill_content = augment_skill_bodies(
-            load_skills(skills_to_load, supports_images=supports_images)
-        )
+        skill_content = load_skills(skills_to_load, supports_images=supports_images)
         env.globals["get_skill"] = lambda name: skill_content.get(name, "")
 
         # Skills every agent of this kind loads come first, so siblings share them

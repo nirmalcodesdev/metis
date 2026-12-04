@@ -2,7 +2,6 @@
 name: path-traversal-lfi-rfi
 description: Path traversal and file inclusion testing for local/remote file access and code execution
 class: path_traversal_lfi_rfi
-recipe: path_traversal_lfi_rfi
 tier: conditional
 display_name: Path Traversal & File Inclusion (LFI/RFI, Arbitrary File Read)
 cwe:

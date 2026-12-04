@@ -2,7 +2,6 @@
 name: ssrf
 description: Server-Side Request Forgery (SSRF) testing covering cloud metadata, allowlist bypasses, and internal services
 class: ssrf
-recipe: ssrf
 tier: core
 display_name: SSRF (Server-Side Request Forgery - Cloud Metadata, Internal Pivot)
 cwe:

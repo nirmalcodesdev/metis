@@ -3,7 +3,6 @@ name: crypto_timing_oracles
 description: Cryptographic implementation flaws, padding and timing oracles, weak PRNG tokens, and nonce/key reuse
 class: crypto_timing_oracles
 class_registry: false
-recipe: none
 tier: methodology
 display_name: Cryptographic & Timing Oracles (Padding, MAC, Comparison Leaks)
 cwe:

@@ -2,7 +2,6 @@
 name: weak-password-detection
 description: Weak password detection, credential stuffing, and brute-force testing using common passwords, system-generated credentials, and HTTP fuzzing / NSE brute-force tooling
 class: weak_password_detection
-recipe: weak_password_detection
 tier: conditional
 display_name: Weak Passwords & Credential Defenses (Policy, Lockout, Enumeration)
 cwe:

@@ -22,10 +22,6 @@ from metis.config import load_settings
 from metis.config.tool_call_arguments import describe_malformed_arguments
 from metis.core.stall_detector import get_global_stall_tracker
 from metis.skills import infer_skills_from_context, normalize_skill_name, resolve_related_skills
-from metis.skills.recipes.runtime import (
-    get_recipe_playbook,
-    record_recipe_observation,
-)
 from metis.tools.agents_graph.tools import (
     agent_finish,
     configure_hunt_clock,
@@ -791,8 +787,6 @@ _BASE_TOOLS: tuple[Tool, ...] = (
     link_primitive_to_vulnerability,
     record_workflow_state,
     list_workflow_states,
-    get_recipe_playbook,
-    record_recipe_observation,
     verify_boolean_differential,
     verify_timing_differential,
     verify_canary_or_math,

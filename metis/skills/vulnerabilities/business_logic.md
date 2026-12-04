@@ -2,7 +2,6 @@
 name: business-logic
 description: Business logic testing for workflow bypass, state machine manipulation, domain invariant violations, and financial logic abuse
 class: business_logic
-recipe: business_logic
 tier: core
 display_name: Business Logic Flaws (Workflow Bypass, State Invariant Violations, Race Conditions)
 cwe:
@@ -70,9 +69,8 @@ Before testing, identify the application archetype and derive the corresponding 
 ### The invariants this matrix is missing (and they are where the money is)
 
 The rows above are all *synchronous*: check a state, break it, read the state back. Four families are
-invisible to that shape because the check and the effect are separated in time. They are in
-`workflow/invariants` (`renewal_recheck`, `idempotency`, `approval_required`) and in the `where`
-rows of this recipe, but worth naming here because agents skip them:
+invisible to that shape because the check and the effect are separated in time. Agents default to
+the synchronous shape, so name them explicitly:
 
 | Invariant | Why the synchronous probe misses it | The probe that catches it |
 |---|---|---|

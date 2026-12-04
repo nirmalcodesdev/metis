@@ -203,23 +203,12 @@ def _check_mandatory_high_impact_targets(
         cls_key for cls_key in applicable if any(_matches_target_class(v, cls_key) for v in vulns)
     }
 
-    # §4.6: a class with a skill but no recipe is `recipe-incomplete` and
-    # cannot be claimed as covered at finish — its coverage rows don't close it.
-    try:
-        from metis.skills.recipes.schema import recipe_missing_for_classes
-
-        recipe_incomplete = set(recipe_missing_for_classes(applicable))
-    except Exception:  # noqa: BLE001
-        recipe_incomplete = set()
-
     missing_keys = {
         cls_key
         for cls_key in applicable
         if cls_key in registry
-        and (
-            cls_key in recipe_incomplete
-            or (cls_key not in found_targets and not _is_target_covered_or_ruled_out(cls_key))
-        )
+        and cls_key not in found_targets
+        and not _is_target_covered_or_ruled_out(cls_key)
     }
     missing_specs = sorted(
         (registry[cls_key] for cls_key in missing_keys),
@@ -619,27 +608,6 @@ def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:
             "will be published as unexamined. Record them (or a needs_follow_up row) "
             "before the report goes out."
         )
-
-    # Account for every class (plan section 7.1): capture reached, a decisive
-    # gate failure with evidence, or not attempted. Zero unaccounted.
-    try:
-        from metis.skills.recipes.runtime import recipe_runtime_status
-
-        recipe_status = recipe_runtime_status()
-        accounting: dict[str, str] = {}
-        for cls, info in recipe_status.get("classes", {}).items():
-            if info.get("capture_reached"):
-                accounting[cls] = "capture"
-            elif info.get("decisive_failures"):
-                accounting[cls] = "decisive_gate_failure"
-            elif info.get("stages_reached"):
-                accounting[cls] = "in_progress"
-            else:
-                accounting[cls] = "not_attempted"
-        summary["recipe_accounting"] = accounting
-        summary["recipe_probe_gate"] = recipe_status.get("probe_gate", {})
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("recipe accounting skipped: %s", exc)
     return summary
 
 

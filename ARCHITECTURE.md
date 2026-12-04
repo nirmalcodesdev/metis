@@ -354,11 +354,12 @@ Metis bundles an extensive repository of internal playbooks organized into domai
 
 ---
 
-## 8A. Gated Recipes & the Chain Engine (METIS_MASTER_PLAN)
+## 8A. The Chain Engine (METIS_MASTER_PLAN)
 
-Two systems that must be built together: recipes that produce capabilities,
-and an engine that composes them. The authoritative design document is
-`docs/METIS_MASTER_PLAN.md`; this section is the implementation map.
+The chain engine composes the low-impact primitives a run discovers into
+multi-hop exploits. The design document is `docs/METIS_MASTER_PLAN.md`; its
+recipe half is historical — the recipe runtime was removed on 2026-12-04, and
+the chain engine is what remains. This section is the implementation map.
 
 ### 8A.1 Chain engine (`metis/tools/primitives/`)
 
@@ -381,8 +382,9 @@ Key semantics enforced in code:
   primitive with no binding is a `note` and never counts as held capability.
 - **Backward planning.** `plan_attack_objective` searches from the goal over
   hop-library and blackboard edges and ends one of three ways: `reachable`
-  (dispatch the plan), `surface_gap` (a producer the run never found - recipe
-  feedback), or `hop_library_gap` (vocabulary gap - the engine's fault).
+  (dispatch the plan), `surface_gap` (a producer the run never found — the
+  playbook needs to hunt for it), or `hop_library_gap` (vocabulary gap — the
+  engine's fault).
 - **Provenance replay.** Unbound primitives whose capabilities a plan consumes
   are re-executed first, so variables and evidence are re-established.
 - **Replanning.** A hop failure is classified (`auth_rejected`, `not_found`,
@@ -395,92 +397,10 @@ Key semantics enforced in code:
   no path exists the objective is reported as open instead of silently
   dropped. At 70% of a hunt budget, closing beats opening.
 
-### 8A.2 Recipe runtime (`metis/skills/recipes/`)
-
-| Module | Role |
-| :--- | :--- |
-| `schema.py` | Recipe dataclasses, loader, and lint: the eight laws, gate evaluability, branch resolution, capture contract. |
-| `gates.py` | Expression parser/evaluator for gates and branch conditions. No `eval`; identifiers resolve against runtime state. |
-| `runtime.py` | Per-run stage state (`recipes.json`), hypothesis seeding from `where` rows, gate evaluation, branch dispatch, `on_fail` actions, capture emission, and the shadow-mode probe gate. |
-
-A recipe is one YAML file beside its skill
-(`metis/skills/vulnerabilities/recipes/<class>.yaml`) with:
-
-- `where` rows: situation -> mistake -> the one discriminating probe -> the
-  kill signal. Each row is seeded as a hypothesis on the surface it matches.
-- `stages`: `surface` first, `capture` last, every stage carrying a
-  machine-checkable `gate` and an explicit `on_fail`.
-- `capture.emits_primitive`: the kind, the capabilities the recipe declares
-  (the agent does not type them), next-hop hints, and a required binding.
-
-Five archetypes (`ladder`, `workflow`, `differential`, `channel`, `meta`) keep
-the documents genuinely different instead of one shallow template: 13 ladder,
-10 workflow, 6 differential, 6 channel recipes are bundled.
-
-New tools: `get_recipe_playbook(class)` serves the current stage plus only the
-reference sections that stage points to; `record_recipe_observation(...)`
-evaluates the gate, advances/branches, or returns the `on_fail` action, and
-emits the primitive at capture.
-
-**Enforcement.** A class with a skill but no recipe is `recipe-incomplete` and
-cannot be claimed as covered at finish. Every stage gate is lint-checked to be
-runtime-evaluable. Test probes without a ledger hypothesis are counted in
-shadow mode (`METIS_PROBE_GATE_ENFORCE=1` switches to refusal).
-
-### 8A.2a Kill signals are falsifiable controls
-
-A `where` row closes a line, so a weak kill is the most expensive error in the
-corpus: it produces a confident *false negative*. A kill is therefore a
-structured claim, not prose (`metis/skills/recipes/kill_control.py`):
-
-| Field | Meaning | Rejected when |
-| :--- | :--- | :--- |
-| `mechanism` | the specific named defense and what it does | contains an absolute quantifier ("every", "never", "regardless of") - a mechanism names a thing, never its breadth |
-| `observation` | what the probe response must literally show | names no checkable outcome (status, header, marker, diff, timing) |
-| `control` | the positive control proving the probe detects weakness | absent, vague, or merely repeats the observation |
-| `basis` | a primary source (RFC section, man page, vendor doc, CWE, or a `path/file.py:LINE` in this repo), or `target:` when the claim is this target's own observed behavior | missing, or `skill:` alone while the mechanism asserts general protocol/platform behavior |
-
-Lint enforces all four. A plain-string kill parses as *unstructured* and fails
-lint, so prose cannot creep back in.
-
-A basis is graded by `metis/skills/recipes/basis.py`, because a citation that
-cannot be checked is worse than none:
-
-| Kind | Meaning | Accepted for |
-| :--- | :--- | :--- |
-| `primary` | external standard, man page, vendor doc, or repo source line | anything |
-| `target` | this target's observed behavior (`target:` prefix) | implementation-specific claims, where no standard exists |
-| `skill` | class prose only | a class convention; never a general protocol/platform claim |
-
-A kill whose mechanism asserts general behavior (HTTP framing, a framework's
-parser, a sanitizer's semantics) must cite `primary`. This is not bookkeeping:
-three real errors in this corpus were exactly this shape - a claim that
-`X-Content-Type-Options: nosniff` stops SVG XSS (it does not), that a 404
-proves a shadow route is gone (it does not), and that the transmute helper
-supports `text/plain` (it does not). Each was found by requiring the claim to
-name its source. 19 probes were also corrected during this
-pass because the original probe could not observe its own mistake.
-
-Closure is coupled to the kill: a recipe-seeded hypothesis (one carrying
-`seed_row`) cannot be marked `ruled_out` unless its evidence names an
-observable **and** references the row's mechanism, with `kill_basis` recorded
-(`metis/skills/recipes/closure.py`, enforced in `update_hypothesis`).
-
-### 8A.3 Shared data tables (`metis/skills/data/`)
-
-Authored once, referenced by recipes via `table_ref`: situations index,
-payload ladders (XSS, SQLi dialects, SSTI engines, traversal encodings),
-fingerprints (sanitizers, WAFs, servers), parser differentials, object id
-shapes, business invariants, cloud metadata, auth flows, crypto oracles, CI
-paths, Kubernetes escalation, severity rubrics.
-
-### 8A.4 Run metrics
+### 8A.2 Run metrics
 
 `run.json` gains `chaining_metrics` (primitives visible %, bound %, chains and
-hops planned/executed, objectives met) and `recipe_metrics` (classes with
-capture reached, probe-gate counts, probes per hypothesis). The finish
-coverage summary carries per-class `recipe_accounting` (capture /
-decisive_gate_failure / in_progress / not_attempted).
+hops planned/executed, objectives met).
 
 ## 9. LLM Gateway, Fault Tolerance & Cost Governance
 

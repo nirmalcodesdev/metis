@@ -2,7 +2,6 @@
 name: host-header
 description: Host header injection testing — password reset poisoning, web cache poisoning, host-based SSRF routing, path-override headers, and OAuth issuer poisoning
 class: host_header
-recipe: host_header
 tier: conditional
 display_name: Host Header Attacks (Reset Poisoning, Cache/Routing Confusion)
 cwe:

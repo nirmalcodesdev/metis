@@ -51,39 +51,23 @@ Notable source-aware skills:
 - `argument_injection` (vulnerabilities): shell-free CLI option smuggling, secondary argument-file parsing, and platform-specific argv transformation boundaries
 - `electron_desktop_apps` (technologies): Electron renderer-to-native trust boundaries, preload/IPC exposure, and navigation analysis
 
-## Recipes and the shared data tables
+## Playbooks
 
-Each vulnerability skill has a machine-checked procedure beside it under
-`vulnerabilities/recipes/<class>.yaml`: it opens with `where` rows (situation →
-mistake → probe → falsifiable kill), runs stages that each carry a gate the
-runtime can evaluate, and ends with `capture`, which declares the capability the
-class produces.
-
-A stage may name a `table_ref`, which is a decision table under
-`skills/data/<path>.yaml`. The playbook serves that table's rows to the agent in
-slices, ordered by what the fingerprint already decided — a pointer without rows
-stalls the class, so `test_every_referenced_table_exists_and_is_servable` fails
-the build rather than letting a scan discover it.
-
-Every table row carries a sendable `do`, an `oracle` readable off a real
-response, a `control` proving the probe can detect the flaw, and a `source` with
-the `checked` date. A row that cannot be closed on evidence is not a row; it is
-prose, and prose is what this layer exists to replace.
+Each vulnerability skill is a self-contained playbook: when it applies, what to
+test first, the probes that produce a checkable answer, and the evidence that
+closes the class. Skills are injected into the agent's context when it is
+created, and any other skill can be pulled on demand with `load_skill`.
 
 ```
 metis/skills/
-├── vulnerabilities/          skill prose + recipes/<class>.yaml
-├── data/                     shared decision tables (served via table_ref)
-│   ├── fingerprints/         engine, dialect, server, WAF, sanitizer, JWT
-│   ├── payloads/             per-engine and per-dialect ladders
-│   ├── auth/ objects/        id shapes, MFA flows, ATO paths, lockout
-│   └── ssrf/ uploads/ ...    egress ladders, cloud metadata, serving paths
-└── recipes/                  schema, gates, runtime, table loader
+├── vulnerabilities/          one playbook per vulnerability class
+├── technologies/             framework and platform-specific methodology
+├── cloud/ frameworks/ ...    the remaining categories
 ```
 
-Contract and lints: `docs/research/TABLE_CONTRACT.md` for authoring,
-`tests/test_recipe_corpus_integrity.py` and `tests/test_recipe_yaml_integrity.py`
-for what must hold.
+Adding a class means adding one markdown file with frontmatter (`name`,
+`description`, `class`, `tier`, `cwe`, `keywords`, `closure`); the risk-class
+registry picks it up from there.
 
 Notable LLM security skills:
 - `llm_applications` (technologies): end-to-end OWASP 2026 LLM01-LLM10 coverage across models, RAG, vectors, agents, tools, outputs, supply chain, and resource controls

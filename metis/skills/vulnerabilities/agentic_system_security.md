@@ -2,7 +2,6 @@
 name: agentic-system-security
 description: Security testing for authorized AI agents and MCP-style tool ecosystems, covering effective authority, tool/resource/prompt inventory, confused-deputy behavior, side-effect authorization, cross-tenant isolation, executable component supply chain, shadow integrations, and repeatable safety regression
 class: agentic_system_security
-recipe: agentic_system_security
 tier: conditional
 display_name: Agentic System Security (LLM Tool Abuse, Agentic Flow Flaws)
 cwe:

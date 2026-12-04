@@ -92,31 +92,22 @@ Akamai, Fastly) is not a platform match.
 | WebSockets, gRPC, server-sent events | `browser_security` + manual protocol testing |
 | DOM sinks, `postMessage` handlers, CSPT fetch interpolation, or rich-text/Markdown editors | `xss`, `browser_security`, `prototype_pollution` |
 
-## Recipe Dispatch (gated procedures, not prose)
+## Dispatch Discipline (procedures, not vibes)
 
-Every obligation class carries a recipe the runtime enforces. When you spawn a
-specialist, it should work the recipe rather than improvise:
+When you spawn a specialist, give it a procedure rather than a topic:
 
-- `get_recipe_playbook(class)` returns the class's `where` rows (where it
-  hides, the mistake each situation attracts, the one discriminating probe,
-  the signal that kills it), the current stage and its gate, and only the
-  reference sections that stage uses.
-- `record_recipe_observation(class, stage, observations)` evaluates the gate
-  against what the specialist observed, advances or branches, and returns the
-  `on_fail` action when the gate fails. Stage progress is per class and
-  visible to you: `recipe_stage_reached` per class is what `finish_scan`
-  accounts for.
-- Hypothesis-first: a test probe with no ledger hypothesis is refused once
-  enforcement is on (shadow counts today). Seed the class's `where` rows as
-  hypotheses before probing, and key them by surface + class + mistake so
-  parallel workers share one line.
-- A kill ends the line in one step. A positive freezes new surface for that
-  class until proven or explained. Do not let a worker grind a dead branch
-  after a valid negative.
+- Name the surface first — the endpoint, parameter, role pair, or file the work
+  is about. A worker that cannot name its surface is not ready to probe.
+- Fingerprint before payloads. One harmless request that reveals the defense
+  (WAF family, sanitizer, parser, auth model) decides which branch is worth
+  testing. Firing payloads first burns budget on the wrong branch.
+- One discriminating probe per hypothesis, with the answer it would produce.
+  A test with no expected observation is exploration, not evidence.
+- A decisive negative ends the line. Do not let a worker grind a dead branch
+  after a valid kill, and do not reopen a class without new evidence.
 
-Route intent through the recipe map: a class that never passes `fingerprint`
-is visible at a glance, and a class with no capture cannot contribute to a
-chain claim.
+Route intent through the playbook: the class skill names the branches worth
+testing, and a class whose fingerprint was never taken is visibly unfinished.
 
 ## Closing vs Opening
 

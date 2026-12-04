@@ -2,7 +2,6 @@
 name: rce
 description: Remote Code Execution (RCE) testing covering OS command injection, SSTI, dynamic evaluation, Server-Side Prototype Pollution, and argument injection
 class: rce
-recipe: rce
 tier: core
 display_name: RCE (Remote Code Execution / Command Injection / SSTI / Deserialization)
 cwe:

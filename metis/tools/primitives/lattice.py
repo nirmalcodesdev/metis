@@ -8,7 +8,7 @@ The chaining engine's reasoning core (METIS_MASTER_PLAN §3.1-3.2):
 - ``plan_to_objective`` searches backwards from a goal: objective → gap → what
   produces that capability → which of those is reachable from what we hold.
   Every backward search ends one of three ways: ``reachable`` (dispatch), a
-  ``surface_gap`` (a producer Metis never found — feedback for the recipes),
+  ``surface_gap`` (a producer Metis never found — feedback for the playbooks),
   or a ``hop_library_gap`` (no producer in the vocabulary at all — the
   engine's fault).
 

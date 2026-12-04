@@ -2,7 +2,6 @@
 name: race-conditions
 description: Race condition testing for TOCTOU flaws, concurrent state manipulation, HTTP/2 single-packet attacks, and double-spending
 class: race_conditions
-recipe: race_conditions
 tier: conditional
 display_name: Race Conditions & TOCTOU (Single-Packet Attacks, Limit Bypass)
 cwe:
@@ -51,8 +50,8 @@ As an autonomous penetration testing agent, your objective is to identify potent
    > **If both serial requests succeed, STOP and re-label: this is `business_logic`, not a race.**
    > A missing limit and a broken limit look identical in a burst and completely different serially.
    > Grinding a burst on an endpoint with no limit produces a finding whose severity you cannot
-   > defend, and reviewers close it. `race/windows` encodes this as row `serial-control-first`, which
-   > is why the recipe's `matrix` stage runs before any burst. Run the serial pair first, every time.
+   > defend, and reviewers close it. The serial pair is the control that separates the two cases:
+   > run it first, every time.
    >
    > **Match the mechanism to the protocol.** `single-packet-h2` (pre-send frames without END_STREAM,
    > wait ~100 ms, release together with TCP_NODELAY off) is the first thing to try on HTTP/2 — it is

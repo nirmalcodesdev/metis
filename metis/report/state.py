@@ -788,7 +788,7 @@ class ReportState:
         )
 
     def record_pipeline_metrics(self, *, full: bool = False) -> None:  # noqa: ARG002
-        """Snapshot chaining + recipe metrics into run.json (§7.2).
+        """Snapshot chaining metrics into run.json (§7.2).
 
 
         Cheap counts on every save; ``full`` adds the objectives breakdown at
@@ -800,12 +800,6 @@ class ReportState:
             self.run_record["chaining_metrics"] = collect_chaining_metrics()
         except Exception as exc:
             logger.debug("chaining metrics skipped: %s", exc)
-        try:
-            from metis.skills.recipes.runtime import collect_recipe_metrics
-
-            self.run_record["recipe_metrics"] = collect_recipe_metrics()
-        except Exception as exc:
-            logger.debug("recipe metrics skipped: %s", exc)
 
     def save_run_data(self, mark_complete: bool = False, status: str | None = None) -> None:
         if mark_complete:

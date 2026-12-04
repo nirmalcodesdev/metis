@@ -2,7 +2,6 @@
 name: http-request-smuggling
 description: HTTP request smuggling testing covering CL.TE, TE.CL, H2.CL, H2.TE, and HTTP/2 desync techniques with practical detection and exploitation methodology
 class: http_request_smuggling
-recipe: http_request_smuggling
 tier: conditional
 display_name: HTTP Request Smuggling (CL.TE / TE.CL / TE.TE Desync)
 cwe:

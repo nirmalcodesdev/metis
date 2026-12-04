@@ -2,7 +2,6 @@
 name: insecure-file-uploads
 description: File upload security testing covering extension bypass, content-type manipulation, and path traversal
 class: insecure_file_uploads
-recipe: insecure_file_uploads
 tier: conditional
 display_name: Insecure File Uploads (Unrestricted Upload, Content-Type Confusion)
 cwe:

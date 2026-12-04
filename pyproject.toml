@@ -267,12 +267,7 @@ ignore = [
 # Lazy imports inside functions to avoid circular dependency with
 # metis.telemetry / metis.report.dedupe / cvss.
 "metis/tools/notes/tools.py" = ["PLC0415", "TC002"]
-# Recipe runtime/schema import the hypothesis ledger, the primitive blackboard
-# and the skill loader lazily: those modules import the recipe runtime back.
-"metis/skills/recipes/runtime.py" = ["PLC0415", "TC002"]
-"metis/skills/recipes/schema.py" = ["PLC0415", "TC002"]
 "metis/tools/primitives/tools.py" = ["PLC0415"]
-"tests/test_recipe_runtime.py" = ["PLC0415"]
 "tests/test_chain_engine_openworld.py" = ["PLC0415"]
 "metis/tools/finish/tool.py" = ["PLC0415", "TC002"]
 "metis/tools/reporting/tool.py" = ["PLC0415", "TC002"]

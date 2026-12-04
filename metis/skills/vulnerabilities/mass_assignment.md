@@ -2,7 +2,6 @@
 name: mass-assignment
 description: Mass assignment and API over-exposure testing for unauthorized field binding, privilege escalation, and schema introspection
 class: mass_assignment_api_exposure
-recipe: mass_assignment
 tier: core
 display_name: Mass Assignment and API Over-exposure (Object Injection, Shadow APIs, Excessive Data Exposure)
 cwe:
