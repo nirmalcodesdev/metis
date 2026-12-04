@@ -1,6 +1,6 @@
 ---
 name: cors_misconfiguration
-description: Cross-Origin Resource Sharing (CORS) trust-boundary evaluation, credentialed origin reflection, and cross-origin data exposure verification
+description: One-request CORS discriminator across closed, noisy-but-safe, and credentialed origin-trust policies, plus browser-side impact proof
 class: cors_misconfiguration
 tier: conditional
 display_name: CORS Misconfiguration (Origin Reflection, Credential Exfiltration)
@@ -21,69 +21,97 @@ closure: ACAO/ACAC behavior enumerated across attacker origins with no credentia
 ---
 # CORS Misconfiguration
 
-Cross-Origin Resource Sharing (CORS) vulnerabilities occur when an application dynamically reflects or overly broadens `Access-Control-Allow-Origin` (ACAO) on authenticated or sensitive endpoints — particularly alongside `Access-Control-Allow-Credentials: true` — allowing an untrusted origin to read confidential responses across origin boundaries.
+## When this applies
 
-## Attack Surface & High-Value Targets
+- Any authenticated JSON endpoint (`/api/me`, `/api/v1/token`, `/graphql`, billing/profile/export routes) read by a browser using ambient credentials (cookies, client certs, IP allowlists).
+- Responses containing per-user or per-tenant secrets: API keys, tokens, PII, internal IDs.
+- Endpoints where you can control the `Origin` request header and observe `Access-Control-*` response headers.
+- Apps that assemble CORS policy dynamically: reflection, subdomain wildcards, or regex matching on origin.
+- Sibling subdomains that host user-controlled content (communities, file hosts, CMS instances) — any `*.target.com` trust makes those attacker-reachable origins.
 
-Focus on endpoints that return sensitive user or tenant data using ambient credentials (cookies, client certificates, or cached session state):
-- User profile, API key, or session token endpoints (`/api/me`, `/api/v1/token`, `/graphql`)
-- Account settings, billing, and export routes
-- Internal SSO/OAuth metadata or token exchange endpoints
+## Mature-program reality
 
-> **Critical Calibration**: `Access-Control-Allow-Origin: *` **without** `Access-Control-Allow-Credentials: true` on public, unauthenticated resources is standard behavior and not a vulnerability unless the endpoint resides on an internal network reachable via browser pivot. Moreover, browsers reject `ACAO: *` combined with `ACAC: true`. A high-impact finding requires **concrete origin reflection or trust-list bypass** on a sensitive resource.
+Hardened programs have killed the classic bug: `Origin: https://evil.example` echoed with `Access-Control-Allow-Credentials: true` on `/api/me`. Scanners found that years ago. What still exists in 2024-2026 programs:
 
-## Systematic Verification Matrix
+- **Subdomain-scoped trust** (`*.target.com`, `api.*.target.com`) with `ACAC: true` — safe-looking until one sibling subdomain hosts attacker HTML (forum avatars, file previews, marketing CMS, takeover-able CNAME).
+- **Null-origin trust** (`Origin: null` reflected with credentials) — configured for sandboxed-iframe embeds (payments, OAuth popups) and forgotten.
+- **Prefix/suffix and unanchored-regex matching** — validators that "start with target.com" or use unescaped dots; survives because it looks deliberate in code review.
+- **`Vary: Origin` omissions** on cacheable reflected responses — a cache/header-normalization differential rather than a direct read.
+- The rest of reported CORS is **noise**: `ACAO: *` on public endpoints, reflection without `ACAC`, or reflection on responses that carry no sensitive data. These are informative at best and should be closed fast — see the discriminator below.
 
-Use `repeat_request` on captured authenticated requests in Caido, injecting `Origin` headers to test how the server's origin validator parses trust boundaries:
+## Fingerprint first
 
-1. **Arbitrary Origin Reflection**:
-   - `Origin: https://attacker.example`
-   - Check if `diff_from_baseline` shows `Access-Control-Allow-Origin: https://attacker.example` and `Access-Control-Allow-Credentials: true`.
-2. **Prefix / Suffix Regex Bypass**:
-   - `Origin: https://<target-domain>.attacker.example` (missing anchored `$` in regex)
-   - `Origin: https://evil<target-domain>` (missing anchored `^` or dot boundary)
-   - `Origin: https://sub.<target-domain>` (unescaped `.` matching any character, e.g. `https://subXtarget.com`)
-3. **Null Origin Trust (`Origin: null`)**:
-   - `Origin: null`
-   - Sandboxed `iframe` elements emit `Origin: null`. When `ACAO: null` and `ACAC: true` are configured, any third-party website can exfiltrate sensitive data via a sandboxed iframe without needing origin trust:
-     ```html
-     <iframe sandbox="allow-scripts allow-forms" srcdoc="
-       <script>
-         fetch('https://target.com/api/user/keys', {credentials: 'include'})
-           .then(r => r.text())
-           .then(data => parent.postMessage(data, '*'));
-       </script>
-     "></iframe>
-     ```
-4. **Subdomain Trust + Chain Primitives**:
-   - If the server permits `Origin: https://*.target.com`, check `list_primitives` for any `xss`, `open_redirect`, or `subdomain_takeover` on a sibling subdomain (e.g. `community.target.com`).
-   - Record the CORS reflection via `record_primitive(primitive_type="cors_reflection", value="api.target.com", source_surface="GET /api/me", description="CORS allows *.target.com")`.
-   - Call `synthesize_attack_chains()` to generate an exploit chain combining sibling XSS with credentialed CORS data exfiltration.
-5. **Pre-flight & Cache Poisoning Interaction**:
-   - Inspect whether `Vary: Origin` is present. If `ACAO` reflects the `Origin` header without `Vary: Origin` on a cacheable response, test whether a cached response can cause cross-origin denial of service or cache poisoning.
+One authenticated request decides everything. Replay a captured sensitive request (`repeat_request`) with `Origin: https://evil-metis.example` — nothing else changed — and read three headers:
 
-## Browser Security Context & SameSite Cookie Constraints
+| Observed response | Classification | Action |
+|---|---|---|
+| No ACAO | **Closed** | Stop. Record coverage, move on. |
+| `ACAO: https://evil-metis.example`, no `ACAC` | **Noisy but safe** | Browser blocks the read (no credentials mode allowed). Only reportable if the response is readable via `credentials: 'omit'` AND contains data an anonymous origin shouldn't have — usually it isn't. |
+| `ACAO: *` on an authenticated, credentialed endpoint | **Broken but likely inert** | Browsers reject `*` with credentials. Check if the endpoint works token-in-header instead of cookie — then any origin can read it only if the token leaks elsewhere; usually informative. |
+| `ACAO: https://evil-metis.example` + `ACAC: true` | **Exploitable (classic)** | Proceed to verification. |
+| `ACAO: null` + `ACAC: true` | **Exploitable (null)** | Sandbox-iframe exploit path. |
+| `ACAO: https://target.com` only, but `Origin: https://evil-target.com` or `https://target.com.evil-metis.example` also reflects | **Exploitable (regex)** | Prefix/suffix/dot-bypass path. |
 
-Modern browsers (Chrome, Firefox, Safari) enforce strict cookie policies on cross-origin JavaScript `fetch`:
-- **SameSite=Lax (Default)**: Cookies with `SameSite=Lax` (or without an explicit `SameSite` attribute in modern browsers) are **withheld** on cross-site asynchronous `fetch()` calls, even when `credentials: 'include'` is specified.
-- **SameSite=None; Secure**: Ambient credentials are only transmitted on cross-site fetches if explicitly configured with `SameSite=None; Secure`.
-- **Subdomain Context**: If the CORS policy trusts `*.target.com`, cross-subdomain requests (`app.target.com` -> `api.target.com`) are considered **same-site** (same eTLD+1), meaning `SameSite=Lax` cookies ARE sent by the browser. This makes sibling subdomain trust bypasses exceptionally impactful on modern web applications.
+Second fingerprint: send `Origin: https://app.target.com.attacker-own.example` and `Origin: https://attacker-target.com` in the same pass — hits here cost nothing and immediately confirm regex weakness. Check `Vary: Origin` on every response where ACAO varies.
 
-## Autonomous Metis Tool Orchestration for CORS
+## Test ladder
 
-- **Browser Execution Verification**: If `ACAO` reflection with `ACAC: true` is detected, test the cross-origin fetch in `agent-browser`:
-  ```javascript
-  fetch("https://target.com/api/me", {credentials: "include"})
-    .then(r => r.json())
-    .then(data => { window.__cors_stolen = JSON.stringify(data); });
-  ```
-  Verify whether `SameSite=Lax` or `SameSite=Strict` cookies prevent cross-origin transmission from an arbitrary external domain.
-- **Attack Chain Synthesis**: When the server only allows trusted subdomains (`*.target.com`):
-  - Call `list_primitives()` to inspect whether an `xss_sink` or `subdomain_takeover` primitive was discovered on any sibling host (`blog.target.com`).
-  - Use `synthesize_attack_chains()` to chain the sibling vulnerability with the CORS endpoint to achieve full credentialed data theft.
+Ordered by cost. Stop at the first decisive negative.
 
-## Evidence & Reporting Bar
+1. **Arbitrary-origin reflection probe** — `Origin: https://evil-metis.example` on your 2-3 most sensitive endpoints (via `repeat_request` with only the header changed).
+   Oracle: ACAO echoes the origin. ACAC present?
+   Proves: reflection at minimum. With ACAC: candidate exploitable. Without ACAC: dead unless token-in-header auth.
+2. **Null-origin probe** — `Origin: null` (literal, lowercase) on the same endpoints.
+   Oracle: ACAO `null` with ACAC true.
+   Proves: sandboxed-iframe exfiltration: `<iframe sandbox="allow-scripts allow-forms" srcdoc="<script>fetch('https://target/api/me',{credentials:'include'}).then(r=>r.text()).then(d=>parent.postMessage(d,'*'))</script>">`.
+3. **Trust-boundary probes** (when a domain-scoped policy is visible):
+   - Unescaped dot: `Origin: https://apitarget.com` or `https://apiXtarget.com` against `api\.target\.com` regexes.
+   - Suffix: `https://api.target.com.evil-metis.example` (unanchored `$`).
+   - Prefix: `https://api.target.com.evil-metis.example` vs `https://evil.com/api.target.com` (unanchored `^`).
+   Oracle: any of these reflected with ACAC true.
+   Proves: full attacker-controlled-origin read without needing a sibling host.
+4. **Sibling-subdomain reachability** (when policy is `*.target.com`): enumerate sibling hosts, look for user-controlled HTML (CMS, file share, forum, dev panels) and takeover candidates. Any XSS or HTML injection there becomes an origin inside the trust set.
+   Oracle: attacker content served from `*.target.com` origin.
+   Proves: CORS trust + sibling origin = credentialed read, without touching the API itself.
+5. **Browser-side reality check** — run the actual cross-origin `fetch('https://target/api/me',{credentials:'include'})` from an attacker-controlled page in the sandbox browser and observe whether the response body is readable in JS.
+   Oracle: body accessible from `window` context, not just headers present.
+   Proves: end-to-end exfiltration; this is where SameSite rules kill half the paper findings.
+6. **SameSite interaction** — inspect the session cookie attributes from `Set-Cookie`.
+   Oracle: `SameSite=None; Secure` → cookies ride cross-site fetches from any origin. `SameSite=Lax`/unset → withheld on cross-site fetch, **unless** the trusted origin is a sibling subdomain (same eTLD+1 = same-site, Lax cookies are sent). Chrome's Lax+POST 2-minute grace window exists for top-level POST navigations only — not fetch, do not count on it.
+   Proves: which origins can actually trigger credentialed reads today.
 
-- Capture both the baseline request and the `Origin`-modified replay in Caido (`http_exchange_ids`).
-- Verify that the response body actually contains sensitive, user-specific data when requested with ambient credentials (or explain why the authentication mechanism is browser-ambient such as `SameSite=None` cookies).
-- State the exact `Access-Control-Allow-Origin` and `Access-Control-Allow-Credentials` headers returned and verify whether `SameSite` cookie restrictions affect cross-origin delivery.
+Stop rules: no ACAO on any sensitive endpoint after fingerprinting across the endpoint set → closed; `ACAO` present but never with ACAC and never domain-scoped → noisy-but-safe, close as informative; reflection only on responses with no user-specific body → informative.
+
+## Verification discipline
+
+- **Baseline/control pair**: same request with `Origin: https://evil-metis.example` and with `Origin: https://attacker-expected.example` (the app's own domain). Reflection of yours and not a random control domain proves dynamic matching, not a static header. Also replay with the `Origin` header removed — some stacks return ACAO unconditionally, which is a different (usually weaker) bug.
+- **Body sensitivity**: the response must contain user-specific data when sent with ambient credentials. A credentialed CORS read of `{}` or a public config blob is not a finding.
+- **Credential carriage**: verify cookies are actually attached. Confirm `SameSite=None; Secure` (or same-site sibling origin) before claiming exfiltration from an arbitrary origin — this is the #1 false positive on modern Chrome.
+- **Pre-flight honesty**: if the endpoint requires `Authorization: Bearer` headers, the exploit needs the attacker to know the token; CORS alone then only grants *reading* a response the attacker's own request produced. Cookie-ambient endpoints are the real target.
+- **Cache differential**: if ACAO reflects without `Vary: Origin` on a cacheable path, prove a poisoned cache entry serves attacker-origin ACAO to a victim using `repeat_request` with identical URLs and different Origins; header presence alone is not impact.
+- `evaluate_differential_access` across two registered principals: response must differ per user, proving ambient-auth dependence.
+
+## Evidence to file
+
+- Baseline exchange (no Origin header) vs probe exchanges (`Origin: null`, `Origin: https://evil-metis.example`, boundary probes) — all `http_exchange_ids`.
+- Full header set: `ACAO`, `ACAC`, `Vary`, `Access-Control-Allow-Headers/Methods`.
+- Screenshot/JS proof from the sandbox browser showing cross-origin JS reading the response body, including the cookie attributes that made it possible.
+- If chained: the sibling-subdomain primitive ID (`record_primitive`) that puts attacker HTML inside the trust set.
+- One-paragraph impact statement naming the exact fields exposed (tokens, PII) and who loses them.
+
+## Dead ends
+
+- `ACAO: *` on public, unauthenticated endpoints — standard config, not a bug.
+- Reflection without `ACAC: true` on cookie-authenticated endpoints — the browser will not send credentials, the read fails, report gets closed.
+- `ACAO: *` + `ACAC: true` combination claims — browsers reject it; the exploit does not exist (though it signals intent worth one null/regex probe).
+- Origin echo in response *body* or non-`Access-Control-*` headers — no browser effect.
+- `Origin: null` reflection on endpoints requiring CSRF-token headers — the sandboxed iframe can fetch, but with `credentials:'include'` cross-site the session cookie still must be `SameSite=None`; check before celebrating.
+- document.domain / `document.domain` relaxation tricks for cross-origin reads — deprecated and removed in modern Chrome; dead.
+- Spending requests fuzzing ACAO on marketing/static endpoints — no credentials, no secrets, no finding.
+
+## Chain opportunities
+
+- `cors_trust` primitive (`record_primitive(primitive_type="cors_trust", value="*.target.com with ACAC", source_surface="GET /api/v1/me", ...)`) + sibling-subdomain XSS/HTML-injection → credentialed PII/token exfiltration as one chain via `synthesize_attack_chains`.
+- `null_origin_reflection` + any OAuth flow that uses sandboxed iframes → token interception.
+- Unanchored regex reflection → direct read, no chain needed; still record as its own primitive since it survives sibling-host fixes.
+- Missing `Vary: Origin` on a cached credentialed response → cache-delivered ACAO poisoning; chains into persistent cross-origin read against all users.

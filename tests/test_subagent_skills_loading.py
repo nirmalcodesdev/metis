@@ -237,7 +237,7 @@ async def test_leaf_worker_can_dynamically_load_waf_bypass_skill() -> None:
     """Verify a leaf worker can dynamically invoke load_skill to pull WAF bypass and related skills inline."""
     ctx = _tctx("load_skill", {"skills": ["403_waf_bypass"]})
     res = await load_skill.on_invoke_tool(ctx, json.dumps({"skills": ["403_waf_bypass"]}))
-    assert "403 Forbidden, WAF & Dynamic Obstacle Bypass Playbook" in res
+    assert "403 Forbidden, WAF & Access-Control Bypass" in res
     # Verifies related skill (header_injection) is also dynamically loaded inline
     assert "Header Injection" in res
 
@@ -247,4 +247,4 @@ async def test_leaf_worker_can_load_skill_using_alias() -> None:
     """Verify a leaf worker calling load_skill('waf') resolves and returns the playbook."""
     ctx = _tctx("load_skill", {"skills": ["waf"]})
     res = await load_skill.on_invoke_tool(ctx, json.dumps({"skills": ["waf"]}))
-    assert "403 Forbidden, WAF & Dynamic Obstacle Bypass Playbook" in res
+    assert "403 Forbidden, WAF & Access-Control Bypass" in res

@@ -28,197 +28,88 @@ closure: privileged functions invoked with lowest-privilege tokens are denied by
 ---
 # Broken Function Level Authorization (BFLA)
 
-BFLA is action-level authorization failure: callers invoke functions (endpoints, mutations, admin tools) they are not entitled to. It appears when enforcement differs across transports, gateways, roles, or when services trust client hints. Bind subject × action at the service that performs the action.
-
-## Attack Surface
-
-- Vertical authz: privileged/admin/staff-only actions reachable by basic users
-- Feature gates: toggles enforced at edge/UI, not at core services
-- Transport drift: REST vs GraphQL vs gRPC vs WebSocket with inconsistent checks
-- Gateway trust: backends trust X-User-Id/X-Role injected by proxies/edges
-- Background workers/jobs performing actions without re-checking authz
-
-## High-Value Actions
-
-- Role/permission changes, impersonation/sudo, invite/accept into orgs
-- Approve/void/refund/credit issuance, price/plan overrides
-- Export/report generation, data deletion, account suspension/reactivation
-- Feature flag toggles, quota/grant adjustments, license/seat changes
-- Security settings: 2FA reset, email/phone verification overrides
-
-## Reconnaissance
-
-### Surface Enumeration
-
-- Admin/staff consoles and APIs, support tools, internal-only endpoints exposed via gateway
-- Hidden buttons and disabled UI paths (feature-flagged) mapped to still-live endpoints
-- GraphQL schemas: mutations and admin-only fields/types; gRPC service descriptors (reflection)
-- Mobile clients often reveal extra endpoints/roles in app bundles or network logs
-
-### Signals
-
-- 401/403 on UI but 200 via direct API call; differing status codes across transports
-- Actions succeed via background jobs when direct call is denied
-- Changing only headers (role/org) alters access without token change
-
-## Key Vulnerabilities
-
-### Verb Drift and Aliases
-
-- Alternate methods: GET performing state change; POST vs PUT vs PATCH differences; X-HTTP-Method-Override/_method
-- Alternate endpoints performing the same action with weaker checks (legacy vs v2, mobile vs web)
-
-### Edge vs Core Mismatch
-
-- Edge blocks an action but core service RPC accepts it directly; call internal service via exposed API route or SSRF
-- Gateway-injected identity headers override token claims; supply conflicting headers to test precedence
-
-### Feature Flag Bypass
-
-- Client-checked feature gates; call backend endpoints directly
-- Admin-only mutations exposed but hidden in UI; invoke via GraphQL or gRPC tools
-
-### Batch Job Paths
-
-- Create export/import jobs where creation is allowed but finalize/approve lacks authz; finalize others' jobs
-- Replay webhooks/background tasks endpoints that perform privileged actions without verifying caller
-
-### Content-Type Paths
-
-- JSON vs form vs multipart handlers using different middleware: send the action via the most permissive parser
-
-## Advanced Techniques
-
-### GraphQL
-
-- Resolver-level checks per mutation/field; do not assume top-level auth covers nested mutations or admin fields
-- Abuse aliases/batching to sneak privileged fields; persisted queries sometimes bypass auth transforms
-
-```graphql
-mutation Promote($id:ID!){
-  a: updateUser(id:$id, role: ADMIN){ id role }
-}
-```
-
-### gRPC
-
-- Method-level auth via interceptors must enforce audience/roles; probe direct gRPC with tokens of lower role
-- Reflection lists services/methods; call admin methods that the gateway hid
-
-### WebSocket
-
-- Handshake-only auth: ensure per-message authorization on privileged events (e.g., admin:impersonate)
-- Try emitting privileged actions after joining standard channels
-
-### Multi-Tenant
-
-- Actions requiring tenant admin enforced only by header/subdomain; attempt cross-tenant admin actions by switching selectors with same token
-
-### Microservices
-
-- Internal RPCs trust upstream checks; reach them through exposed endpoints or SSRF; verify each service re-enforces authz
-
-## Bypass Techniques
-
-### Header Trust
-
-- Supply X-User-Id/X-Role/X-Organization headers; remove or contradict token claims; observe which source wins
-
-### Route Shadowing
-
-- Legacy/alternate routes (e.g., /admin/v1 vs /v2/admin) that skip new middleware chains
-
-### Idempotency and Retries
-
-- Retry or replay finalize/approve endpoints that apply state without checking actor on each call
-
-### Cache Key Confusion
-
-- Cached authorization decisions at edge leading to cross-user reuse; test with Vary and session swaps
-
-### API Version Discrepancies & Route Shadowing
-
-- **Legacy Route Parity**: Deployments often harden `/api/v2/*` with granular RBAC middleware while leaving legacy `/api/v1/*` or `/api/v0/*` routes operational with deprecated, perimeter-only auth checks.
-- **Microservice Path Desync**: Reverse proxies frequently enforce auth on public prefixes (`/api/users`), but allow direct access to administrative microservice routes (`/admin/users`, `/internal/v1/users`, `/service/users`) if path rewriting is misconfigured.
-
-### HTTP Verb Switching & Method Tunneling
-
-- Changing `POST` to `PUT`, `PATCH`, or `DELETE`, and header overrides (`X-HTTP-Method-Override: PUT`, `X-Method-Override`, `?_method=PUT`) to execute administrative state changes on endpoints where only `POST` is filtered by middleware.
-
-### Undocumented Administrative Action Parameters
-
-- Probing parameters like `action=impersonate`, `role=admin`, `sudo=true`, `as_tenant=...`, `override_permissions=true` on standard member endpoints to trigger internal administrative branches.
-
-## Autonomous Metis Tool Orchestration for BFLA
-
-In mature architectures, administrative and privileged endpoints are hidden behind single-page applications, microservices, and edge gateways. Autonomous BFLA testing requires proactive surface mapping and dual-session replay.
-
-### 1. Client-Side Bundle Endpoint & Secret Extraction
-Privileged functions are frequently declared in frontend bundle code even when hidden from the current user's UI:
-- Fetch all discovered JavaScript bundle files using Caido or `agent-browser`.
-- Invoke `extract_endpoints_from_js(js_content=bundle_text)` to automatically extract:
-  - Hidden `/admin/*`, `/internal/*`, `/management/*`, and `/system/*` routes.
-  - Undocumented parameter names (`is_admin`, `sudo`, `impersonate_user_id`).
-  - Potential API tokens, secret keys, or internal gateway headers.
-
-### 2. Multi-Principal Session Management & Dynamic Token Correlation
-- Verify sessions via `list_principals()`. Ensure at least one privileged session (Admin/Staff) and one standard member/anonymous session are registered.
-- When registering principals, supply anti-CSRF and tenant tokens:
-  ```json
-  register_principal(
-    principal_id="member_session",
-    role="member",
-    headers={"Authorization": "Bearer ..."},
-    csrf_token="member_csrf_token_value"
-  )
-  ```
-- Use `replay_across_principals(request_id=admin_req_id, principal_id="member_session")`. Metis will automatically swap both session cookies/auth headers and substitute the recipient principal's dynamic anti-CSRF token, ensuring the replay does not fail on ambient CSRF validation.
-
-### 3. Zonal Transmutation & Method Smuggling
-If an administrative endpoint returns `403 Forbidden` on standard JSON:
-- Invoke `repeat_request(request_id, modifications={"method": "PUT"})` or `{"method": "PATCH"}`.
-- Test zonal transmutation with `repeat_request(request_id, modifications={"transmute_zone": "multipart"})` or `{"transmute_zone": "form"}`. Legacy middleware filters often inspect only JSON payloads, leaving multipart requests unguarded at the action handler.
-
-### 4. Differential Oracle & Primitive Recording
-- Use `verify_boolean_differential(baseline_request_id=admin_req_id, true_request_id=member_replayed_req_id, false_request_id=unauth_req_id)` (or `evaluate_differential_access`) to prove that the low-privileged response matches the authorized admin baseline rather than the unauthorized rejection.
-- Record any privileged access via `record_primitive(primitive_type="bfla_endpoint", value=route, source_surface=route, description="Administrative endpoint accessible to standard member principal")` to enable chaining with privilege escalation and account takeover.
-
-## Testing Methodology
-
-1. **Build Actor × Action matrix** - Unauth, basic, premium, staff/admin; enumerate actions per role
-2. **Obtain tokens/sessions** - For each role. Check `list_principals()`. Credentials are registered by the Root Coordinator during Milestone 1 (Authentication). If missing, do NOT spawn child agents; either self-register directly or report to the Root Coordinator.
-3. **Exercise every action** - Across all transports and encodings (JSON, form, multipart), including method overrides
-4. **Vary headers and selectors** - Org/tenant/project; test behind gateway vs direct-to-service
-5. **Include background flows** - Job creation/finalization, webhooks, queues; confirm re-validation
-
-## Validation
-
-1. Show a lower-privileged principal successfully invokes a restricted action (same inputs) while the proper role succeeds and another lower role fails
-2. Provide evidence across at least two transports or encodings demonstrating inconsistent enforcement
-3. Demonstrate that removing/altering client-side gates (buttons/flags) does not affect backend success
-4. Include durable state change proof: before/after snapshots, audit logs, and authoritative sources
-
-## False Positives
-
-- Read-only endpoints mislabeled as admin but publicly documented
-- Feature toggles intentionally open to all roles for preview/beta with clear policy
-- Simulated environments where admin endpoints are stubbed with no side effects
-
-## Impact
-
-- Privilege escalation to admin/staff actions
-- Monetary/state impact: refunds/credits/approvals without authorization
-- Tenant-wide configuration changes, impersonation, or data deletion
-- Compliance and audit violations due to bypassed approval workflows
-
-## Pro Tips
-
-1. Start from the role matrix; test every action with basic vs admin tokens across REST/GraphQL/gRPC
-2. Diff middleware stacks between routes; weak chains often exist on legacy or alternate encodings
-3. Inspect gateways for identity header injection; never trust client-provided identity
-4. Treat jobs/webhooks as first-class: finalize/approve must re-check the actor
-5. Prefer minimal PoCs: one request that flips a privileged field or invokes an admin method with a basic token
-
-## Summary
-
-Authorization must bind the actor to the specific action at the service boundary on every request and message. UI gates, gateways, or prior steps do not substitute for function-level checks.
+## When this applies
+
+- More than one role exists (member, owner, admin, support, billing) and the UI hides actions per role.
+- Admin/staff consoles, support tooling, internal endpoints behind a gateway, or paths like `/internal/`, `/manage/`, `/backoffice/`, `/ops/`.
+- Endpoints that take an `action` parameter, a role field, or verbs such as `invite`, `approve`, `refund`, `void`, `impersonate`, `export_all`, `suspend`.
+- GraphQL mutations/fields that are admin-only in the schema but reachable by any token.
+- Multi-transport stacks — REST + GraphQL + gRPC + WebSocket + job queue — where enforcement differs between them.
+- Mobile or legacy clients exposing endpoints the web app no longer calls.
+
+## Mature-program reality
+
+- `/admin` is usually role-gated at the edge. The remaining gaps are admin **functions** living on non-admin paths (`/api/users/export_all`, `/api/invoices/{id}/void`), support and impersonation tools, GraphQL field-level authz, and background job finalize/approve.
+- The check that exists is often "the caller has **a** role", not "the caller has **this** role for **this** tenant". A tenant-A admin can frequently invoke tenant-B's admin action by changing the tenant selector.
+- Approval workflows (refund, payout, KYC, deploy) are split: create is checked, finalize is not. The finalize handler trusts the job's stored owner or nothing at all.
+- Edge gateways enforce on the public prefix; direct-to-service routes, path-rewritten routes, and alternate hosts skip the check. Path normalization against string-matching gateways is still productive.
+- GraphQL: top-level query auth does not cover nested mutations or admin fields. Aliases and batching hide a privileged operation inside a nominally safe request.
+- WebSockets: handshake auth does not imply per-message authz; privileged events are often accepted after joining a normal channel.
+
+## Fingerprint first
+
+- Call one known admin-only action with a member token and with an anonymous token. If both `401/403`, a control exists; if member `200` and anonymous `401`, the gate is role-only — go straight to cross-tenant and function variants.
+- Inspect `/api/me` (or `/api/users/me`) for the exact role vocabulary the server trusts: `role`, `is_staff`, `permissions[]`, `scopes`, `groups`. A token with `role: member` but `permissions: ["*"]` is a different branch.
+- Check whether privilege is selected by a header (`X-Tenant-Id`, `X-Org-Id`) or by path/subdomain. If so, the authz decision and the data selector are decoupled — the classic tenant-admin confusion.
+
+### Where the gate is, and where it is not
+
+| Layer | Typical enforcement | Typical miss |
+| :--- | :--- | :--- |
+| CDN / WAF | blocks `/admin` by path | alternate path, method, or host |
+| API gateway | validates token, injects `X-User-Id` | backend trusts the header; path rewrite skips the route policy |
+| REST controller | `@PreAuthorize("hasRole('ADMIN')")` | sibling endpoint, `action=` branch, bulk variant |
+| GraphQL | top-level query auth | field resolver, mutation, `node(id:)` |
+| Job worker | trusts the enqueuer | finalize/approve by job id |
+| WebSocket | handshake auth | per-message event authz |
+
+The row that fails is the finding. Name the layer in the report — validators re-test the exact boundary, not the whole stack.
+
+## Test ladder
+
+Ordered by cost and decisiveness.
+
+1. **Actor × action matrix (cheapest).** Enumerate 10-20 privileged actions and call each with member, admin, and anonymous tokens. Oracle: member succeeds where anonymous fails and admin succeeds. This localizes the gap to a function, not a class, and prevents wasting budget on `/admin` when the bug is `/api/users/export_all`.
+2. **Function on a non-admin path.** `/api/users/export_all`, `/api/invoices/{id}/void`, `/api/orgs/{id}/members/invite` with `{"role":"admin"}`. The URL does not announce privilege; the handler does. This is the highest-yield rung on mature targets.
+3. **Method and verb drift.** `GET`→`DELETE`, `POST`→`PUT`/`PATCH`; `X-HTTP-Method-Override`, `X-Method-Override`, `?_method=`. Gateways that allowlist `GET /api/x` but not `DELETE /api/x` are common.
+4. **Path normalization against the gateway.** `/admin/..;/admin/users`, `/api/v1/./admin`, `//admin//users`, `/Admin/Users`, `%2fadmin`, trailing `;`. Oracle: `200` from the backend where the edge returned `403`. One request per shape; stop when the router returns a consistent `404`.
+5. **Header trust.** `X-User-Id`, `X-Role`, `X-Original-URL`, `X-Rewrite-URL`, `X-Forwarded-User`, `X-Authenticated-User`. Contradict the token (`X-Role: admin` with a member token) and observe which source wins. Dead on services that derive identity from the token; alive on gateways that inject identity headers.
+6. **GraphQL field-level authz.** Introspect for admin-only mutations and fields; call them with a member token. Batch a privileged field with an allowed one via aliases. Try `__typename` on admin types and persisted queries that bypass the auth transform.
+7. **Tenant-admin confusion.** With a tenant-A admin token, invoke tenant-B's admin action by changing `org_id`/`tenant` in path, body, or header. Oracle: cross-tenant state change. This is the most common surviving BFLA in mature SaaS.
+8. **Job finalize/approve.** Create an export/import/refund as a low-privilege user, then call `finalize`/`approve`/`process` on someone else's job id. The create path is checked; the finalize path often trusts the job's stored owner or nothing.
+9. **Impersonation and support tools.** `/api/impersonate`, `/api/support/login_as`, `?as_user=`. If a member can mint a session for another user, that is full ATO, not BFLA-lite — report at critical.
+10. **gRPC and WebSocket.** Reflection lists methods the gateway hid; call admin methods directly with a member token. For WS, join a normal channel then emit `admin:*` events.
+11. **Cache key confusion.** If an authorization decision is cached at the edge keyed by path only (not by `Authorization`/cookie), a privileged response can be served to a member. Request the action as admin, immediately as member, and compare bodies; vary `Vary` inputs and session order.
+
+Stop rules: if rung 1 shows member == anonymous (both `401`) across the action set, the function gate is real. Do not spend budget on path tricks for that action; move to the next function.
+
+## Verification discipline
+
+- The claim is "a lower-privileged principal invoked a function it should not". Show the member request, the member response, the admin control (same request, admin token), and the anonymous control.
+- Durable state change: before/after from an independent read, not the mutation response.
+- For path/header bypasses, include the edge response (`403`) and the backend response (`200`) for the **same** logical request.
+- Do not report a `200` that returns an empty body or an `{"error":"not authorized"}` JSON with status 200. Read the body.
+- Cross-tenant claims require two tenants and both tenant ids, otherwise the result is ambiguous.
+
+## Evidence to file
+
+- Actor × action table with status and a body digest per cell.
+- The exact bypass shape (path, header, method, content-type) and the control that failed.
+- For job paths: job id, create exchange, finalize exchange, resulting artifact.
+- `create_vulnerability_report` with CWE-285/862; CWE-269 when the action is impersonation.
+
+## Dead ends
+
+- Guessing `/admin` on a hardened target: it is `403` and the edge is correct. The bug is on a non-admin path.
+- `X-Forwarded-For: 127.0.0.1` for "internal" access: dead unless the app has an explicit localhost trust, which is rare and usually already reported.
+- Role strings in a cookie (`role=admin`): frameworks ignore unsigned client cookies for authz. One probe.
+- Feature-flag endpoints: flipping a flag is a finding only if it unlocks a privileged **action**, not a UI element.
+- `OPTIONS`-based discovery alone: a method list is not a bypass.
+
+## Chain opportunities
+
+- BFLA + mass assignment: an admin-only field accepted on a member-writable endpoint.
+- BFLA + IDOR: an admin action applied to a foreign object.
+- BFLA on `invite` with `role=admin` → tenant takeover.
+- BFLA on impersonation → `account_takeover_auth`.
+- Undocumented admin route from `shadow_api` → BFLA.

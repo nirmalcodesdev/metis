@@ -1,6 +1,6 @@
 ---
 name: argument-injection
-description: Test shell-free command argument injection across argv builders and CLI parsers, including option smuggling, response/config-file parsing, argument-boundary reparsing, and Windows Unicode-to-ANSI Best-Fit transformations
+description: Shell-free argument injection across CLI parsers - option smuggling, per-binary flag tables, env-var injection, and metacharacter-free execution proof
 class: argument_injection
 tier: conditional
 display_name: Argument Injection (CLI/Process Argument Manipulation)
@@ -24,176 +24,88 @@ closure: argument boundaries (leading dashes, -- terminator, quoting) enforced o
 ---
 # Argument Injection
 
-Use this skill when attacker-influenced data reaches a trusted command-line program, even when no shell is involved. The security question is whether the input changes the program's **option set, operands, configuration, subcommand, or downstream parser state**.
+## When this applies
 
-Load `rce` when a shell parses the command string. Load `semantic_confusion` when validation and the final CLI/filesystem/configuration consumer see different representations.
+- Server-side features that shell out: repo import/sync (git), media transcoding (ffmpeg), image processing (ImageMagick/Sharp/libvips CLI), file export/archive (tar/zip), URL fetch/preview (curl/wget), document conversion (LibreOffice/pandoc), PDF tooling.
+- User-controlled values passed as **distinct argv elements** (list-form spawn, `ProcessBuilder`, `os/exec`) — no shell metacharacters involved; the injection surface is the option prefix `-`/`--`.
+- Values reused as env vars for a child process (`PATH`, `GIT_*`, `NODE_OPTIONS`, `MAGICK_*`, `BASH_ENV`), or as argv on Windows where Best-Fit ANSI conversion can mint dashes/slashes after validation.
+- Background jobs/workers consuming stored user input (repo import queue, webhook media pipelines) — second-order spawns nobody validates.
 
-## Model Every Parser Boundary
+## Mature-program reality
 
-Build the actual transformation chain:
+Classic injection (`value; rm -rf`) died with shell-free spawning, and scanners cover `--help` probes. What still pays in 2024-2026:
 
-```text
-request value
-  -> application validation
-  -> argv builder or command-line string serializer
-  -> OS/process creation API
-  -> runtime argv construction
-  -> target option parser
-  -> response/config/auth file parser, URL parser, or subcommand
-```
+- **Operand-position flags on non-shell spawns**: application validates "no shell metacharacters" (or quotes a shell string), but the value still lands where the target CLI parses options — `git clone --upload-pack`, `ssh -oProxyCommand`, `curl -K`, `tar -I`. This survives because the *app's* input validation never checks for leading dashes.
+- **Config-file consumption**: flags that read a second file (`curl -K/--config`, `ssh -F`, `git -c`, `ffmpeg -f config`-style) or response-file syntax (`@args.txt` in JVM/compilers) — the attacker controls either path or contents through an upload.
+- **Env-var injection** where the app copies user data into the child environment (`ProcessBuilder.environment()`, `spawn(...,{env})`, `SetEnv`): `NODE_OPTIONS=--require`, `BASH_ENV`, `PYTHONSTARTUP`, `LD_PRELOAD` on co-located containers, `MAGICK_CONFIGURE_PATH`, `GIT_SSH_COMMAND` — the CLI never sees a flag; it sees an environment that changes behavior.
+- **Windows Best-Fit conversion**: a validated value passing UTF-16→ANSI narrow APIs where a Unicode char maps to `-` or `\` (soft hyphen → `-`) after the allowlist ran — post-validation minting of the option prefix.
+- Where it's mostly dead: endpoints that prepend `--` correctly, allowlists that reject any leading `-`, and `execve` list-form with constant argv[0] and fully-controlled flags (the remaining surface is operand semantics, not options).
 
-Do not treat all process APIs alike:
+## Fingerprint first
 
-- POSIX `execve(path, argv, envp)` and list-form subprocess APIs preserve array-element boundaries. Whitespace inside one element does not create another argument.
-- Shell/string forms introduce shell tokenization before the target program sees `argv`.
-- Windows process creation commonly serializes an argument array into one command-line string and lets the child runtime parse it back. Quoting rules differ across CRTs and applications.
-- Some programs deliberately reparse an argument as a response file, configuration file, URL, expression, template, or nested command language.
+Two observations decide the branch:
 
-Record the exact API, platform, runtime, target binary/version, option parser, and final `argv` observed by the child.
+1. **Which binary and spawn form?** Trigger the feature and compare behavior against a value containing a shell metacharacter (`a;b`, `a$(id)`, backtick). Oracle: metacharacters survive literally in output/filename → list-form spawn (no shell) → argv-option surface only; metacharacters vanish/error → shell layer exists → switch to the command_injection skill instead.
+2. **Is the target option-aware?** Replay the exact request with value `--version` (harmless, no side effects) and `-h`. Oracle: output/error text changes to tool-version output → flags parsed, injection live; value treated as operand (file-not-found error naming `--version`) → `--` terminator or allowlist already in place — test whether it holds after subcommands and second parsers.
+3. Record the exact binary/version: option behavior is version-specific (`git -c core.fsmonitor`, `ssh -oProxyCommand`, `ffmpeg -protocol_whitelist` differ across releases).
 
-## Primitive 1: Option and Subcommand Injection
+## Test ladder
 
-An attacker-controlled value placed where an operand is expected can be interpreted as an option when it begins with an option prefix:
+Ordered by cost; the per-binary tables are the payload vocabulary.
 
-```text
-intended: ["tool", USER_VALUE]
-supplied: USER_VALUE = "--output=/controlled/path"
-actual:   tool parses an output option instead of an operand
-```
+1. **Dash acceptance probe** — value `--version` then a benign real option (`--output=/tmp/metis_probe` shape depends on binary). Oracle: behavior/output differs from operand treatment. Proves: option parsing reached with attacker-controlled position.
+2. **OOB reachability probe** — configure `configure_callback_endpoint(path="/argv-probe")`, then inject the flag that makes the binary perform a network request to an attacker URL. Oracle: `check_callback_hits` shows the hit with the expected token. Proves: argument control with a side-channel — no output, no file, no shell needed. This is the standard execution-adjacent proof.
+3. **Per-binary flag selection** (match to the actual feature):
 
-Inventory security-relevant option classes rather than memorizing one payload:
+| Binary | Highest-value flags | Effect |
+|---|---|---|
+| `git` | `--upload-pack=<cmd>` (clone), `-c core.fsmonitor=<cmd>`, `-c core.pager=<cmd>`, `--ext-diff`, `--config` | command execution via option or config key |
+| `ssh` | `-oProxyCommand=<cmd>`, `-oPermitLocalCommand=yes -oLocalCommand=<cmd>`, `-F <file>` | command execution via option or config file |
+| `curl` | `-K <file>` / `--config`, `-o <path>` / `--output-dir`, `--proxy <url>`, `-J -O --remote-header-name` | config-file directives (URL override), arbitrary file write, SSRF |
+| `tar` | `-I <prog>` / `--use-compress-program`, `--to-command=<cmd>`, `--checkpoint-action=exec=` | command execution via compression/helper option |
+| `ffmpeg` | `-i http://callback/probe` (input URL), `-protocol_whitelist`, `-f hls -hls_segment_filename`, `-report` | SSRF/OOB proof, arbitrary path writes, file overwrite |
+| ImageMagick | `-write <path>`, `MAGICK_CONFIGURE_PATH` env, policy.xml/MSL/VID delegates | file write, delegate execution, config hijack |
+| `wget` | `-O <path>`, `--config`, `--post-file=<path>` | file write, SSRF, file read-back |
 
-- output, upload, extraction, log, cache, plugin, template, or configuration paths
-- alternate URL schemes, proxies, certificates, credentials, and authentication files
-- hooks, helpers, filters, interpreters, external programs, or dynamic libraries
-- config overrides, environment definitions, working directories, and search paths
-- subcommands that expose administrative, import/export, restore, diagnostic, or execution features
+4. **Response/config-file injection**: if the flag points at an attacker-influenced path (upload, tmp dir): `curl -K /uploads/x.conf` with directives `url = "http://callback"; output = "-"; proxy = ...`; `ssh -F`. Also `@response-file` in JVM tooling. Trace **path control** and **content control** separately — either alone can be dead; both together are the chain.
+   Oracle: callback hit / file created at a path you chose, observable through the app (download it back).
+5. **Env-var injection** (when the spawn copies user data into env): set candidate keys as the value surface (`NODE_OPTIONS=--require=/path/you/own`, `BASH_ENV`, `GIT_SSH_COMMAND=ssh -oProxyCommand=...`, `PYTHONSTARTUP`, `MAGICK_CONFIGURE_PATH`). Oracle: `verify_canary_or_math` execution proof or callback hit on next spawn. Proves: execution without touching argv at all.
+6. **Argument-boundary breakout** (only where a reparse boundary exists): shell/string construction, wrappers joining arrays then splitting, Windows quoting reparses, `@args.txt` response files. Distinguish `["tool","user --flag"]` (one element, dead) from `["tool","user","--flag"]` (live). Capture the child's real argv via `/proc/<pid>/cmdline`, audit trace, or a wrapper — logs render arrays as strings and lie.
+7. **Windows Best-Fit probe** (narrow-API Windows targets): submit soft-hyphen U+00AD and fullwidth slash variants in the value. Oracle: post-conversion argv contains `-`/`\` minted after validation (verify via child behavior, not logs). Proves: post-validation prefix injection.
 
-Check whether the target supports `--` as an end-of-options marker and whether the application places it before the untrusted operand. Do not assume every CLI honors `--`, or that it applies after a subcommand switches to a second parser.
+Stop rules: `--version` treated as operand AND `-` rejected by validation → arguments are bounded; config-path controllable but content fixed → no directive control, close; env-var surface absent (constant env) → env branch dead.
 
-## Primitive 2: Argument-Boundary Breakout
+## Verification discipline
 
-Require a component that reparses or reconstructs arguments. Candidate boundaries include:
+- **Show the final argv or the side effect, not app logs.** Logs can render `["tool","user --flag"]` as `tool user --flag` and fake a split. Use `/proc`, `strace`-class evidence, or — in black-box — the OOB callback as ground truth.
+- **Control pair**: same request with a value that cannot be an option (e.g., `met is probe`) alongside the dash variant. The differential isolates option parsing from any other feature behavior.
+- **One primitive at a time**: option control ≠ extra-argv control ≠ config-directive control ≠ execution. Each needs its own proof; a report claiming RCE from an SSRF probe gets closed.
+- **Execution proof without metacharacters** (no shell, so no `;` tricks): `configure_callback_endpoint` + `check_callback_hits` for network side effects; `verify_canary_or_math` for compute side effects (arithmetic-only payload); `verify_timing_differential` for delay-shaped options (`ssh -oConnectionAttempts`, `curl --max-time` manipulation). Never claim execution from an error message.
+- **File-write proof**: written file must be retrievable or its content observable (download the "export" back) — a guessed write path is not evidence.
+- **Version honesty**: flag table vs deployed binary version — `--checkpoint-action` is GNU tar, `-I` differs on bsdtar; a flag absent in the deployed release is a hunch, not a finding.
 
-- shell or command-string construction
-- Windows quoting/escaping mismatches between parent and child runtimes
-- newline-, NUL-, delimiter-, or quote-sensitive custom launchers
-- wrappers that join an array and later split it
-- CGI/interpreter mappings that turn request data into command-line options
+## Evidence to file
 
-Distinguish these outcomes:
+- Baseline request (benign operand) vs injection request (`http_exchange_ids`), with the exact value string.
+- The side-channel artifact: callback hit log (timestamp + token), math/timing proof result, or retrieved written file.
+- The binary and version evidence (banner, error text, behavior fingerprint).
+- `record_primitive(primitive_type="argument_injection_primitive", value="--upload-pack", source_surface="/api/v1/git/clone", description="Option prefix accepted as operand position; callback-proven reachability")`; classify per primitive (option-control vs execution).
+- `synthesize_attack_chains` to connect option-control → file-write → execution steps as separate chain nodes, each with its own proof.
 
-```text
-["tool", "user --flag"]       # one argv element; no split by execve
-["tool", "user", "--flag"]  # extra argv element reached the target
-["tool", "@args.txt"]        # one element, then reparsed by the target
-```
+## Dead ends
 
-Logs often render arrays as strings and can falsely suggest splitting. Capture the child's real arguments through source instrumentation, a wrapper process, debugger, audit trace, `/proc/<pid>/cmdline`, or the platform equivalent.
+- Metacharacter fuzzing against list-form spawn — `;`, `$()`, backticks are data to `execve`; that budget belongs to the command_injection skill (check shell layer first).
+- `--help`/`--version` as a *finding* — it is the fingerprint, not the impact.
+- Flags the deployed binary doesn't have (bsdtar vs GNU tar, old ssh releases) — verify version before payload selection.
+- `--` correctly placed before the operand everywhere, including after subcommands (`git clone` passes the URL to a second parser — check *there* too, but if the app terminates everywhere, move on).
+- Response-file path control without content control (fixed temp file you can't influence).
+- Windows Best-Fit claims without verifying a narrow-API conversion boundary exists — wide APIs pass Unicode through; the mapping only fires at UTF-16→ANSI transitions.
+- Reporting SSRF-capable flags (curl proxy/input URL) as RCE — chain them or file them at their real severity.
 
-## Primitive 3: Response, Config, and Authentication Files
+## Chain opportunities
 
-Many trusted programs consume a second language after argv parsing:
-
-- `@response-file` syntax used by compilers, linkers, JVM tooling, and custom launchers
-- `--config`, `-K`, credentials/auth files, include files, and rc/profile paths
-- newline-delimited key/value files generated from attacker-controlled fields
-- file contents where control characters create a new directive, identity, host, or option
-
-Trace both attacker influence over the **file path** and influence over the **file content**. Correct shell quoting does not protect a file that is later tokenized by a different grammar. Record duplicate-key behavior, newline rules, comments, escaping, include directives, and first/last-value precedence.
-
-## Windows Unicode-to-ANSI Best-Fit
-
-On Windows, narrow-character APIs and CRT startup paths can convert Unicode command-line, environment, or filesystem data into an ANSI code page. Best-Fit mappings may introduce ASCII characters after earlier validation.
-
-Relevant boundaries include:
-
-- `GetCommandLineA` or a narrow `main(int, char **)` startup path
-- `GetEnvironmentVariableA`, `GetCurrentDirectoryA`, and narrow filesystem APIs
-- framework or native-extension transitions from UTF-16 strings to an ANSI code page
-
-`CommandLineToArgvW` is the documented Windows command-line parser; there is no documented `CommandLineToArgvA`. Determine which CRT or application-specific parser constructs narrow `argv`.
-
-Treat mappings as code-page-specific hypotheses, not universal payloads. Candidate transformations include soft hyphen to `-`, fullwidth/compatibility slash characters to `/` or `\`, and compatibility quotes or letters to ASCII equivalents. Capture:
-
-- submitted Unicode code points and encoded bytes
-- active system/process code page
-- wide string before conversion
-- narrow bytes and final `argv` or filesystem path after conversion
-
-Using wide-character APIs removes this particular conversion boundary but does not fix ordinary option injection.
-
-## Reconnaissance
-
-In source, locate process creation and work forward into the consumer:
-
-```text
-exec*  posix_spawn  subprocess  ProcessBuilder  Runtime.exec
-CreateProcess  ShellExecute  child_process  os/exec  Command
-```
-
-For each attacker-controlled argument, answer:
-
-1. Is it a distinct argv element or part of a command string?
-2. Can it begin with the target's option prefix?
-3. Is an end-of-options marker supported and correctly positioned?
-4. Does a wrapper, CRT, shell, or target reparse it?
-5. Can it select a response/config/auth file or inject directives into one?
-6. Which target option or subcommand turns that control into read, write, request, identity, or execution capability?
-
-For black-box testing, compare an ordinary operand with option-prefixed, delimiter-bearing, control-character, and platform-specific Unicode variants. Match tests to options that actually exist in the deployed binary/version.
-
-## Autonomous Metis Tool Orchestration for Argument Injection
-
-In mature environments, argument injection targets headless background tasks, git runners, and document processors:
-
-### 1. Blackboard Primitive Recording
-- When argument injection is suspected (e.g. injecting `--upload-pack`, `--output`, `--config`, or `-o`):
-  - Record the primitive:
-    ```json
-    record_primitive(
-      primitive_type="argument_injection_primitive",
-      value="--upload-pack",
-      source_surface="/api/v1/git/clone",
-      description="Unescaped CLI option flag accepted by backend git invocation"
-    )
-    ```
-- Use `synthesize_attack_chains()` to chain this primitive into arbitrary file write or RCE.
-
-### 2. Differential & Callback Verification
-- If the CLI tool can be directed to make network connections (e.g. `curl -K`, `ssh -F`, `git clone`):
-  - Invoke `configure_callback_endpoint(path="/arg-probe")` to acquire a listener.
-  - Inject the callback URL as the option target and poll with `check_callback_hits(token_filter=callback_token)`.
-- If the injected flag causes command execution, verify non-destructive math execution using `verify_canary_or_math` or statistical delays with `verify_timing_differential`.
-
-## Validation
-
-- Show the final `argv` or secondary parser input, not only the application log line.
-- Pair the candidate with a control where the same bytes remain a literal operand.
-- Demonstrate the exact option, directive, subcommand, path, or handler selected.
-- Reproduce against the deployed binary, runtime, code page, and configuration.
-- Separate option control, additional-argument control, arbitrary directive control, and command execution; they are different primitives.
-
-## False Positives
-
-- The input is one argv element and the target treats it only as a positional operand.
-- `--` is supported, placed before the value, and not bypassed by a subparser.
-- A strict allowlist prevents option prefixes and all later transformations preserve it.
-- A delimiter appears only in logging or display formatting.
-- A response/config path is controllable but its contents or directives are not.
-- A Unicode character is accepted but no narrow/Best-Fit conversion occurs.
-- The injected option exists on another release or platform but not the deployed target.
-
-## Remediation
-
-- Use argument-array process APIs and avoid shell/string construction.
-- Insert `--` before untrusted operands where every relevant parser supports it.
-- Validate operands against the target CLI's grammar, not a generic shell blacklist.
-- Fix security-sensitive option names and configuration paths in trusted code.
-- Generate configuration/auth files with a format-aware serializer that rejects control characters and ambiguous duplicates.
-- On Windows, keep data in wide-character APIs and verify child-runtime parsing rules.
-- Enforce authorization again at the privileged operation selected by the CLI.
-
-## Summary
-
-Argument injection is control of a trusted program's behavior through its argv or a parser reached from argv. Preserve parser boundaries in the model: list-form execution, command-string tokenization, Windows runtime conversion, option parsing, and response/config-file parsing are distinct stages with distinct exploit conditions.
+- `option_control` primitive → file-write flag (`curl -o`, ImageMagick `-write`) → overwrite app-readable config/template → execution in a later feature; chain via `synthesize_attack_chains`.
+- `env_injection` primitive (`NODE_OPTIONS`/`BASH_ENV`) → RCE on worker processes — workers often run with more privileges than the web tier.
+- `config_file_control` (curl `-K`, ssh `-F`) → directive execution or credential redirection; pairs with upload paths (content control from the file-upload skill surface).
+- OOB-proven option control alone → SSRF/internal-service reach (curl, ffmpeg `-i`, git over ssh) — record and let chains add the credential/file primitives that raise severity.
+- git `--upload-pack` on a repo-import endpoint → direct execution; when present, it is usually the shortest path to a critical — verify with `verify_canary_or_math` and stop testing further.

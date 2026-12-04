@@ -1,6 +1,6 @@
 ---
 name: http-request-smuggling
-description: HTTP request smuggling testing covering CL.TE, TE.CL, H2.CL, H2.TE, and HTTP/2 desync techniques with practical detection and exploitation methodology
+description: HTTP desync on mature stacks — 0.CL/CL.0, Expect, H2 downgrade, TE.TE chunk extensions, client-side desync; classic CL.TE is dead.
 class: http_request_smuggling
 tier: conditional
 display_name: HTTP Request Smuggling (CL.TE / TE.CL / TE.TE Desync)
@@ -25,290 +25,182 @@ triggers:
 - backend pool
 closure: front-end and back-end framing agreement verified with differential probes and no smuggled prefix accepted, or the smuggled request is proven
 ---
-# HTTP Request Smuggling
+# HTTP Request Smuggling (Desync)
 
-HTTP request smuggling (HRS) exploits disagreements between a front-end proxy and a back-end server about where one HTTP request ends and the next begins. When the two systems parse `Content-Length` and `Transfer-Encoding` headers differently, an attacker can prefix a hidden request to the back-end's socket, which is then prepended to the next legitimate user's request. The impact ranges from bypassing front-end security controls to full cross-user session hijacking.
+## When this applies
 
-## Attack Surface
+- The edge speaks HTTP/2 or HTTP/3 to clients while the origin speaks HTTP/1.1 — every downgrade is a parser boundary.
+- `Via`, `X-Cache`, `CF-Ray`, `X-Amz-Cf-Id`, `Akamai-*`, or `Server: nginx` appears beside app-server headers (Tomcat, Express, Kestrel, Gunicorn): at least two framing parsers.
+- Endpoints that answer before reading a body: static files, 301/302, 401/403, 404, `/con` on IIS, health checks, `/robots.txt`.
+- GET/HEAD/OPTIONS accepted with a body, or `Expect: 100-continue` reaches the origin.
+- A WAF returns its own 400/403 for malformed framing — the WAF is a third parser.
+- Requests from different users share an upstream pool (CDN, ALB, service mesh) — required for cross-user impact.
 
-**Infrastructure Topologies**
-- CDN or load balancer in front of origin server (Cloudflare, Nginx, HAProxy, AWS ALB)
-- Reverse proxy chains (Nginx → Gunicorn, HAProxy → Node.js, Varnish → Apache)
-- API gateways forwarding to microservices
-- HTTP/2 front-end to HTTP/1.1 back-end translation (H2.CL / H2.TE)
-- Tunneling servers or WAFs that terminate and re-forward requests
+## Mature-program reality
 
-**HTTP Versions in Play**
-- HTTP/1.1: CL.TE and TE.CL classic smuggling
-- HTTP/2: H2.CL (downgrade injects Content-Length) and H2.TE (injects Transfer-Encoding)
-- HTTP/3: emerging QUIC-based desync (less common, research-stage)
+Classic CL.TE and TE.CL with obfuscated `Transfer-Encoding` are dead on mature edges. Cloudflare, Fastly, CloudFront and Akamai normalise or reject conflicting CL/TE; WAFs fingerprint the 10–30 s stall; HTTP Request Smuggler's legacy timing probes mostly return 400. Spending the first hour on `Transfer-Encoding: xchunked` is a budget leak.
 
-**Parser Differentials**
-- Treatment of duplicate `Content-Length` headers
-- Handling of `Transfer-Encoding: chunked` when `Content-Length` is also present
-- Chunk size obfuscation via whitespace, tab, case, or invalid extensions
+What still pays, in rough order of 2024–2026 yield:
 
-## High-Value Targets
+| Class | Trigger | Why it survives |
+|---|---|---|
+| 0.CL | FE cannot see `Content-Length`; BE can | H-V/V-H header-name discrepancies are not normalised by most edges |
+| CL.0 | BE ignores `Content-Length` | Early-response endpoints are common; WAFs rarely block it |
+| Expect desync | `Expect: 100-continue`, vanilla or obfuscated | "complexity bomb" across proxies; CVE-2025-32094 (Akamai) |
+| H2.0 / H2.CL / H2.TE | h2 edge rewrites to h1 upstream | adds a fourth length interpretation |
+| TE.TE chunk extensions | `2;\n`, quoted extensions | parser-specific; CVE-2025-55315 (Kestrel) |
+| Client-side desync | single-server CL.0 | no proxy needed; the victim's browser poisons itself |
 
-- Front-end security controls (authentication bypass via desync)
-- Endpoints shared by many users (high-traffic APIs, chat, feeds)
-- Request capture endpoints (search, logging, analytics)
-- Session-sensitive endpoints (auth callbacks, account settings)
-- Internal admin interfaces proxied through the same connection pool
+Concrete evidence this is live: Kettle's 2025 "HTTP/1.1 Must Die" work turned 0.CL and Expect into roughly $250k of bounties across Akamai, Netlify, GitLab and T-Mobile; CVE-2025-55315 was rated 9.9 by Microsoft; CVE-2024-21733 was Tomcat client-side desync. The differential has moved from *header values* to *header names*, *interim responses*, and *h2→h1 translation*. Test those three, not the 2019 payload list.
 
-## Core Concepts
+## Fingerprint first
 
-### CL.TE — Front-end uses Content-Length, Back-end uses Transfer-Encoding
+Two harmless requests choose the branch.
 
-Front-end reads `Content-Length: X` bytes and forwards. Back-end reads until the `0\r\n\r\n` chunk terminator. Attacker appends a hidden request after the `0` terminator that the front-end considers part of the same body but the back-end treats as a new request.
+1. `POST /<static-or-redirect-path> HTTP/1.1` with `Content-Length: 30` and **no body**.
+   - Immediate `200/301/404` and the connection stays open → CL.0 candidate. Go to rung 1.
+   - Hang until timeout → this hop waits for the body; CL.0 is not here, try another path.
+   - `400` and close → strict parser; move to header-name and Expect probes.
 
-```http
-POST / HTTP/1.1
-Host: target.com
+2. The same request over HTTP/2 with `content-length: 30` and an empty DATA frame.
+   - `200` → the h2 layer ignores CL; H2.0 candidate.
+   - `400`/`RST_STREAM` → strict h2; the h2→h1 path may still be vulnerable on the h1 side.
+   - Hang → h2 downgraded to h1 and the origin is waiting; prime H2.CL territory.
+
+Then read `Server`, `Via`, `Alt-Svc`, `X-Cache` and the error page. `Server: nginx` at the edge with `X-Powered-By: Express` at the origin is a two-parser chain; `Server: cloudflare` plus `cf-cache-status` means a third cache parser. If `Alt-Svc: h3` is present, h3→h1 is another translation to test later.
+
+## Test ladder
+
+Ordered by cost and decisiveness. Each rung has a probe, an oracle, and the claim it proves.
+
+### Rung 1 — CL.0 confirmation (cheapest, highest hit rate)
+
+**Probe.** Two POSTs on one TCP connection to an early-response path. Request A: `Content-Length: 60`, body `GET /x9canary HTTP/1.1\r\nHost: target\r\n\r\n` (shorter than 60). Request B: `GET /` immediately after.
+
+**Oracle.** B's response is the 404 for `/x9canary`, or A's body appears in B's response.
+
+**Proves.** The back end responded without consuming A's body and the connection was reused. That is CL.0. If the server closes after A, it is not exploitable — stop.
+
+Do not use a timing probe here. The decisive signal is the second response, not a stall.
+
+### Rung 2 — H-V header-name discrepancy (0.CL without TE)
+
+This is the modern replacement for TE obfuscation and the technique most likely to survive a mature edge.
+
+**Probe.** Send the same request with `Content-Length` written so one parser does not recognise it:
+
+```
+Content-Length : 6          # space before colon
+Content-Length\x0b: 6       # vertical tab in the name
 Content-Length: 6
-Transfer-Encoding: chunked
-
-0
-
-G
-```
-The `G` is left in the back-end's socket buffer and prepended to the next request.
-
-### TE.CL — Front-end uses Transfer-Encoding, Back-end uses Content-Length
-
-Front-end reads chunked body to completion. Back-end reads only `Content-Length` bytes, leaving the remainder on the socket.
-
-```http
-POST / HTTP/1.1
-Host: target.com
-Content-Type: application/x-www-form-urlencoded
-Content-Length: 3
-Transfer-Encoding: chunked
-
-8
-SMUGGLED
-0
-
-
+content-length: 6           # duplicate, different case
+Content-Length: 6, 6        # comma-joined
 ```
 
-### H2.CL — HTTP/2 Front-end Downgrades to HTTP/1.1, Injects Content-Length
+Also try `Content-Length` after `Transfer-Encoding`, and a duplicate with a trailing space in the name. Front ends with a strict tokenizer drop the malformed one; origins with a lenient one accept it.
 
-HTTP/2 has no `Content-Length` vs `TE` ambiguity in its own framing. But when the front-end downgrades to HTTP/1.1 for the back-end, an attacker can inject a `content-length` header in the HTTP/2 request that conflicts with the actual body length. Note: `content-length` is a regular HTTP/2 header — pseudo-headers are exclusively `:method`, `:path`, `:authority`, and `:scheme`:
+**Oracle.** A follow-up request on the same socket is shifted by the declared length; the origin consumes bytes the edge considers a new request.
+
+**Proves.** The two parsers disagree on whether a `Content-Length` exists at all — the 0.CL precondition. Pair with an early-response gadget from rung 1 to avoid the deadlock.
+
+### Rung 3 — Expect desync
+
+**Probe.** `Expect: 100-continue` on a path that answers early (static, redirect, 401). Then the obfuscated form `Expect: y 100-continue`, and `Expect: 100-continue` on `HEAD`.
+
+**Oracle.** The server sends `100 Continue`, then a final response, and the declared body is left on the socket; the next request on that connection is affected. On some edges the response contains two header blocks, which also defeats header-stripping.
+
+**Proves.** Expect handling differs between hops. This class produced 0.CL and CL.0 on Akamai, Netlify, GitLab and T-Mobile; the obfuscated variant bypasses normalisation that only matches the exact token.
+
+### Rung 4 — TE.TE chunk extensions and lone LF
+
+**Probe.** Keep `Transfer-Encoding: chunked` but mutate the chunk line:
+
 ```
-:method POST
-:path /
-:authority target.com
-content-type application/x-www-form-urlencoded
-content-length: 0
-
-SMUGGLED_PREFIX
-```
-
-### H2.TE — HTTP/2 Injects Transfer-Encoding Header
-
-Inject `transfer-encoding: chunked` in HTTP/2 headers (which the HTTP/2 spec forbids, but some front-ends pass through). Back-end receives both headers, may prefer TE over CL.
-
-```
-:method POST
-:path /
-transfer-encoding: chunked
-
-0
-
-SMUGGLED
+2;\nXX            # lone LF after the size (CVE-2025-55315 shape)
+2;foo="bar"\r\nXX
+2 ;\r\nXX
+0\r\n\r\n
 ```
 
-### CL.0, 0.CL, and Double Desync
+Also `Transfer-Encoding: chunked, identity`, two TE headers where only one says `chunked`, and `Transfer-Encoding: chunked` with a `Content-Length` matching the *decoded* length.
 
-In CL.0, the front end honors `Content-Length` while the back end ignores the body; in 0.CL the front end ignores it while the back end expects it. The latter commonly deadlocks until an early-response gadget responds without consuming the body and keeps the connection open. Test redirects and early errors for that specific connection behavior. A subsequent controlled request can expose the boundary shift; two successive desyncs can convert 0.CL into CL.0. A lone timeout or 400 does not establish that chain.
+**Oracle.** One hop accepts the chunk line and the other rejects or terminates early; a second request on the socket sees the remainder.
 
-Include `Expect: 100-continue` handling and interim/final response sequencing in differential tests. Calculate offsets from what the back end receives, including proxy-added headers. Use controlled follow-up requests to establish which bytes are consumed and which response belongs to each request ([HTTP/1.1 must die](https://portswigger.net/research/http1-must-die), [0.CL walkthrough](https://portswigger.net/blog/http-1-1-must-die-conquering-the-0-cl-challenge)).
+**Proves.** Chunk parser differential. Still live in Kestrel before the October 2025 patch, some Node/Go versions, and any proxy that re-chunks. If the edge returns a fixed 400 for every variant, this rung is dead there.
 
-## Key Vulnerabilities
+### Rung 5 — H2 downgrade (H2.0 / H2.CL / H2.TE)
 
-### Front-End Security Control Bypass
+**Probe.** Over h2, send a POST with:
+- a `content-length` regular header shorter than the DATA frame, or
+- `transfer-encoding: chunked` as a regular header (spec-forbidden, often forwarded), or
+- a `:path` containing `%0d%0a` if the edge forwards to h1 without re-encoding.
 
-A front-end proxy enforces authentication or IP restriction by checking request headers and blocking or allowing based on rules. If a smuggled prefix bypasses the front-end (because it's buried in a prior request's body from the front-end's view), the back-end processes it without the security check.
+**Oracle.** The origin processes the trailing bytes as a new request; a direct request to the same path is blocked or behaves differently.
 
-**PoC structure (CL.TE):**
-```http
-POST /not-restricted HTTP/1.1
-Host: target.com
-Content-Length: 100
-Transfer-Encoding: chunked
+**Proves.** The h2→h1 translator forwards framing metadata the h1 origin trusts. H2.0 is where the translator ignores `content-length` entirely; H2.CL is where it forwards the h2 value; H2.TE is where it forwards the forbidden TE header.
 
-0
+### Rung 6 — Client-side desync
 
-GET /admin HTTP/1.1
-Host: target.com
-X-Forwarded-Host: target.com
-Content-Length: 10
+Use only when there is no shared proxy, or to escalate a CL.0 endpoint against a single server.
 
-x=1
-```
-The `GET /admin` is seen by the back-end as a new, legitimate request originating from the trusted proxy IP.
+**Probe.** From a page on another origin:
 
-### Cross-User Request Capture
-
-Poison the back-end socket with a partial request prefix that captures the next victim user's request (including their cookies, tokens, request body) into the response of a controlled endpoint (search, comment submission).
-
-**PoC structure (CL.TE capture):**
-```http
-POST /search HTTP/1.1
-Host: target.com
-Content-Length: 120
-Transfer-Encoding: chunked
-
-0
-
-POST /search HTTP/1.1
-Host: target.com
-Content-Type: application/x-www-form-urlencoded
-Content-Length: 100
-
-q=
-```
-`Content-Length: 100` in the smuggled prefix is longer than the actual smuggled body, so the back-end waits for 100 bytes — which it sources from the *next* user's request. The `/search` endpoint reflects the query, capturing headers and body of the subsequent request.
-
-### Response Queue Poisoning
-
-On pipelined connections, cause a misaligned response to be delivered to the wrong user (HTTP/1.1 response queue poisoning). Used to deliver attacker-controlled content or steal another user's response.
-
-### Request Reflection / Cache Poisoning Chain
-
-Smuggle a prefix that hits a cacheable endpoint with an injected `Host` header. If the cache stores the response keyed only on URL, the poisoned response is served to all users requesting that URL.
-
-### WebSocket Handshake Hijacking
-
-If the proxy performs WebSocket upgrade, a smuggled `Upgrade` request can hijack an existing WebSocket connection from a subsequent user.
-
-## Detection Techniques
-
-### Timing-Based Detection
-
-**CL.TE:** Send a request where `Content-Length` is complete but `Transfer-Encoding` body is missing the `0\r\n\r\n` terminator. A CL.TE-vulnerable back-end waits for the terminator, causing a timeout.
-
-```http
-POST / HTTP/1.1
-Host: target.com
-Transfer-Encoding: chunked
-Content-Length: 6
-
-3
-abc
-X
-```
-If response is delayed 10–30 seconds, CL.TE desync likely.
-
-**TE.CL:** Send a request with a complete chunked body (including the `0\r\n\r\n` terminator so the front-end is satisfied) but with `Content-Length` set to **more** bytes than the body actually provides. The back-end, using Content-Length, waits for the remaining bytes that never arrive — producing a 10–30 second timeout. Setting Content-Length *less* than the body causes socket poisoning (differential-response detection), not a timeout.
-
-### Differential Response Detection
-
-Send two requests in sequence. If the second request receives an unexpected response (error, redirect, wrong content), the first may have poisoned the socket. Use a unique string in the smuggled prefix to confirm.
-
-### Content-Length + Transfer-Encoding Combination
-
-```http
-Transfer-Encoding: xchunked        # non-standard value, some FE ignore, BE accept
-Transfer-Encoding: chunked         # leading space before value (0x20 byte after colon+space)
-Transfer-Encoding:	chunked        # tab character before value
-Transfer-Encoding: x
-Transfer-Encoding: chunked         # duplicate TE headers, BE uses last
+```js
+fetch('https://target/early-response', {
+  method: 'POST',
+  body: 'GET /x9canary HTTP/1.1\r\nFoo: x',
+  mode: 'no-cors',
+  credentials: 'include'
+}).then(() => { location = 'https://target/' })
 ```
 
-## Transfer-Encoding Obfuscation
+**Oracle.** The navigation receives the 404 for `/x9canary`; the Network tab shows the same Connection ID for both requests.
 
-To force TE disagreement:
-```
-Transfer-Encoding: xchunked
-Transfer-Encoding : chunked       # space before colon
-X: X<CRLF>Transfer-Encoding: chunked # header injection — inject actual CRLF bytes at <CRLF>, not the literal string \r\n
-Transfer-Encoding: chunked<CRLF>Transfer-Encoding: x  # TE twice — inject actual CRLF bytes at <CRLF>
-```
+**Proves.** The victim's browser, not a proxy, is desynced. This bypasses the "no shared connection pool" objection and works on single-server sites. Requires HTTP/1.1 to the origin; h2-only sites are immune unless reached through an h1 forward proxy.
 
-## HTTP/2-Specific Detection
+### Rung 7 — Convert the desync into impact
 
-- Send HTTP/2 requests with an injected `content-length` regular header that differs from the actual body length
-- Inject `transfer-encoding: chunked` in HTTP/2 headers (spec-forbidden but sometimes passed through)
-- Use HTTP/2 header injection: inject newlines in header values if the front-end passes them to HTTP/1.1 back-end unescaped
-- Observe whether the HTTP/2 connection ID corresponds to a persistent HTTP/1.1 connection to the back-end (connection reuse amplifies impact)
+- **Front-end bypass.** Prefix `GET /admin HTTP/1.1\r\nHost: target\r\n\r\n`; compare the smuggled response to a direct 403. Only a finding if the edge denies and the origin serves.
+- **Credential capture.** Prefix `POST /search` with `Content-Length` 50–100 bytes larger than the body so the origin absorbs the next victim's headers; the search reflection returns them.
+- **Response queue poisoning.** Poison with a prefix that produces a complete response; the next user receives it. This is the path to mass account takeover.
+- **Cache poisoning.** Prefix a request for a cacheable path with an injected `Host`/`X-Forwarded-Host`; combine with `cache_poisoning`.
 
-## Autonomous Metis Tool Orchestration for HTTP Request Smuggling
+Stop rule: if the edge rejects malformed framing with a stable 400 and closes the connection, and h2 is end-to-end to the origin, the class is closed on that host. Record coverage and move on.
 
-Testing request smuggling requires sending malformed HTTP framing bytes without the testing client automatically fixing or normalizing them.
+## Verification discipline
 
-### 1. Raw Byte Framing Preservation via `preserve_framing`
-Standard HTTP client libraries automatically recalculate `Content-Length` headers and strip conflicting `Transfer-Encoding` headers before transmission. This silently ruins smuggling probes:
-- In Metis, always specify `preserve_framing=True` when invoking Caido `repeat_request`:
-  ```json
-  repeat_request(
-    request_id=probe_req_id,
-    modifications={
-      "headers": {
-        "Transfer-Encoding": "chunked",
-        "Content-Length": "4"
-      },
-      "body": "0\r\n\r\nG"
-    },
-    preserve_framing=True
-  )
-  ```
-- `preserve_framing=True` instructs the engine to transmit the exact raw bytes, preserving intentional header conflicts, chunk terminators, and trailing socket prefixes.
+- **Baseline:** the same request on a fresh connection, same path, no prefix. **Control:** the same prefix to a path that cannot exist. The probe must differ from both.
+- Timing alone is not proof. A 10–30 s stall can be a WAF, a slow origin, or a rate limiter. Require a second request whose response is provably shifted.
+- Use `verify_boolean_differential` on the follow-up response (status/body/canary) against baseline and control. Use `verify_timing_differential` only to corroborate a stall, with at least three baselines and a control, and discard it if the distributions overlap.
+- Prove connection reuse. If every request gets a new socket, the model is wrong. Check connection identity with `list_requests`/`view_request`, or drive a raw socket in the sandbox.
+- For capture, register a second principal (`register_principal`), replay the victim request (`replay_across_principals`), and show *their* cookie or Authorization in your response. A canary you control is not victim data.
+- For cache impact, omit the injected header and fetch from a second client; require `HIT`/`Age > 0`. A `MISS` with `Age: 0` is not poisoning.
 
-### 2. Deterministic Timing Differential Verification
-- When executing CL.TE or TE.CL timeout probes (e.g. backend waiting for missing chunk or missing bytes):
-  - Measure 3 baseline requests to determine mean latency ($\mu$) and jitter ($\sigma$).
-  - Dispatch the desync timing probe with `preserve_framing=True`.
-  - Validate with `verify_timing_differential(baseline_latencies=[...], sleep_latency=probe_latency, control_latency=control_latency)`.
+## Evidence to file
 
-### 3. Blackboard Primitive Recording
-- Record confirmed request framing discrepancies via `record_primitive(primitive_type="request_smuggling_socket", value="CL.TE", source_surface=route, description="Front-end/back-end framing discrepancy confirmed via differential timing")`.
+- Exact raw bytes of the probe: CRLF, chunk sizes, duplicate header order, h2 frame layout.
+- Exchange IDs for baseline, probe, and follow-up; the follow-up must show the shifted response.
+- For bypass: the direct 403 exchange plus a smuggled 200 with privileged content.
+- For capture: the victim principal, their request, and their secret in your response.
+- For RQP: two principals' responses swapped, with timestamps.
+- For cache: poisoned and clean fetches, cache headers, second IP or session.
+- The hop pair: edge product/version from `Server`/`Via`, origin `Server`, and proof of upstream connection reuse.
+- A `record_primitive` entry with the desync class and the exact prefix.
 
-## Testing Methodology
+## Dead ends
 
-1. **Map the proxy chain** — identify front-end (CDN, load balancer, WAF) and back-end (app server)
-2. **Probe CL.TE** — send a timing probe with mismatched chunked terminator; observe delay
-3. **Probe TE.CL** — send a timing probe with complete chunked body but Content-Length larger than the actual body; observe back-end timeout
-4. **Obfuscate TE header** — try each obfuscation variant (tab, extra space, duplicate, non-standard value)
-5. **Confirm with differential response** — send two rapid identical requests; if second gets an unexpected response, socket is poisoned
-6. **Attempt bypass exploit** — craft a smuggled `GET /admin` or restricted endpoint and observe if back-end accepts it
-7. **Attempt capture** — poison with a partial POST pointing to a reflective endpoint; wait for a follow-up request to fill the buffer
-8. **Test H2.CL/H2.TE** — repeat the same probes over HTTP/2 connections if the target supports HTTP/2
+- `Transfer-Encoding: xchunked`, tab or space before the value, duplicate TE on Cloudflare/Fastly/CloudFront/Akamai — normalised or rejected. Do not retry with more encodings.
+- Timeout-only detection. It is fingerprinted, blocked, and says nothing about exploitability.
+- H2.CL when the edge strips `content-length` or recomputes it from DATA length. Fingerprint first; do not assume.
+- Smuggling `GET /admin` when `/admin` is also denied at the origin. No differential, no finding.
+- End-to-end HTTP/2 to the origin: no h1 framing to disagree on. Still test h2 header injection, but not CL.TE.
+- Assuming a new connection per request. Most HTTP clients do this silently; you must prove reuse or the model collapses.
+- `Expect: 100-continue` on a hop that strips it and answers immediately — no desync, just a normal response.
 
-## Validation
+## Chain opportunities
 
-1. Show a timing differential of 10+ seconds on the CL.TE or TE.CL probe and explain the mechanism
-2. Demonstrate a bypass: smuggle a request to `/admin` and receive a 200 response where a direct request returns 403
-3. For capture: show a subsequent user's `Cookie` or `Authorization` header appearing in the response of a controlled endpoint
-4. Confirm with a unique marker string in the smuggled prefix to rule out timing noise
-5. Provide the exact raw bytes of the smuggled request
-
-## False Positives
-
-- General network latency or server-side processing delays unrelated to smuggling
-- Server consistently close connection after first request (no connection reuse, no socket sharing)
-- HTTP/2 with full end-to-end HTTP/2 to back-end (no HTTP/1.1 downgrade, no desync surface)
-- WAF or proxy that normalizes TE/CL headers before forwarding (removes the ambiguity)
-
-## Impact
-
-- Authentication and authorization bypass by smuggling requests past front-end access controls
-- Cross-user session hijacking by capturing requests containing session tokens
-- Cache poisoning affecting all users of a cached resource
-- Internal service access bypassing IP-based restrictions enforced at the front-end
-- XSS delivery via response queue poisoning in shared connection contexts
-
-## Pro Tips
-
-1. Use Burp Suite's HTTP Request Smuggler extension as a rapid scanner, but always confirm manually — false positives are common
-2. TE obfuscation is the most reliable path; `Transfer-Encoding: xchunked` works on many Apache/IIS back-ends
-3. Keep smuggled prefixes short during detection; use the minimal body to confirm desync before attempting capture attacks
-4. H2.CL is the most impactful modern variant — many CDNs translate HTTP/2 to HTTP/1.1 and derive `Content-Length` from the `content-length` regular header sent in the HTTP/2 request (not a pseudo-header — inject it as a normal header field)
-5. In capture attacks, set `Content-Length` in the smuggled prefix larger than your partial body by 50–100 bytes to catch a full auth header from the next user
-6. Test during low-traffic periods first to avoid affecting real users; always get explicit authorization for capture attempts
-7. If timing probes are inconsistent, pipeline two requests over the same connection and look for unexpected response swapping
-
-## Summary
-
-HTTP request smuggling is eliminated by enforcing consistent TE/CL interpretation at every hop in the proxy chain, preferring end-to-end HTTP/2, and having back-end servers reject or normalize ambiguous requests. At the proxy level, never forward TE headers that were not present in the original request, and treat conflicting CL + TE as a hard error.
+- `record_primitive(kind="desync", value="CL.0|0.CL|H2.CL|Expect", source_surface=...)` → cache poisoning (stored XSS site-wide), auth bypass, credential capture, response-queue XSS.
+- A desync plus a cache is the highest-impact chain: poison one cacheable path and every user gets attacker JavaScript. Load `cache_poisoning` for key analysis.
+- A desync plus a host-header reflection is a cache-poisoning amplifier; load `host_header`.
+- Use `synthesize_attack_chains` only after the follow-up request proves the shift; a raw stall is not a primitive.
+- If the only primitive is self-DoS, `reject_finding_candidate` and record coverage rather than filing.

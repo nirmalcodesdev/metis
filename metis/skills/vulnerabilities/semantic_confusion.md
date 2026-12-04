@@ -1,207 +1,112 @@
 ---
 name: semantic-confusion
-description: Cross-component semantic confusion testing for parser differentials, normalization mismatches, overloaded fields, lifecycle state drift, internal redirects, protocol translation, and validator-to-sink inconsistencies
+description: Decision tree over parser/normalization differentials - path, JSON keys, unicode, multi-byte charset, URL parsing - where checks and sinks disagree
 class: semantic_confusion
 tier: methodology
 display_name: Semantic Confusion & Parser Differential Techniques
 ---
 # Semantic Confusion
 
-Use this skill when two or more components consume the same attacker-influenced value. The central question is not merely whether input is validated, but whether every consumer assigns the same meaning to the value at the moment it makes a security decision.
+Two or more components consume the same attacker-influenced value, and at least one of them assigns a different meaning to it at the moment it makes a security decision. The unit of work is a **boundary**: `security_check(representation_A)` followed by `sink(transform(A))` where A and transform(A) are not equivalent. Test one representation axis at a time so every disagreement stays attributable to one boundary. Do not load this skill for pure ownership drift where every component resolves the name identically — use `infrastructure_lifecycle`; pair `browser_security` when the final consumer is a browser context.
 
-Typical chains cross a validator, router, proxy, framework, parser, filesystem, interpreter, cache, or browser. A value can be safe in one representation and dangerous after a later decode, normalization, fallback, or field mutation.
+## When this applies
 
-## Authorization and Safety Boundary
+- A security decision (auth, ACL, rate limit, WAF, content filter) is made on a *representation* — raw path, header, body bytes — before any decode/rewrite, and a different component consumes the value later.
+- Multi-tier stacks where two parsers coexist: CDN/proxy (Nginx, Envoy, Kong, Cloudflare, Apigee) in front of an app framework (Spring, Express, Django, PHP, ASP.NET) and downstream services.
+- A request succeeds with encodings the app "should not" accept: double-encoded segments, `//`, dot segments, `;` params, weird headers.
+- Upload/import/export features where a detector and a consumer see the same file differently (MIME sniff vs parser, filename vs stored key).
+- Any chain where validation and consumption happen in different code paths: auth middleware vs controller, edge check vs internal dispatch, client router vs API request construction.
 
-- Run active differentials only against explicit authorized targets. Preserve destination allowlists and set request, rate, body, response, timeout, and retry ceilings.
-- Perform malformed framing, delayed-body, oversized-input, crash, or resource-exhaustion cases only in a restartable isolated lab with health monitoring.
-- Use synthetic canaries, reversible actions, non-secret protected resources, or a constant per-test callback identifier. Never place target-derived secrets in an OAST label/body.
-- Change one representation axis at a time so the security-relevant disagreement remains attributable to a specific boundary.
-- Pair `browser_security` when the final consumer is a browser context, worker, cache, or navigation state machine.
-- Do not load this skill for pure ownership drift where every component resolves and interprets the name consistently; use `infrastructure_lifecycle` unless a representation, alias, identity, or resolution-result mismatch is present.
+## Mature-program reality
 
-## Core Model
+Fixed: naive `%2e%2e%2f` in query params on single-framework stacks, blanket `text/plain` JSON coercion, case-only path tricks, WAF-only deployments where the app also rejects.
 
-Build a transformation graph before spraying payloads:
+Still breaking 2024-2026:
 
-```text
-raw bytes
-  -> transport parser
-  -> proxy / middleware representation
-  -> authorization or validation decision
-  -> rewrite / decode / normalization
-  -> internal redirect or dispatch
-  -> final sink interpretation
-```
+- **Path differential between edge and origin**: `//admin`, `/./admin`, `/admin;`, `/admin..;/`, `%2f` once vs twice, trailing dot/slash, backslash. Spring/Tomcat matrix params (`;jsessionid=`) vs Nginx normalized-match; Express decode-before-match vs Python decode-after-match; Jetty ambiguity fixes that changed behavior per version. The auth check runs on one path, the handler dispatches on another.
+- **Prefix allowlists on strings**: `startsWith("/public")` passes `/publicization/../admin` and `/public../admin`; segment-aware comparison would reject. Still extremely common in custom auth code.
+- **JSON key confusion**: duplicate keys with first-wins vs last-wins consumers (auth reads `role` as string, business logic reads it as object); unicode-escaped keys (`"\u0072ole"`) matching after parse but invisible to raw-byte WAF rules; key type juggling (`"id": "1"` vs `"id": 1` vs `"id": [1]` hitting different ORM paths).
+- **Unicode normalization drift**: NFC/NFD reordering, case folding differences (Turkish İ, sharp s), .NET best-fit mapping (™→TM, æ→ae) converting a blocked string into an allowed one after validation, replacement-character collapse turning a rejected code point into a delimiter later.
+- **Multi-byte charset conversion**: declared charset (GBK, Big5, IBM037, UTF-16) that the WAF cannot decode but the app can — a multibyte lead byte eating a quote or backslash (classic 0x5c) escapes validation while reaching the sink intact.
+- **URL parsing differentials**: `https://trusted.com@evil.com`, backslash after scheme, fragment truncation, numeric/radix IP forms, IDNA/punycode and trailing-dot hosts — the validator's host differs from the fetcher's.
+- **Header/frame differentials**: duplicate headers joined differently (auth sees first, router last), HTTP/2→1.1 translation losing or reordering pseudo-headers, `Content-Length` vs `Transfer-Encoding` disagreement (lab-only).
+- **Lifecycle carryover**: fields copied into internal redirects, subrequests, retries, or background jobs that no longer pass through the validating layer.
 
-For every edge, record:
+## Fingerprint first
 
-- exact input representation: bytes, string, URL, path, header list, object, or structured field
-- owning component and implementation/version
-- transformation performed, including error and fallback behavior
-- security decision made before or after the transformation
-- whether the original and transformed values remain available simultaneously
-- whether a field changes semantic type, such as filename to URL or MIME type to handler
+Six shape probes against one protected route read the whole stack. Send with `repeat_request` (preserve original framing) and diff via `list_requests`:
 
-The highest-signal condition is `security_check(value_A)` followed by `sink(transform(value_A))` where the checked and consumed representations are not equivalent.
+1. `GET /admin` — baseline (expect 403).
+2. `GET //admin` and `GET /./admin` — proxy/app path-normalization split.
+3. `GET /admin;` — matrix-param handling (Spring/Tomcat family marker).
+4. `GET /%2fadmin` vs `GET /%252fadmin` — decode pass count.
+5. `GET /ADmin` and `GET /admin..;/` — case folding + segment handling.
+6. Same request with `X-Forwarded-For`/`X-Original-URL` — trusted-header model.
 
-## High-Value Confusion Classes
+A uniform 403/404 across all six → path branch is likely dead; any divergent status, distinct 404 body shape, framework banner, or redirect marks a component boundary and selects the branch. One extra body probe (`Content-Type: application/json` with a duplicated key, `POST` with a charset-declared body) fingerprints the JSON/charset parsers at the same time.
 
-### Parser Differentials
+## Test ladder
 
-- Compare browser, framework, proxy, library, and backend parsing of the exact same bytes.
-- Test duplicate and comma-joined fields, first-match vs last-match behavior, invalid-token recovery, comments, quoting, and empty members.
-- Include structured formats and metadata: URL, MIME, JSON, multipart, XML, cookies, forwarded headers, and serialized objects.
-- Treat leniency as a security feature only when every downstream consumer is equally lenient in the same way.
+A decision tree over where confusion actually bites. Descend only along branches your fingerprint opened.
 
-### Normalization and Canonicalization Drift
+### Branch A — path confusion (most common, cheapest)
 
-- Map percent-decoding count, Unicode conversion, slash/backslash handling, dot-segment removal, case folding, IDNA, numeric IP conversion, and filesystem cleanup.
-- Compare string-prefix checks with segment-aware or origin-aware comparisons.
-- Test malformed Unicode and replacement behavior; a rejected code point may become an allowed delimiter or wildcard later.
-- Test path, query, and fragment separately. Browsers and routers commonly transform each source differently.
+**Probe**: ranked variants against the protected route, one axis per request: dot segments (`/public/../admin`), double-encoding (`/%252e%252e/admin`), mixed encoding (`/%2e%2e/admin`), `//admin`, `/./admin`, `;` insertion (`/admin;x=/`, `/;admin`), backslash (`/admin\`), trailing junk (`/admin..;/`, `/admin.`), absolute-form proxy request (`GET http://origin/admin HTTP/1.1`), and prefix-collision (`/publicization/../admin` for `startsWith` checks). **Oracle**: status/body differs from baseline in the direction of access (200, 30x, different error). **Proves**: the auth check and the router see different paths — record both representations. Attribute the split by replaying through direct-origin access if discoverable (`discover_origin_ip`) vs CDN edge.
 
-### Field and Type Overloading
+### Branch B — JSON key confusion
 
-- Identify shared fields reused for different concepts: path vs URL, content type vs handler, display name vs executable name, route vs filesystem location.
-- Trace every writer and reader of the field across the complete lifecycle.
-- Look for implicit fallback: when the intended field is empty, another field becomes authoritative.
-- Exercise fields after errors, rewrites, subrequests, retries, internal redirects, and protocol upgrades/downgrades.
+**Probe**: for the exact payload the consumer accepts, send with `repeat_request` `transmute_zone: "json"`: duplicated keys with different values (`{"role":"user",...,"role":"admin"}` in both orders), unicode-escaped keys (`{"\u0072ole":"admin"}`), nested-vs-flat duplicates, type variants for IDs (`1` vs `"1"` vs `[1]`), and very large numbers/precision loss. **Oracle**: the security decision (authz, role check) applies to one value while the executed behavior reflects the other. **Proves**: two JSON parsers — or one parser plus a raw-byte inspector — disagreeing.
 
-### Lifecycle and State Drift
+### Branch C — unicode normalization
 
-- Trigger error paths that should terminate processing and verify that later phases actually stop.
-- Look for stale metadata copied into a new request, subrequest, background job, cache entry, or retry.
-- Compare direct external access with internal dispatch. Edge controls may inspect the public URL while an internal resolver opens a different path or invokes a different handler.
-- Test order-dependent behavior: validation before rewrite, auth before route normalization, or content classification before processing.
+**Probe**: NFC vs NFD forms of characters in path segments and JSON keys (`\u00c5` vs `A\u030a`), full-width variants (`／admin`, `ｅｘｅｃ`), best-fit candidates where .NET/Windows is likely (™→TM, ß→ss, æ→ae), Turkish dotless-İ case tricks against lowercased comparisons. **Oracle**: the blocked string is rejected pre-normalization but the post-normalization form collides with a protected or executable name. **Proves**: a normalization pass between check and sink. Always replay the *normalized* value directly — if it also works, the finding is plain unauthorized access, not confusion.
 
-### Boundary Translation
+### Branch D — multi-byte / charset
 
-- Map HTTP/2 to HTTP/1 translation, proxy to application rewriting, URL to filesystem resolution, upload detector to content consumer, and client router to API request construction.
-- In a restartable lab and only when supported by evidence, vary framing, bounded delays/body sizes, content type, pseudo-headers, and method conversion. Check target health after resource-sensitive cases.
-- Do not assume a WAF or authorization sidecar sees the full body or final normalized request.
+**Probe**: declare an alternate charset on a body (`repeat_request` `charset: "ibm037"` or `"utf-16"`) keeping content identical in meaning; inject multibyte sequences whose trailing byte is `0x5c` (GBK/Big5) before quotes/backslashes in JSON and SQL-adjacent fields. **Oracle**: the WAF/validator (byte-oriented) passes what the app (charset-decoding) reads as a different string. **Proves**: charset conversion between check and sink. Verify the app actually honors the declared charset — a response echoing your bytes unchanged means no conversion happened.
 
-### Namespace and Resolution Fallback
+### Branch E — URL parsing differentials (SSRF/redirect-facing)
 
-- Identify names resolved across multiple scopes: local path, environment `PATH`, cache, private registry, public registry, plugin directory, template search path, or autoloader.
-- Record lookup order and what happens when the intended entry is missing.
-- Compare protected package/module names with exposed command, binary, handler, or alias names. For npm, a scoped package can expose an unscoped `bin` name, so the protected package name and invoked executable may differ.
-- Treat automatic remote fallback or search-path fallback as an execution boundary.
-- Load `npx_confusion` when `npx` or `npm exec` may reinterpret a missing executable as a public package spec.
+**Probe**: wherever a URL enters validation before being fetched (webhooks, importers, avatar fetch, SSO redirects): userinfo (`https://trusted.com@evil.com`), backslash (`https://trusted.com\@evil.com`), fragment (`https://evil.com#@trusted.com`), radix IP (`0x7f.1`, `2130706433`), trailing dot (`trusted.com.`), IDNA/punycode homoglyphs, and `url.parse`-vs-WHATWG splits (empty-host `https:///evil.com`). **Oracle**: validation passes AND the outgoing request (or redirect) lands on your `configure_callback_endpoint` host — `check_callback_hits` is the proof. **Proves**: validator and fetcher parsed different hosts.
 
-## Reconnaissance
+### Branch F — headers, framing, lifecycle
 
-### Black-Box Mapping
+**Probe**: duplicate headers with different values (`X-Forwarded-For`, `Host`, `Authorization` copies) with `preserve_framing`; CL/TE disagreement probes only in a restartable lab with health checks; error-path replay where a validation failure triggers an internal redirect/retry that skips the middleware. **Oracle**: the control saw one value, the handler used another; or an error path reached a privileged handler. **Proves**: transport/lifecycle confusion.
 
-1. Capture a clean baseline with raw request and response bytes.
-2. Change one representation axis at a time: encoding depth, delimiter, duplicate, separator, method, protocol, body framing, or Unicode form.
-3. Diff status, headers, body digest/length, timing, redirects, cache state, and out-of-band callbacks.
-4. Replay through different paths: direct origin vs CDN, HTTP/1.1 vs HTTP/2, public route vs alternate host, synchronous vs background processing.
-5. Cluster responses by behavior before escalating. Small differentials reveal component boundaries.
+**Stop rules**: single-parser stack with no edge proxy and uniform rejection across all fingerprints → stop; the remaining budget goes to other classes. Any branch where the app rejects the *normalized* variant too → the "bypass" is only visible in logs — dead.
 
-### Source-Aware Mapping
+## Verification discipline
 
-- Find every read and write of shared request/context fields, not just the obvious sink.
-- Trace route matching, auth middleware, rewrites, internal redirects, handler selection, and response generation in execution order.
-- Inventory decode/parse/normalize calls and note whether return values or errors are ignored.
-- Search for compatibility fallbacks, legacy aliases, permissive recovery, default handlers, and search-path iteration.
-- Inspect packaging and deployment defaults; distro configuration, enabled modules, plugins, and symlinks often determine reachability.
+- Pair every differential: `verify_boolean_differential(baseline_request_id, true_request_id, false_request_id)` where true = protected resource via confused representation, false = same request rejected/unauthenticated. It strips nonces/tokens/timestamps automatically.
+- Attribute both interpretations: name which component saw which representation (from fingerprint banners, 404 body shapes, behavior deltas, or direct-origin replay). An unattributed differential is not a finding.
+- One axis per request; re-run the exploit variant and the control at least twice — parser behavior can be cache/state dependent.
+- Use `verify_canary_or_math` for canary attribution on callback-based proofs; never put target-derived secrets in callback labels.
+- Malformed framing, oversized bodies, and smuggling-adjacent probes run only in a restartable lab with health monitoring and ceilings; stop at the first health regression.
+- Before filing: replay the normalized/simplified variant — if it works directly, file plain unauthorized access instead; confusion findings require the two-representation story.
 
-## Differential Test Matrix
+## Evidence to file
 
-Build a bounded matrix from relevant axes instead of blindly combining everything:
+- Exact bytes supplied (request IDs via `view_request`), the representation the control saw, and the representation the sink consumed — all three.
+- The transformation event that created the difference (decode pass, normalization, charset conversion, duplicate-header join, internal redirect) with the component attribution evidence.
+- Paired control and exploit results, repeated runs; status/body/behavior diff table.
+- Version/protocol/config prerequisites (HTTP/2 vs 1.1, direct-origin path, specific framework fingerprints observed).
+- A minimal impact proof independent of unrelated undefined behavior — protected resource read, canary callback hit with `check_callback_hits`, or state change.
 
-| Axis | Representative variants |
-|---|---|
-| Encoding | raw, once encoded, twice encoded, mixed case, malformed Unicode |
-| Structure | duplicate, comma-joined, empty member, quoted, comment-like suffix |
-| Path | `/`, `\\`, `//`, dot segments, absolute, sibling-prefix collision |
-| URL | userinfo, numeric IP, alternate IP radix, trailing dot, fragment/query split |
-| Transport | HTTP/1.1, HTTP/2, chunked/fixed body, delayed DATA, oversized body |
-| Lifecycle | normal, error, retry, internal redirect, cache hit, background worker |
-| Consumer | edge, application, library, filesystem, interpreter, browser |
+## Dead ends
 
-Select axes supported by evidence from the target. Record which component saw which representation.
+- Error-message differences with identical final authorization and sink behavior — informational at best.
+- WAF bypasses where the application itself rejects identically; the app is the sink, not the WAF.
+- Normalization differences visible only in logs, or in a `Location` header the browser will never follow.
+- Unicode tricks that do not survive to the sink (the sink sees the same string the validator saw).
+- Double-decoding payloads against frameworks that decode exactly once (modern Express/Django paths) — probe once with the fingerprint, then stop.
+- Cookie-parsing differentials without a demonstrable auth decision on the disagreeing representation.
 
-### Repeatable Harnesses
+## Chain opportunities
 
-- For two local parsers, canonicalizers, or validator/consumer functions, load `hypothesis` and express the expected relationship as a property. Bound sizes/examples and keep the minimized disagreement as a regression test.
-- For an ordered HTTP flow with cookies, redirects, captured values, and assertions, load `hurl` and encode vulnerable, fixed, and negative-control environments using the same request chain.
-- Use raw-byte or protocol-specific harnesses when a high-level HTTP client would normalize the ambiguity away.
-- Separate input generation from transport. Generators that are safe against pure local functions become active fuzzers when connected to a live target.
-
-## Chaining Strategy
-
-Treat the first differential as a primitive, then ask what authority the later consumer has:
-
-- auth or ACL bypass -> protected route or file
-- path/URL confusion -> source disclosure, SSRF, local socket, or unintended handler
-- detector/consumer mismatch -> active upload processing or inline browser execution
-- internal redirect state carryover -> handler selection or policy bypass
-- search-path or namespace fallback -> attacker-controlled code resolution
-- browser/router decode -> client-side path traversal, CSRF-like action, SSRF, or XSS sink
-
-Enumerate existing local gadgets only after the primitive is proven. Prefer generic classes such as interpreters, template engines, debug tools, package scripts, local sockets, and autoload paths over a vendor-specific file list.
-
-## Autonomous Metis Tool Orchestration for Semantic Confusion
-
-Testing parser differentials and semantic translation requires precision tooling to prevent the test runner itself from normalizing payloads:
-
-### 1. Zonal Transmutation & Encoding Mismatches
-- Use `repeat_request(request_id, modifications={"transmute_zone": "multipart"})` or `{"transmute_zone": "json"}` to test how front-end WAFs and back-end frameworks parse different body envelopes for the exact same parameters.
-- Test character set confusion using `repeat_request(request_id, modifications={"charset": "utf-16"})` or `{"charset": "ibm037"}`.
-
-### 2. Preserving Exact Framing via `preserve_framing`
-- When testing boundary translation, HTTP/2 to HTTP/1 downgrade, or duplicate headers:
-  - Always set `preserve_framing=True` on `repeat_request` to ensure Caido transmits raw byte sequences without library-level header normalization.
-
-### 3. Differential Normalization & Oracle Verification
-- Validate behavioral divergence across components using `verify_boolean_differential(baseline_request_id=base_id, true_request_id=candidate_id, false_request_id=falsy_id)` (which automatically strips runtime nonces, CSRF tokens, and timestamps).
-- Record confirmed parser differentials via `record_primitive(primitive_type="semantic_parser_differential", value=discrepancy_summary, source_surface=path, description="Gateway-vs-origin parsing discrepancy confirmed")` and evaluate multi-step impact using `synthesize_attack_chains()`.
-
-## Testing Methodology
-
-1. **Define the invariant** - State what all components are expected to agree on: origin, path, type, handler, identity, length, or package name.
-2. **Draw the graph** - List consumers and transformations in real execution order.
-3. **Locate early decisions** - Mark validation, auth, WAF, cache, and routing checks.
-4. **Locate late meaning changes** - Mark decodes, rewrites, fallback, internal dispatch, and sink parsing.
-5. **Build a focused matrix** - Exercise only transformations supported by the stack.
-6. **Isolate the disagreement** - Produce paired inputs that differ at one boundary and explain both interpretations.
-7. **Prove the primitive safely** - Use a synthetic protected canary, reversible marker, constant callback identifier, or no-op handler whose behavior and side effects are understood.
-8. **Escalate by capability** - Track Read -> influence -> write -> dispatch -> execute transitions with evidence and prerequisites for every edge.
-9. **Cross-check versions/configurations** - Reproduce on a fixed version or hardened configuration when possible.
-
-## Validation
-
-A valid confusion finding should include:
-
-1. the exact bytes or structured input supplied
-2. the representation observed by the security control
-3. the different representation observed by the final consumer
-4. the transformation or lifecycle event that created the difference
-5. paired control and exploit results across repeat runs
-6. version, protocol, configuration, and interaction prerequisites
-7. a minimal impact proof that does not depend on unrelated undefined behavior
-
-## False Positives
-
-- Different error messages with identical final authorization and sink behavior
-- A parser accepts odd syntax but downstream consumers preserve the same safe meaning
-- A normalization difference visible only in logs, with no security decision between representations
-- WAF bypass where the application itself rejects the request identically
-- Version-specific behavior claimed as universal without testing the relevant deployment
-- A search-path candidate that is attacker-named but cannot be created, claimed, loaded, or executed
-
-## Pro Tips
-
-1. Begin with relationships and shared state, not endpoint payload lists.
-2. Preserve raw traffic; high-level clients often normalize away the exploit before sending it.
-3. Error paths are alternate lifecycles. Verify which fields survive and which phases still execute.
-4. Compare direct and internal access separately; ingress policy rarely governs framework file IO or handler dispatch.
-5. When a prefix allowlist is used, test a sibling sharing the prefix and verify with a segment-aware comparison.
-6. Distinguish presence, reachability, and impact. Each needs separate evidence.
-7. Generalize a finding by naming the disagreement class, not by copying its final payload.
-
-## Summary
-
-Semantic confusion exists when a security decision and a privileged consumer disagree about the meaning of the same attacker-influenced data. Model the entire transformation lifecycle, isolate one disagreement at a time, and prove both interpretations. The reusable unit is the boundary and its invariant—not a CVE-specific string.
+- `semantic_parser_differential` (record with `record_primitive(primitive_type="semantic_parser_differential", ...)`) → auth bypass → protected route/file access (`evaluate_differential_access` to map what the confused representation unlocks).
+- Path/URL confusion → SSRF via the fetcher's interpretation — chain `configure_callback_endpoint` hits into internal-service access, then metadata/credential capture.
+- Detector/consumer mismatch on uploads → active file processing (SSRF via preview/render) or inline browser execution — pair with `browser_security`.
+- JSON key confusion → role/permission flip or mass-assignment-adjacent writes; chain into `replay_across_principals` sweeps.
+- Unicode/multi-byte confusion → SQL/command-injection-adjacent sinks where escaping is applied pre-conversion.
+- Search-path/namespace fallback (missing executable reinterpreted as a public package spec) → attacker-controlled code resolution — load `npx_confusion` when `npx`/`npm exec` is in play.
+- Any proven differential → `synthesize_attack_chains()` to enumerate local gadgets (interpreters, template engines, debug endpoints, autoload paths) the confused representation can reach.

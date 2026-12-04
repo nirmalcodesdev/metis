@@ -1,6 +1,6 @@
 ---
 name: insecure-file-uploads
-description: File upload security testing covering extension bypass, content-type manipulation, and path traversal
+description: File-upload testing for presigned-policy gaps, served-content execution, key traversal, and processing-pipeline abuse
 class: insecure_file_uploads
 tier: conditional
 display_name: Insecure File Uploads (Unrestricted Upload, Content-Type Confusion)
@@ -21,249 +21,95 @@ triggers:
 - dropzone
 closure: upload handling validates content, extension, storage location, and serving headers on every path, or code or layout execution is proven
 ---
-# Insecure File Uploads
+# Insecure File Uploads (Unrestricted Upload, Content-Type Confusion)
 
-Upload surfaces are high risk: server-side execution (RCE), stored XSS, malware distribution, storage takeover, and DoS. Modern stacks mix direct-to-cloud uploads, background processors, and CDNs—authorization and validation must hold across every step.
+## When this applies
 
-## Attack Surface
+- The application accepts a file and later serves it back: avatar, attachment, document, media, import, template, export.
+- Uploads go direct to object storage via a presigned URL or multipart session, with the app only receiving a key or an `uploadId` afterwards.
+- A background consumer parses the file: thumbnailer, PDF renderer, office converter, OCR, AV, EXIF extractor, archive unpacker.
+- The served asset lives on a different hostname than the app (`cdn.`, `assets.`, `files.`, a bucket endpoint) and is rendered inline in a browser.
+- Filenames, keys, or `Content-Type` are influenced by the client at any stage — presign request, PUT, or finalize callback.
+- Bulk import accepts archives (zip/tar) or spreadsheets that are expanded server-side.
 
-- Web/mobile/API uploads, direct-to-cloud (S3/GCS/Azure) presigned flows, resumable/multipart protocols (tus, S3 MPU)
-- Image/document/media pipelines (ImageMagick/GraphicsMagick, Ghostscript, ExifTool, PDF engines, office converters)
-- Admin/bulk importers, archive uploads (zip/tar), report/template uploads, rich text with attachments
-- Serving paths: app directly, object storage, CDN, email attachments, previews/thumbnails
+## Mature-program reality
 
-## Reconnaissance
+Extension blacklists and `shell.php.jpg` are dead. Uploads on a mature target are direct-to-S3/GCS/Azure with server-issued presigned policies, an AV/CDR stage, and a CDN. The bug moved to four places:
 
-### Surface Map
+1. **The presigned policy is under-specified.** The client still controls `key`, `Content-Type`, `Content-Disposition`, `acl`, `cache-control`, or `success_action_redirect`, and the policy conditions do not pin them. Result: HTML or SVG uploaded under a key the CDN serves inline, or an object written into another tenant's prefix.
+2. **The serving path is the vulnerability, not the upload.** The file is inert at rest. It becomes an attack when the asset host returns `Content-Type: image/svg+xml` or `text/html` with no `Content-Disposition: attachment` and no `X-Content-Type-Options: nosniff`. Stored XSS on the asset origin is the most common payout here.
+3. **The consumer trusts the file more than the uploader did.** The validator inspects magic bytes; the thumbnailer parses the full SVG, the PDF engine follows an external stream, the office previewer fetches a remote template. Detector and consumer disagree, and the consumer has network access.
+4. **The key is mutable after validation.** Upload a clean file, let it pass the scan, then overwrite the same key with active content — or read it before the scanner finishes. Both are TOCTOU on storage.
 
-- Endpoints/fields: upload, file, avatar, image, attachment, import, media, document, template
-- Direct-to-cloud params: key, bucket, acl, Content-Type, Content-Disposition, x-amz-meta-*, cache-control
-- Resumable APIs: create/init → upload/chunk → complete/finalize; check if metadata/headers can be altered late
-- Background processors: thumbnails, PDF→image, virus scan queues; identify timing and status transitions
+The classic RCE paths (ImageMagick delegates, Ghostscript `%pipe%`, `.htaccess`/`.user.ini`) still exist but are rare on modern managed runtimes. Test them once against a self-hosted target; do not grind them against a serverless stack.
 
-### Capability Probes
+## Fingerprint first
 
-- Small probe files of each claimed type; diff resulting Content-Type, Content-Disposition, and X-Content-Type-Options on download
-- Magic bytes vs extension: JPEG/GIF/PNG headers; mismatches reveal reliance on extension or MIME sniffing
-- SVG/HTML probe: do they render inline (text/html or image/svg+xml) or download (attachment)?
-- Archive probe: simple zip with nested path traversal entries and symlinks to detect extraction rules
+Upload the smallest valid file of each type the app claims to accept — a 1×1 PNG, a 3-line PDF, an SVG with a comment, a plain text file — then fetch each back and read the response headers. This single pass answers most of the class:
 
-## Detection Channels
+- `Content-Type`: server-set from the stored metadata, or reflected from the upload? `image/svg+xml` and `text/html` are the two that matter.
+- `Content-Disposition`: `attachment` (safe) or `inline`/absent (renderable)?
+- `X-Content-Type-Options: nosniff`: present on the asset host, or only on the app host?
+- `Content-Security-Policy` on the asset host: does it block inline script, and is it `sandbox`?
+- The asset hostname and its cookie scope: is it `files.example.com` under `.example.com`, so a script there reads parent-domain cookies?
 
-### Server Execution
+Then capture the presign response once. If it contains a policy document, read the conditions: which fields are pinned, and which are `["starts-with", "$key", "users/123/"]`. That is the whole attack surface in one JSON blob.
 
-- Web shell execution (language dependent), config/handler uploads (.htaccess, .user.ini, web.config) enabling execution
-- Interpreter-side template/script evaluation during conversion (ImageMagick/Ghostscript/ExifTool)
+## Test ladder
 
-### Client Execution
+**Rung 1 — serving-header audit.** Upload benign files, fetch them, record headers and host. Oracle: inline SVG/HTML on a host with no `nosniff`. Proves the precondition for stored XSS without any payload. If every type comes back `attachment` + `nosniff` + `sandbox`, stop this branch.
 
-- Stored XSS via SVG/HTML/JS if served inline without correct headers; PDF JavaScript; office macros in previewers
+**Rung 2 — presigned policy tampering.** Replay the PUT with one changed field at a time: `Content-Type: text/html`, `Content-Disposition: inline`, `acl: public-read`, `cache-control`. Oracle: `204`/`200` from the bucket instead of `403 SignatureDoesNotMatch` or `AccessDenied`. Proves the policy does not pin the field. This is the cheapest high-value probe on cloud-native targets.
 
-### Header and Render
+**Rung 3 — key traversal and cross-tenant write.** Change the key to `users/<victim_id>/avatar.png`, `../other/`, an absolute path, or a key you observed for `user_b`. Oracle: the object lands outside your prefix, or `user_b`'s asset changes. Proves missing prefix enforcement. Test with a second principal so the impact is an actual cross-tenant write, not a guess.
 
-- Missing X-Content-Type-Options: nosniff enabling browser sniff to script
-- Content-Type reflection from upload vs server-set; Content-Disposition: inline vs attachment
+**Rung 4 — active content on the asset origin.** Upload `<svg xmlns="http://www.w3.org/2000/svg" onload="alert(document.domain)">`, and an HTML file with a script. Fetch in the browser context and check the origin, cookie access, and whether the response executes. Oracle: script runs on `files.example.com` and can read a `.example.com` cookie. Proves stored XSS. If CSP sandboxes it, the finding drops to content spoofing.
 
-### Process Side Effects
+**Rung 5 — detector vs consumer.** Build a polyglot that satisfies the validator and the consumer differently: `GIF89a` header followed by HTML; a PDF with a JavaScript action; an SVG with an external `<image href>`; a JPEG with an oversized EXIF block. Oracle: the consumer acts on the part the validator ignored — a callback, a rendered page, a parsed script. Proves two parsers disagree. This is the technique that survives a mature upload filter.
 
-- AV/CDR race or absence; background job status allows access before scan completes; password-protected archives bypass scanning
+**Rung 6 — filename and header injection.** Put `"`, `;`, CRLF, Unicode, or `..` in the filename. Oracle: the `Content-Disposition` header on download contains your injected bytes, or the stored filename differs from the served one. Proves header injection or a sanitizer gap; can escalate to response splitting on old stacks.
 
-## Core Payloads
+**Rung 7 — archive extraction.** Upload a zip with `../../canary.txt`, a symlink to `/etc/passwd`, and a nested zip. Oracle: the canary path is written outside the extraction directory, or the symlink target is readable through the app. Proves Zip Slip. Use a path you can read back; never write to a system location.
 
-### Web Shells and Configs
+**Rung 8 — processing sink callback.** SVG `<image href="http://<oast>/x">`, an HTML-to-PDF `<iframe src>`, an office document with a remote template, a PDF with an external stream. Oracle: a callback hit from the renderer's egress. Proves the consumer fetches attacker-controlled URLs, which is SSRF with a file as the delivery vehicle.
 
-- PHP: GIF polyglot (starts with GIF89a) followed by `<?php echo 1; ?>`; place where PHP is executed
-- .htaccess to map extensions to code (AddType/AddHandler); .user.ini (auto_prepend/append_file) for PHP-FPM
-- ASP/JSP equivalents where supported; IIS web.config to enable script execution
+**Rung 9 — scan-window race.** Upload active content and immediately loop a GET on the asset URL for a few seconds; separately, upload a clean file, wait for the scan to pass, then overwrite the same key. Oracle: the payload is served before quarantine, or after a clean verdict. Proves the scanner is advisory, not gating.
 
-### Stored XSS
+## Verification discipline
 
-- SVG with onload/onerror handlers served as image/svg+xml or text/html
-- HTML file with script when served as text/html or sniffed due to missing nosniff
+- A file that is accepted but never served is not a finding. Prove the serving path, the headers, and the browser context.
+- For stored XSS, the control is the same payload served with `Content-Disposition: attachment`: it must not execute. Without that control you may be looking at your own browser's behaviour.
+- For cross-tenant writes, use two principals and show the victim's read after the attacker's write.
+- For pipeline SSRF, the control is the same file with the external reference removed: no callback. The callback must come from the target's egress, not your browser.
+- For archive traversal, prove the write with a canary you can read back through the app; do not rely on an error message.
+- Never upload a functional web shell, malware, or a payload that persists. A one-line proof of execution (a DNS callback or an arithmetic result) is sufficient and keeps the report inside scope.
 
-### MIME Magic Polyglots
+## Evidence to file
 
-- Double extensions: avatar.jpg.php, report.pdf.html; mixed casing: .pHp, .PhAr
-- Magic-byte spoofing: valid JPEG header then embedded script; verify server uses content inspection, not extensions alone
-- Detector/consumer differential: make the upload validator and the later parser disagree about type, structure, or validity
-- Probe detector scan windows, recursion/nesting limits, maximum bytes inspected, invalid-syntax recovery, and version-specific magic databases
+- Upload exchange, presign exchange, and the fetch exchange IDs.
+- The exact response headers from the asset host, verbatim.
+- The key or filename used, and the key or filename the server stored.
+- For XSS: the executed payload, the origin, and the cookie or DOM read it achieved.
+- For policy bypass: the presign policy JSON and the tampered PUT that the bucket accepted.
+- For pipeline SSRF: the callback hit with timestamp and source, plus the file that triggered it.
+- For traversal: the canary path and the read-back proving it landed outside the intended directory.
 
-### Archive Attacks
+## Dead ends
 
-- Zip Slip: entries with `../../` to escape extraction dir; symlink-in-zip pointing outside target; nested zips
-- Zip bomb: extreme compression ratios to exhaust resources in processors
+- `.php`, `.jsp`, `.aspx` uploads against object storage or a managed runtime: nothing executes.
+- `shell.php.jpg`, double extensions, and mixed case against a framework that validates content: dead since the 2010s.
+- ImageMagick `msl:`/`ephemeral:` and Ghostscript `%pipe%` on a host with a modern `policy.xml`: usually blocked; one probe, then stop.
+- Client-side MIME checks, `accept=` attributes, and JS extension filters: not a control, not a finding.
+- SVG upload that is served as `attachment` with `nosniff`: no execution, no report.
+- "Upload accepted" as a standalone finding: triagers want the sink.
+- Zip bombs and resource exhaustion: usually out of scope and ethically risky; do not run them on production.
 
-### Toolchain Exploits
+## Chain opportunities
 
-- ImageMagick/GraphicsMagick legacy vectors (policy.xml may mitigate): crafted SVG/PS/EPS invoking external commands or reading files
-- Ghostscript in PDF/PS with file operators (%pipe%)
-- ExifTool metadata parsing bugs; overly large or crafted EXIF/IPTC/XMP fields
+- `upload_inline_render` — active content served from a trusted asset host; chains into `xss` (cookie theft on the parent domain), `csrf` (same-site requests from the asset origin), and `account_takeover`.
+- `presign_policy_gap` — client-controlled key or headers; chains into cross-tenant overwrite (`idor`), cache poisoning, and `information_disclosure`.
+- `renderer_fetch` — the consumer retrieves attacker URLs; chains into `ssrf` and, through it, cloud metadata.
+- `archive_traversal` — write outside the extraction root; chains into config overwrite, `rce` on self-hosted stacks, and denial of service.
+- `scan_bypass` — content served before or after the AV verdict; chains into malware distribution and stored XSS at scale.
 
-### Cloud Storage Vectors
-
-- S3/GCS presigned uploads: attacker controls Content-Type/Disposition; set text/html or image/svg+xml and inline rendering
-- Public-read ACL or permissive bucket policies expose uploads broadly
-- Object key injection via user-controlled path prefixes
-- Signed URL reuse and stale URLs; serving directly from bucket without attachment + nosniff headers
-
-## Advanced Techniques
-
-### Resumable Multipart
-
-- Change metadata between init and complete (e.g., swap Content-Type/Disposition at finalize)
-- Upload benign chunks, then swap last chunk or complete with different source
-
-### Filename and Path
-
-- Unicode homoglyphs, trailing dots/spaces, device names, reserved characters to bypass validators
-- Null-byte truncation on legacy stacks; overlong paths; case-insensitive collisions overwriting existing files
-
-### Processing Races
-
-- Request file immediately after upload but before AV/CDR completes
-- Trigger heavy conversions (large images, deep PDFs) to widen race windows
-
-### Metadata Abuse
-
-- Oversized EXIF/XMP/IPTC blocks to trigger parser flaws
-- Payloads in document properties of Office/PDF rendered by previewers
-
-### Header Manipulation
-
-- Force inline rendering with Content-Type + inline Content-Disposition
-- Cache poisoning via CDN with keys missing Vary on Content-Type/Disposition
-
-## Bypass Techniques
-
-### Validation Gaps
-
-- Client-side only checks; relying on JS/MIME provided by browser
-- Trusting multipart boundary part headers blindly
-- Extension allowlists without server-side content inspection
-- One parser validates metadata or leading bytes while another parser processes the full file
-- Type-detection wrappers assumed identical even when they bundle different library/database versions
-
-### Evasion Tricks
-
-- Double extensions, mixed case, hidden dotfiles, extra dots (file..png), long paths with allowed suffix
-- Multipart name vs filename vs path discrepancies; duplicate parameters and late parameter precedence
-
-## Special Contexts
-
-### Rich Text Editors
-
-- RTEs allow image/attachment uploads and embed links; verify sanitization and serving headers
-
-### Mobile Clients
-
-- Mobile SDKs may send nonstandard MIME or metadata; servers sometimes trust client-side transformations
-
-### Serverless and CDN
-
-- Direct-to-bucket uploads with Lambda/Workers post-processing; verify security decisions are not delegated to frontends
-- CDN caching of uploaded content; ensure correct cache keys and headers
-
-## Autonomous Metis Tool Orchestration for Insecure File Uploads
-
-Modern enterprise architectures rarely write directly to a local `/uploads` web directory. They utilize direct-to-cloud presigned URLs (S3, GCS, Azure Blob), asynchronous virus scanners, and image processing microservices.
-
-### 1. Multi-Step Presigned Upload Workflow Tracking
-When the application generates temporary S3/GCS upload URLs:
-- Record each phase using `record_workflow_state`:
-  ```json
-  record_workflow_state(
-    workflow_id="avatar_upload_flow",
-    step_name="presign_request",
-    request_id=501,
-    parameters={"filename": "avatar.png", "contentType": "image/png"}
-  )
-  ```
-- Record the direct-to-bucket upload:
-  ```json
-  record_workflow_state(
-    workflow_id="avatar_upload_flow",
-    step_name="s3_put_object",
-    request_id=502,
-    parameters={"s3_key": "users/101/avatar.png"}
-  )
-  ```
-- Record the backend completion callback:
-  ```json
-  record_workflow_state(
-    workflow_id="avatar_upload_flow",
-    step_name="finalize_upload",
-    request_id=503,
-    parameters={"uploadId": "up_789"}
-  )
-  ```
-- Run `synthesize_attack_chains()` to generate:
-  - **S3 Key Tampering**: Changing the key during presign or finalize to point to another tenant's files (`users/victim_102/avatar.png`) or overwrite system templates.
-  - **Content-Type Mutation**: Requesting a presign for `image/png` but uploading `text/html` or `image/svg+xml` to achieve stored XSS when accessed via CDN.
-
-### 2. Antivirus & Pipeline Processing Race Bursts
-In architectures with asynchronous virus scanning (e.g. ClamAV / AWS GuardDuty), files exist in a temporary un-quarantined state for 500ms to 2 seconds before deletion:
-- After uploading a web shell or test payload, immediately execute a synchronized read burst:
-  ```json
-  send_race_burst(
-    request_ids=[download_req_id, download_req_id, ...],
-    synchronize_last_byte=True
-  )
-  ```
-- Determine whether the payload executed or was retrieved before the scanner completed quarantine.
-
-### 3. SVG SSRF & XXE Verification via OAST
-- When testing SVG vector uploads:
-  - Call `configure_callback_endpoint(path="/svg-probe")` to generate an OAST URL and `correlation_token`.
-  - Test whether the server-side image renderer fetches external references during upload processing.
-  - Confirm out-of-band interaction via `check_callback_hits(token_filter=correlation_token)`.
-
-### 4. Primitive Recording
-- Record confirmed upload weaknesses via `record_primitive(primitive_type="file_upload_sink", value=uploaded_url_or_field, source_surface=path, description="Unrestricted file upload sink allowing active content or path manipulation")`.
-
-## Testing Methodology
-
-1. **Map the pipeline** - Client → ingress → storage → processors → serving. Note where validation and auth occur
-2. **Identify allowed types** - Size limits, filename rules, storage keys, and who serves the content
-3. **Collect baselines** - Capture resulting URLs and headers for legitimate uploads
-4. **Map validators and consumers** - Identify the detector/library/version when possible and every later parser, converter, renderer, or browser context
-5. **Exercise bypass families** - Extension games, MIME/content-type, magic bytes, parser limits, polyglots, metadata payloads, archive structure
-6. **Validate execution** - Prove the accepted object reaches a more privileged consumer and can execute or render active content
-
-## Validation
-
-1. Demonstrate execution or rendering of active content: web shell reachable, or SVG/HTML executing JS when viewed
-2. Show filter bypass: upload accepted despite restrictions with evidence on retrieval
-3. Prove header weaknesses: inline rendering without nosniff or missing attachment
-4. Show race or pipeline gap: access before AV/CDR; extraction outside intended directory
-5. Provide reproducible steps: request/response for upload and subsequent access
-
-## False Positives
-
-- Upload stored but never served back; or always served as attachment with strict nosniff
-- Converters run in locked-down sandboxes with no external IO and no script engines
-- AV/CDR blocks the payload and quarantines; access before scan is impossible by design
-
-## Impact
-
-- Remote code execution on application stack or media toolchain host
-- Persistent cross-site scripting and session/token exfiltration via served uploads
-- Malware distribution via public storage/CDN; brand/reputation damage
-- Data loss or corruption via overwrite/zip slip; service degradation via zip bombs
-
-## Pro Tips
-
-1. Keep PoCs minimal: tiny SVG/HTML for XSS, a single-line PHP/ASP where relevant
-2. Always capture download response headers and final MIME; that decides browser behavior
-3. Prefer transforming risky formats to safe renderings (SVG→PNG) rather than complex sanitization
-4. In presigned flows, constrain all headers and object keys server-side
-5. For archives, extract in a chroot/jail with explicit allowlist; drop symlinks and reject traversal
-6. Test finalize/complete steps in resumable flows; many validations only run on init
-7. Verify background processors with EICAR and tiny polyglots
-8. When you cannot get execution, aim for stored XSS or header-driven script execution
-9. Validate that CDNs honor attachment/nosniff
-10. Document full pipeline behavior per asset type
-11. Reproduce detector/consumer mismatches on the deployed library versions; OS packages and language bindings may ship different limits
-
-## Summary
-
-Secure uploads are a pipeline property. Enforce strict type, size, and header controls; transform or strip active content; never execute or inline-render untrusted uploads; and keep storage private with controlled, signed access.
+Record the sink (`file_upload_sink`) with the serving host and the header set. The chain engine can only use what you can describe precisely.

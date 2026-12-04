@@ -1,6 +1,6 @@
 ---
 name: weak-password-detection
-description: Weak password detection, credential stuffing, and brute-force testing using common passwords, system-generated credentials, and HTTP fuzzing / NSE brute-force tooling
+description: Credential-stuffing surface and lockout-gap testing on program-owned auth; reframed away from brute force with an honest evidence bar for reporting
 class: weak_password_detection
 tier: conditional
 display_name: Weak Passwords & Credential Defenses (Policy, Lockout, Enumeration)
@@ -24,227 +24,92 @@ aliases:
 - passwords
 - credentials
 ---
-# Weak Password Detection / Credential Brute-Force
+# Weak Passwords / Credential-Stuffing Surface
 
-Weak or default credentials remain one of the most prevalent and high-impact vulnerabilities. This skill covers systematic detection of weak passwords through dictionary attacks, credential stuffing, system-generated password prediction, and brute-force tooling.
+## When this applies
 
-## Attack Surface
+- The program **owns its auth** (first-party login, self-hosted IdP) rather than delegating to a major SSO — behind an IdP the password policy, lockout, and breach-screening are the IdP's, and findings are closed as informational.
+- Login endpoints reachable by an attacker: web form, `/api/login`, `/oauth/token` (`grant_type=password`), GraphQL login mutations, mobile-only API variants that bypass web-tier defenses.
+- Self-registration with a policy you can probe (register `Password1!`-class passwords), password change/reset flows that enforce (or skip) the same policy.
+- Rate-limit/lockout state you can measure: attempt counters, CAPTCHA triggers, 429s, lock duration, per-IP vs per-account scoping.
+- Programs whose policy explicitly names password-stuffing/lockout testing as in-scope or out-of-scope — read the policy first; it decides this whole skill's budget.
 
-- Login portals (web, API, mobile, SSH, FTP, Telnet, RDP)
-- Admin panels, dashboards, and management interfaces
-- Default or hardcoded credentials in applications and devices
-- Self-registration flows with weak password policies
-- Password reset flows that generate predictable tokens or passwords
-- API key and token authentication with weak secrets
+## Mature-program reality
 
-## Reconnaissance
+"Brute force" on a mature program is a dead class: WAF rate limits, account lockouts, CAPTCHA, and the fact that every researcher tried `admin/admin` mean generic attempts yield nothing and get closed as informational. Where the class still has value in 2024-2026:
 
-### Identify Authentication Endpoints
+- **Endpoint differentials**: the mobile API, the legacy `/v1/login`, the GraphQL mutation, or an SSO-adjacent token endpoint lacking the rate limiting the main form has — one unprotected door on the same account store.
+- **Lockout-state gaps**: counters keyed per-IP only (bypassed from the sandbox's rotating egress), counters updated asynchronously without row locks (race window), lockout on a *different* flow than login, or lockout the attacker can weaponize against *other users* (lock anyone by submitting their email).
+- **Policy-implementation gaps**: registration accepts breached passwords despite a stated policy; password *change* endpoint skips the checks registration enforces; max-length truncation (bcrypt 72-byte cut) weakening long passphrases.
+- **Provable stuffing success**: the program states it screens against breached passwords (HIBP-style) but demonstrably accepts a known-breached password on a test account you own — that turns "no breach screening" from policy nagging into a reproducible control failure.
+- What gets closed every time: weak policy complaints alone, username enumeration alone (often out-of-scope), "no lockout" without demonstrated guessing capability or user harm, and credential-stuffing *traffic* against accounts the tester doesn't own.
 
-- Standard login forms: `/login`, `/signin`, `/auth`, `/authenticate`, `/api/login`
-- Admin panels: `/admin`, `/administrator`, `/manage`, `/console`, `/cpanel`
-- API auth: `/api/v1/token`, `/oauth/token`, `/api/auth`, `/graphql` (login mutations)
-- Service ports: SSH (22), FTP (21), Telnet (23), SMB (445), RDP (3389), MySQL (3306), PostgreSQL (5432), Redis (6379), MongoDB (27017)
-- Mobile app login endpoints and deep-link auth handlers
+## Fingerprint first
 
-### Determine Authentication Mechanism
+Three cheap observations decide whether any budget goes here:
 
-- Form-based (POST with username/password fields)
-- Basic Authentication (Base64 `Authorization: Basic ...`)
-- Bearer token / JWT (password grant flow)
-- API key in header, query parameter, or body
-- Multi-step authentication (username first, then password)
-- CAPTCHA presence and type (reCAPTCHA, hCaptcha, image-based, math)
-- Rate limiting indicators (429 responses, lockout messages, delays)
+1. **Who owns auth?** Check the login flow for SSO delegation (redirect to a known IdP, SAML/OIDC dance). Oracle: redirects to `login.microsoftonline.com`/`okta`/Auth0-hosted pages → password policy is the IdP's; program findings here are informational. First-party form → continue.
+2. **Defense model, in one burst-free probe**: send 4-5 failed logins on **your own test account** with increasing delays. Oracle: hard lockout (423/429 + duration), soft lockout, CAPTCHA after N, per-IP throttle, or nothing. Also observe whether the counter is per-account, per-IP, or per-session (rotate session but not IP, then IP but not session — one probe each).
+3. **Policy surface**: register (or change password on) your test account with a policy-violating but breached password (`Summer2024!`, `Password1!`). Oracle: accepted → implementation gap, worth a controlled stuffing test; rejected → stated policy enforced at all entry points.
 
-### Enumerate Valid Usernames
+## Test ladder
 
-- Error message differentiation: "Invalid username" vs "Invalid password"
-- Registration page username availability checks
-- Password reset flow: response timing or message leakage
-- Public profiles, API responses, or metadata exposing usernames
-- Common patterns: `admin`, `administrator`, `root`, `user`, `test`, `guest`, `support`, `service`, `api`, `dev`, `ops`
-- Email format derivation from company domain patterns
+Ordered by cost. **Never test credentials against accounts you don't own** — stuffing other users is out of scope for every serious program.
 
-## Key Vulnerabilities
+1. **Endpoint inventory differential**: enumerate every login-shaped endpoint (`discover_api_surface`, plus mobile API paths from the app, `/oauth/token`, GraphQL `login` mutations). Replay your failed-login probe (4 attempts, own account) against each.
+   Oracle: one endpoint lacks the throttle/CAPTCHA/lockout the primary form shows.
+   Proves: an unprotected door — the precondition for any stuffing claim; without it, the class is closed.
+2. **Lockout counter race window** (only if a lockout exists): prepare 15-20 failed-attempt requests on your own account, dispatch with `send_race_burst(request_ids=[...], synchronize_last_byte=True)`.
+   Oracle: >N failed attempts accepted before lockout commits; verify by continuing to submit after the "lock".
+   Proves: lockout bypass by counter race. Decisive only if the window is reproducible across bursts; a single over-count is a false positive.
+3. **Counter scoping bypass**: same probe from a second session/IP (sandbox egress rotation) while the first IP is throttled.
+   Oracle: guessing budget resets per IP while the account-level counter never fires.
+   Proves: IP-only throttling → unlimited guessing with infrastructure rotation. This is the most common surviving gap.
+4. **Lockout-weaponization check** (the user-DoS angle): submit N failed attempts against a **program-sanctioned test account** (or ask the program to designate one — never a real user's email) and observe lock behavior.
+   Oracle: account locks for minutes/hours from unauthenticated requests.
+   Proves: unauthenticated denial-of-login against arbitrary users — the second reportable shape of this class (DoS on the user, not ATO).
+5. **Breached-password screening proof** (only if the program claims screening): on your test account, set a password from a public breach corpus, then attempt the documented "known-compromised" login flow. `verify_canary_or_math` nothing here — the proof is the accepted login itself, captured.
+   Oracle: login succeeds with a breached password despite stated screening.
+   Proves: control failure vs stated baseline — reportable as policy-implementation gap, still usually low severity unless combined with no rate limit.
+6. **Controlled stuffing simulation** (only after rung 1-3 prove an unprotected door): limit to your own test accounts (register 2-3 with breached passwords), replay those pairs through the unprotected endpoint.
+   Oracle: ATO-equivalent success on accounts **you own**, session established.
+   Proves: the stuffing chain end-to-end with zero third-party impact — the evidence bar triage will actually accept.
+7. **Policy truncation/edge checks**: max-length cutoff behavior (submit a 100-char passphrase, then login with the bcrypt-72-byte prefix), Unicode normalization (passwd vs password), trailing-whitespace handling. Oracle: alternate forms of the same password authenticate. Proves: storage/normalization weakness — pairs with the enumeration/ATO skill surface.
 
-### Weak Password Policies
+Stop rules: SSO-owned auth AND no first-party endpoints → close, record coverage; all doors share rate limiting + lockout with per-account counters → class closed honestly, do not report "no findings"; no unprotected door and no lockout-weaponization → the policy complaints alone are informational — do not file.
 
-- Insufficient minimum length for the authentication mode; NIST SP 800-63B-4 requires 15 characters for single-factor passwords and permits a minimum of eight when the password is only used as part of MFA
-- Allowing common passwords: `password`, `123456`, `qwerty`, `admin`, `letmein`
-- Not checking against breached password databases (Have I Been Pwned)
-- Case-insensitive password storage
-- Forced periodic changes without compromise evidence, which encourage predictable password changes
-- Excessively short maximum length (indicates plaintext or weak hashing)
+## Verification discipline
 
-NIST SP 800-63B-4 recommends allowing a maximum of at least 64 characters and requires screening against common/compromised passwords and checking the entire password without truncation. Missing character-class rules is not a weakness: the standard prohibits mandatory composition rules and periodic resets without evidence of compromise. Apply these requirements when that standard is the target's policy baseline ([NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html#passwordver)).
+- **Baseline control**: every defense claim ("rate limit exists") needs the negative control — the same request volume against your own account on the primary endpoint showing the defense, vs the unprotected endpoint showing its absence. Single-endpoint observations get closed.
+- **Own-account rule**: every credential used must be for an account the program sanctioned for you (register it, or the program issued it). ATO of any other account is out of scope, full stop — even "to prove impact".
+- **Reproducibility**: race windows must reproduce ≥2 times with the same burst shape (`send_race_burst` params recorded); async-counter artifacts show up once and then settle.
+- **Distinguish throttle from lockout**: 429-with-retry-after (IP throttle, rotates away) vs account-state lock (persists) — severity and remediation differ, and conflating them is the classic false positive here.
+- **Honeypot awareness**: some programs run honeytoken accounts; a "successful" login on an account you didn't create should be treated as possible honeypot until the program confirms scope.
+- **Impact honesty**: "weak password policy" claims without (a) proven ATO on a test account, or (b) lockout bypass enabling guessing at scale or user DoS, are informational by program policy everywhere. Check the policy before `create_vulnerability_report`.
 
-### Default and Hardcoded Credentials
+## Evidence to file
 
-- Vendor defaults: `admin/admin`, `admin/password`, `root/root`, `guest/guest`
-- Application frameworks: `django/admin`, `tomcat/tomcat`, `weblogic/weblogic`
-- IoT devices, routers, cameras: manufacturer-specific defaults
-- Database defaults: `postgres/postgres`, `sa/sa`, `root/(empty)`
-- Cloud defaults: AWS instance metadata, Azure default service principals
-- Hardcoded in source code, configuration files, or documentation
+- Endpoint table: primary login (defended, with the defense evidence) vs unprotected endpoint (un defended, exchange IDs) — the differential is the finding.
+- `http_exchange_ids` for the full sequence: failed attempts → burst (`send_race_burst` task ID) → continued successes past the nominal lock → successful login on your test account (session token captured).
+- The test account provenance (registered by you, or program-issued) stated explicitly in the report.
+- Breached-password evidence: the password class, its breach-corpus source, and the accepted-login exchange.
+- `record_primitive(primitive_type="lockout_bypass", value="per-IP counter only", source_surface="/api/v1/login", description="Unlimited guessing on program-owned test account; ATO proven")` — plus `register_principal` for the compromised test session so chains (`synthesize_attack_chains`) can show what an attacker reaches post-ATO.
+- If weaponized lockout: video or exchange sequence showing unauthenticated lock of the sanctioned account, with lock duration.
 
-### Credential Stuffing
+## Dead ends
 
-- Users reuse passwords across services
-- Breached credential lists (COMB, Collection #1-5, etc.) enable mass account takeover
-- No multi-factor authentication allows direct access with valid credentials
-- Missing breach detection or forced password rotation after known leaks
+- Spraying breached credential lists against arbitrary user accounts — out of scope everywhere, causes lockouts for real users, and risks program ban. Your own accounts only.
+- `rockyou.txt`-scale brute force on a defended endpoint — the throttle makes it mathematically pointless; the 2019 scanner already proved the defense works.
+- Default-credential probes against modern SaaS apps (`admin/admin` on the main domain) — dead; only plausibly live on forgotten admin panels/staging, which the subdomain-takeover/recon skills own.
+- Username enumeration as the headline finding — programs close it as informational in most policies; use it only as an enabler for a stuffing chain that has its own proof.
+- Policy-compliance essays (NIST 800-63B-4 gaps without demonstration) — the standard is the baseline, but a report needs a demonstrated control failure, not a standards comparison.
+- Mobile-API "weaknesses" that are actually the same backend with the same limits — fingerprint the actual defense per endpoint before claiming a differential.
+- NSE service brute (`ssh-brute`, `mysql-brute`, etc.) against production hosts in a web-bounty program — almost always out of scope and hostile-looking; check scope before any non-HTTP authentication attempt.
 
-### Predictable System-Generated Passwords
+## Chain opportunities
 
-- Sequential or pattern-based: `Password1`, `Welcome2025!`, `CompanyName123`
-- Time-based generation: passwords derived from registration timestamp
-- Weak randomness: predictable PRNG seeds in password generators
-- Reset tokens that double as temporary passwords with short expiration
-
-### Brute-Force Vulnerabilities
-
-- No rate limiting on login attempts
-- Absent or ineffective account lockout (client-side only, easily bypassed)
-- IP-based blocking without session/user correlation (rotate IPs via proxy)
-- CAPTCHA bypassable or only triggered after excessive attempts
-- Parallel login attempts not tracked (race conditions on attempt counters)
-- Verbose error messages revealing valid usernames
-
-## Advanced Techniques
-
-### Targeted Password Lists
-
-- Generate custom wordlists from:
-  - Company name, product names, and domain components
-  - Geographic location, industry terms
-  - Season + year patterns: `Summer2025!`, `Winter2026@`
-  - Keyboard walks and leet speak variations
-  - Previously breached passwords for the target domain
-- Scrape the target site to build a content-derived wordlist (e.g. a small custom Python crawler that harvests unique words)
-
-### Credential Stuffing Workflows
-
-- Use breach databases filtered by target domain or related domains
-- Test email:password pairs where email matches target domain
-- Test username:password pairs with common username derivations
-- Validate successful logins without triggering MFA by checking session endpoints
-
-### Multi-Step Authentication Bypass
-
-- Username enumeration → password brute-force on second step
-- Session fixation between steps: manipulate step identifiers
-- Skip steps via direct URL access to later stages
-- Response manipulation to bypass verification checks
-
-### API and Mobile-Specific
-
-- GraphQL login mutations: batch brute-force via array inputs
-- Mobile APIs often lack rate limiting compared to web frontends
-- JWT password grant flows: brute-force against `/token` endpoint
-- OAuth2 password grant: test `grant_type=password` with weak credentials
-
-### Service-Level Brute-Force
-
-- HTTP login endpoints: `ffuf` or custom scripts (see Tooling)
-- SSH/FTP/SMB/Telnet and other services: `nmap` NSE `*-brute` scripts, e.g. `nmap -p 22 --script ssh-brute --script-args userdb=users.txt,passdb=passwords.txt target.com`
-- Databases (MySQL, PostgreSQL, MongoDB, Redis): weak/default credentials via the matching NSE brute script (`mysql-brute`, `pgsql-brute`, `mongodb-brute`, `redis-brute`) or a custom client script
-- Any protocol lacking a ready script: custom Python
-
-## Tooling
-
-### ffuf (primary for web logins)
-
-- Login brute-force with multiple users and passwords:
-  `ffuf -w users.txt:USER -w passwords.txt:PASS -u https://target.com/login -X POST -d "username=USER&password=PASS" -fr "Invalid"`
-- JSON body / custom headers via `-H` and a JSON `-d` payload
-- Filter by response size, status code, or regex to identify successes
-
-### nmap NSE (service brute-force)
-
-- `*-brute` scripts cover many non-HTTP services:
-  `nmap -p 22 --script ssh-brute --script-args userdb=users.txt,passdb=passwords.txt target.com`
-- Available scripts include `ssh-brute`, `ftp-brute`, `smb-brute`, `telnet-brute`, `mysql-brute`, `pgsql-brute`, `mongodb-brute`, `redis-brute`, `http-brute`, `http-form-brute`.
-
-### Custom Python Scripts
-
-- Use `requests` with threading for high-speed API brute-force
-- Implement jitter and proxy rotation to evade rate limiting
-- Parse CSRF tokens dynamically between requests
-
-### Wordlists
-
-No password wordlists ship in the sandbox by default — download what you need into `/home/pentester/tools/wordlists` at runtime:
-- Common passwords (e.g. `rockyou.txt`) from its upstream source
-- SecLists `Passwords/` and `Passwords/Default-Credentials/` (vendor defaults) from https://github.com/danielmiessler/SecLists
-- Custom lists from target-specific scraping
-- Breach compilation subsets filtered by target relevance
-
-## Autonomous Metis Tool Orchestration for Credential Testing
-
-Testing credentials in enterprise environments requires handling WAF rate limits and account lockout race windows:
-
-### 1. Account Lockout Race Bursts via `send_race_burst`
-Many enterprise identity systems enforce lockout rules (e.g. lock account for 30 minutes after 5 failed attempts):
-- In distributed architectures, failed attempt counters are updated asynchronously or without row-level locks.
-- Prepare 20 candidate password verification requests in Caido.
-- Dispatch the batch using `send_race_burst(request_ids=[...], synchronize_last_byte=True)`.
-- Releasing the final byte simultaneously delivers 20 guesses before the first failure is committed to the database, effectively bypassing the 5-attempt lockout threshold.
-
-### 2. Zonal Transmutation & Format Switching
-- If edge rate limits or WAFs throttle `application/json` login requests, test format transmutation:
-  `repeat_request(request_id, modifications={"transmute_zone": "form"})` or `{"transmute_zone": "multipart"}`.
-
-### 3. Principal Registration & Blackboard Primitives
-- Once valid credentials are identified, immediately store the authenticated session:
-  ```json
-  register_principal(
-    principal_id="compromised_admin",
-    role="admin",
-    headers={"Authorization": "Bearer ..."}
-  )
-  ```
-- Record the finding primitive: `record_primitive(primitive_type="compromised_credential", value="admin", source_surface="/login", description="Default or weak administrative credential accepted")`.
-- Invoke `synthesize_attack_chains()` to chain newly acquired credentials into administrative function exploitation.
-
-## Validation
-
-1. Confirm successful login with captured credentials (session token, cookie, or JWT)
-2. Verify account access level: admin vs user privileges
-3. Check if MFA is enforced post-login or can be bypassed
-4. Test credential reuse across other endpoints or services
-5. Document password policy weaknesses that allowed the breach
-6. Verify if the same credentials work on staging, dev, or related domains
-
-## False Positives
-
-- Honey accounts or honeypot responses designed to mislead attackers
-- Temporary lockouts that resolve quickly (distinguish from permanent bans)
-- Different error messages that don't actually indicate valid username enumeration
-- CAPTCHA or WAF blocking that appears as a failed login
-- Rate limiting that returns 429 instead of 401 (adjust timing)
-
-## Impact
-
-- Complete account takeover for affected users
-- Administrative access leading to full system compromise
-- Lateral movement via reused credentials across services
-- Data exfiltration, privilege escalation, and persistence
-- Reputational damage and compliance violations (GDPR, PCI-DSS)
-
-## Pro Tips
-
-1. Always start with default credentials and vendor-specific lists before broad brute-force
-2. Enumerate usernames first; password brute-force without valid users is inefficient
-3. Use small, targeted wordlists before massive lists like rockyou.txt
-4. Monitor for rate limiting and adapt delays; aggressive brute-force causes IP bans and alerts
-5. Test for password spraying (one password, many users) before targeted brute-force
-6. Check for concurrent session limits; successful logins may kick out legitimate users
-7. GraphQL batching can test multiple credentials in a single request, bypassing per-request limits
-8. Document the password policy and recommend minimum standards (length appropriate to single-factor/MFA use, breach checking, and resistance to online guessing)
-9. For web logins prefer `ffuf`; for other services use `nmap` NSE `*-brute` scripts or custom scripts with equivalent logic
-10. Combine with MFA testing: weak passwords plus missing MFA is a critical finding
-
-## Summary
-
-Weak password detection requires systematic enumeration of authentication surfaces, intelligent wordlist selection, and careful brute-force execution. The highest impact often comes from default credentials, password spraying, and credential stuffing rather than exhaustive brute-force. Always validate findings with confirmed logins and assess the full scope of account compromise.
+- `lockout_bypass` + unprotected endpoint → sustained credential-guessing capability; when paired with the program's user model (email format derivable), chain hypothesis: scaled stuffing → mass ATO risk assessment (framed as risk, demonstrated only on test accounts).
+- Proven ATO on a test account (`register_principal`) → feed into the post-auth skills (privilege escalation, tenant access) to demonstrate what stuffing actually costs — this is what turns "no rate limit" into a paid report.
+- Weaponized lockout (`user_dos` primitive) → pairs with any endpoint that locks state server-side; chains into the denial-of-service policy discussion programs actually respond to.
+- Breached-password acceptance + password-reset flow → reset-path policy bypass chain (does reset enforce the same screening?).
+- Over-exposed password hash (from the mass-assignment/over-exposure surface) + weak storage (`bcrypt` cost 4, unsalted MD5) → offline-cracking risk — the only route where "weak passwords" becomes hardware-accelerated; hash evidence required.

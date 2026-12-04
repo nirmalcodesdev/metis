@@ -1,6 +1,6 @@
 ---
 name: account_takeover
-description: Account takeover (ATO) and authentication vulnerability testing covering password reset poisoning, OAuth hijacking, MFA bypass, and session tampering
+description: Account takeover testing across password reset, OAuth/OIDC/SAML, account linking, session and CORS credential flows
 class: account_takeover_auth
 tier: core
 display_name: Account Takeover and Authentication Flaws (OAuth/SSO, Password Reset Poisoning, CORS Exfiltration, Session Hijacking)
@@ -31,108 +31,93 @@ requires:
 - destructive authentication tests target user_c only
 closure: password reset, OAuth/SSO, session, and CORS credential flows verified attacker-acquisition-safe or the enforcing control named on every reachable path
 ---
-# Account Takeover (ATO) & Authentication Specialist Playbook
+# Account Takeover (ATO)
 
-Account Takeover (ATO) encompasses vulnerabilities that allow an attacker to gain unauthorized control of a victim user's account. In Metis, the ATO Coordinator (`role="coordinator"`) and its leaf solvers (`role="solver"`) systematically evaluate authentication flows, identity lifecycles, and credential recovery mechanisms.
+## When this applies
 
-## Critical Operational Rules
+- Password reset, magic link, email/phone change, MFA reset, invite acceptance, account linking.
+- OAuth/OIDC/SAML login, "Sign in with Google/GitHub", SSO-initiated flows, mobile code exchange.
+- Email delivery is in scope: reset links, OTPs, verification tokens (`check_mailbox`).
+- Multi-tenant or multi-IdP products where email is the join key between identities.
+- Subdomain-heavy estates with cookies scoped to the registrable domain, plus CORS on token endpoints.
+- Support/admin impersonation and "login as" tooling.
 
-1. **Strict Isolation to `user_c`**:
-   - **MANDATORY**: All destructive authentication testing -- including password resets, account lockouts, OAuth binding manipulation, and profile modifications -- **MUST EXCLUSIVELY TARGET `user_c`** (`METIS_MAIL_USER_C_EMAIL`).
-   - Never execute destructive authentication tests against `user_a` (Owner) or `user_b` (Attacker). Their active sessions and valid credentials are required across the engagement for IDOR, BOLA, and business logic testing.
-2. **Consult the Authentication Specialist's Playbook**:
-   - Before attempting to craft signup, login, or recovery requests, read the shared `"Authentication & Onboarding Playbook"` note created by the Authentication Specialist.
-   - The playbook contains exact URL routes, required parameters, CSRF header names, session lifespans, and anti-bot handling strategies.
-3. **Session Expiry Delegation**:
-   - If an account's session tokens expire during testing (`stale_owner_session` or HTTP 401 across endpoints), do NOT attempt to re-invent the login mechanics.
-   - Call `refresh_principal_session(principal="user_c")` (which executes `/workspace/.metis/auth_refresh.py`) or invoke the Authentication Specialist to restore the active session in `PrincipalVault`.
-4. **Autonomous Mailbox Polling for Proof**:
-   - When evaluating password reset poisoning or email verification token leakage, poll the victim inbox via `check_mailbox(principal="user_c", subject_filter="reset")` to verify whether poisoned links or OTPs arrived.
+### The four acquisition paths
 
----
+| Path | Trust question it answers | Typical surviving failure |
+| :--- | :--- | :--- |
+| Reset / magic link | does the requester control the mailbox now? | host-derived link, token reuse, scanner consumption |
+| OAuth / OIDC | does the assertion bind to this session? | `state`/`nonce` missing, origin-only `redirect_uri`, client-supplied exchange URI |
+| Account linking | is the email verified by both sides? | merge on unverified email, pre-account registration |
+| Session / CORS | is the cookie bound to this origin and device? | fixation, `SameSite=None`, reflected origin |
 
-## 1. Password Reset Flaws & Poisoning
+Any one path is enough; the best reports chain two (e.g. open redirect → OAuth code → session).
 
-### Methodology
-1. **Password Reset Surface Mapping**:
-   - Identify the forgot-password endpoint (`/forgot-password`, `/auth/reset-password`, API mutations).
-   - Test password reset flow with custom scripts or `repeat_request` targeting `user_c`.
-2. **Host Header Poisoning**:
-   - Send password reset requests with manipulated host headers:
-     ```http
-     POST /api/auth/forgot-password HTTP/1.1
-     Host: target.com
-     X-Forwarded-Host: attacker-controlled.com
-     X-Forwarded-Proto: https
-     Content-Type: application/json
+## Mature-program reality
 
-     {"email": "<user_c_email>"}
-     ```
-   - Check mailbox via `check_mailbox(principal="user_c")` to see if the generated reset link points to `attacker-controlled.com`.
-3. **Token Analysis & Leakage**:
-   - **Referer Leakage**: Inspect if navigating to the reset page triggers external assets (images, analytics, fonts) leaking the reset token in the `Referer` header.
-   - **Response Leakage**: Verify whether the password reset token or OTP code is returned in the API JSON response body.
-   - **Token Predictability / Weak Entropy**: Check if reset tokens are generated using timestamp seeds or sequential IDs.
-4. **Token Replay & Expiration**:
-   - Test if the reset token remains valid after being used once (lack of one-time invalidation).
-   - Test if the reset token expires within a reasonable timeframe (e.g., 15-30 minutes).
+- Host-header poisoning of reset links is largely fixed by absolute `APP_URL` configuration. It still works where the link is built from `X-Forwarded-Host`, `Forwarded`, or a raw `Host` in a template — one callback probe, not a campaign.
+- The live ATO surface in 2024-2026 is OAuth composition, not single bugs: an origin-only `redirect_uri` registration, an open redirect on that same trusted origin, and a client-supplied `redirect_uri` at code exchange. The Booking.com chain (Salt Labs) used exactly these three: `redirect_uri` to any path on the trusted origin, `state` decoded as base64 JSON whose `mysettings_path` was an open redirect, and a mobile `resultUri` accepted as the exchange `redirect_uri`. Each piece alone is low severity; together they are full takeover.
+- Account linking by unverified email is still common: pre-register the victim's address, wait for their SSO login, and the identities merge without proof of control.
+- Magic-link tokens are consumed by mail-security scanners and link previews before the user clicks — a delivery-time bug, not a crypto bug.
+- The check that exists is "the email matches". The missing check is "this person controls the email/IdP **right now**, and this token is bound to this session and this action".
+- Session fixation and missing MFA step-up on credential change turn a low-impact XSS or shared-device bug into persistent ATO.
 
----
+## Fingerprint first
 
-## 2. OAuth 2.0 & OIDC Takeover
+- Does the reset response differ for existing vs non-existing emails? That is enumeration, not ATO, but it gates the attack and is often paid separately.
+- Is the reset link absolute and host-derived? Send one request with `X-Forwarded-Host: <callback>` and read the mailbox.
+- Does the IdP assertion carry `email_verified`? Decode the ID token or SAML assertion before trusting the login.
+- Is `state` present and validated? Remove it and complete the callback.
+- Read `Set-Cookie` on login: `Domain`, `SameSite`, `__Host-`/`__Secure-` prefix. A cookie scoped to `.target.com` is tossable from any sibling.
 
-### Methodology
-1. **OAuth Flow Audit**:
-   - Test OAuth/SSO flows with custom scripts or `repeat_request`.
-2. **Subdomain Cookie Tossing for OAuth State / Session Hijacking**:
-   - If an attacker controls or discovers HTML/XSS injection on any sibling subdomain (e.g. `sandbox.target.com` or `blog.target.com`), the attacker can toss cookies scoped to the root parent domain (`.target.com`):
-     `Set-Cookie: oauth_state=ATTACKER_STATE; Domain=target.com; Path=/`
-   - This overwrites the victim's OAuth state cookie on `target.com`. When the victim logs in via OAuth, the state validation matches the attacker's authorization code, binding the victim's account to the attacker's OAuth identity.
-3. **State Parameter Integrity (OAuth CSRF)**:
-   - Verify whether the authorization request includes a cryptographically random, unpredictable `state` parameter:
-     `GET /oauth/authorize?client_id=...&redirect_uri=...&state=<random>`
-   - Test callback completion without `state` or with an arbitrary `state` value. If accepted, an attacker can associate their victim profile with the attacker's OAuth provider.
-3. **Redirect URI Manipulation**:
-   - Attempt overriding `redirect_uri` with attacker domains, path traversal, or subdomains:
-     - Open redirect chaining: `redirect_uri=https://target.com/redirect?url=https://attacker.com`
-     - Parameter pollution: `redirect_uri=https://target.com/callback?dummy=&redirect_uri=https://attacker.com`
-     - Subdomain / wildcard bypass: `redirect_uri=https://attacker.target.com/callback`
-4. **Pre-Account Takeover via Unverified Email**:
-   - If the application allows creating an account with `user_c`'s email without email verification, and later allows "Login with Google/GitHub" matching by email without linking confirmation, an attacker can pre-create the account to capture victim data.
+## Test ladder
 
----
+Ordered by cost and decisiveness.
 
-## 3. MFA / 2FA Bypass
+1. **Reset-link host injection (cheap).** `POST /forgot` with `Host`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `Forwarded`, and a duplicate `Host`. Oracle: the link in `check_mailbox` points at your callback. Control: a normal request points at the real host.
+2. **Token lifecycle.** Request two resets and compare tokens. Reuse after success; use after a password change; use after logout; use on a different account. Oracle: an old token still resets. A token that survives the event it exists to authorize is the bug.
+3. **Token leakage.** Does the reset page load third-party assets with `Referer` carrying the token? Is the token in the JSON response? Is it in a URL a scanner or prefetcher will hit (magic link consumed before the user)?
+4. **OAuth `redirect_uri`.** Try `https://target.com/anything`, `https://target.com/redirect?url=//evil`, `https://target.com@evil`, `https://evil.target.com`, path traversal, `#`/`?` tricks, and a registered prefix with an appended path. Oracle: the code lands on your host.
+5. **OAuth `state`/`nonce`.** Remove `state`; reuse your own `state` in the victim's flow; set `state` to a value the app decodes as a redirect (the Booking `mysettings_path` pattern). Oracle: login CSRF, or code injection into the victim's session.
+6. **Code exchange with attacker `redirect_uri`.** If the mobile/back-end exchange takes a `resultUri`/`redirect_uri`, swap the victim's code in and the attack URI. Oracle: a token for the victim.
+7. **Account linking by email.** Create an account with the victim's email unverified, then "Sign in with Google" as that email; or link a second IdP to an existing account without re-authentication. Oracle: two identities collapse into one account.
+8. **Pre-account takeover.** Register `victim@` before the victim does; wait for them to use SSO; observe whether the accounts merge without confirmation.
+9. **MFA reset / recovery.** `POST /mfa/reset` with only a session; a support flow that disables MFA on request; a recovery email change without old-email confirmation. Oracle: MFA removed using a stolen session.
+10. **SAML.** Signature wrapping (move the signed assertion, add a new one), comment injection in `NameID` (`admin@x.com<!---->.evil`), `RelayState` open redirect, unsigned assertion accepted. Oracle: you become another user.
+11. **CORS credential theft.** `Origin: https://target.com.evil`, `Origin: null`, reflected origin with `Allow-Credentials: true`. Oracle: a cross-origin page reads `/api/me` with the victim's cookie. This is ATO only if it exposes a token or reset secret; otherwise it is data exposure.
 
-### Methodology
-1. **MFA Flow Audit**:
-   - Test MFA enforcement and step-skipping with custom scripts or `repeat_request`.
-2. **Forced Browsing / Stage Skipping**:
-   - Complete Step 1 (username + password). Note the intermediate session cookie or pre-MFA token.
-   - Without submitting the MFA code, attempt directly accessing protected post-login endpoints (`/dashboard`, `/api/user/profile`, `/api/settings`).
-3. **Rate Limiting & Brute Force on Verification Codes**:
-   - Send requests testing multiple 4-digit or 6-digit OTP codes.
-   - Verify whether the backend implements strict rate limiting and account/session invalidation after 3-5 failed attempts.
-4. **Parameter Manipulation / Response Tampering**:
-   - In responses from `/api/verify-mfa`, test modifying `{"mfa_verified": false}` to `{"mfa_verified": true}` or HTTP status code manipulation if the frontend controls session state.
+Stop rules: if the reset link is absolute from config, single-use, and short-lived, the reset line is closed. Move to OAuth/linking rather than grinding host-header variants.
 
----
+## Verification discipline
 
-## 4. Profile Email & Password Change IDOR
+- The takeover must end with **you** holding a session or credential for the victim account, not just a `200`.
+- Use `user_c` for destructive tests; never lock out `user_a`/`user_b`, whose sessions other specialists need.
+- For host injection, the mailbox link is the proof; the callback hit is corroboration.
+- For OAuth, show the victim's code/token arriving at your host and a successful exchange.
+- For linking, show both identities resolving to one account and the victim's data visible.
+- Do not report "reset token in URL" alone; show a third party can use it (Referer leak, logs, scanner).
 
-### Methodology
-1. **Unprotected Email Modification**:
-   - Inspect profile update endpoints (`POST /api/user/email` or `PUT /api/user/profile`).
-   - Check if changing the email address requires current password verification.
-   - Check if confirmation is sent to both the *old* email (`user_c`) and the *new* email. If only sent to the new email without confirmation from the old email, ATO can occur.
-2. **Cross-Tenant IDOR in User Profile**:
-   - Test mutating `user_id` or `uuid` in profile update requests from `user_b` to modify `user_c`'s email address or password.
+## Evidence to file
 
----
+- Mailbox message id + link; callback hits; the token exchange request/response; the resulting session's `/api/me`.
+- Principal pair (attacker/victim) and the exact victim account.
+- For OAuth: authorize request, callback with code, token exchange, and the IdP configuration that allowed it.
+- CWE-640 (reset), CWE-287, CWE-384 (fixation), CWE-601 (redirect), CWE-942 (CORS).
 
-## Reporting ATO Vulnerabilities
+## Dead ends
 
-When filing an ATO vulnerability report via `create_vulnerability_report`:
-- State the exact victim account affected (`user_c`).
-- Provide reproducible steps with exact HTTP requests and Caido `http_exchange_ids`.
-- Highlight concrete business impact: complete takeover of victim session, unauthorized data access, or privilege elevation.
+- `Host: evil.com` on a framework with a configured base URL: no effect. One probe.
+- Brute-forcing a 32-byte random reset token: not feasible; do not spend budget.
+- `X-Forwarded-Host` on a CDN that strips it: dead.
+- Account enumeration alone: not ATO; file separately if the program pays it.
+- Self-XSS in the reset page: not ATO without a delivery vector.
+- `state` missing on a first-party-only client with `SameSite=Strict`: real but low impact; chain it to something before filing.
+
+## Chain opportunities
+
+- Open redirect + OAuth → code theft.
+- IDOR on email change → ATO.
+- Session fixation + missing MFA step-up → persistent ATO.
+- CORS + token in response → ATO.
+- Subdomain XSS + cookie tossing → session hijack.
+- `record_primitive(primitive_type="oauth_code_theft", ...)` → `synthesize_attack_chains` with the code-exchange sink.

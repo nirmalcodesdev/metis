@@ -1,6 +1,6 @@
 ---
 name: idor
-description: Insecure Direct Object Reference (IDOR/BOLA) testing for horizontal and cross-tenant access
+description: IDOR/BOLA object-level authorization testing across tenants, nested routes, batches, GraphQL and async surfaces
 class: idor
 tier: core
 display_name: IDOR/BOLA (Insecure Direct Object Reference / Broken Object Level Authorization)
@@ -27,240 +27,86 @@ requires:
 - two authenticated principals registered via Milestone 1 (Authentication)
 closure: cross-principal replay across every object-bearing endpoint consistently denies foreign identifiers with a named, paired control on each reachable path
 ---
-# Insecure Direct Object Reference (IDOR / BOLA) Specialist Playbook
+# IDOR / BOLA — Object-Level Authorization
 
-Insecure Direct Object References (IDOR), also known as Broken Object Level Authorization (BOLA),
-occur when an application uses user-supplied input to access an object directly without validating
-that the requesting user has authorization to access or mutate that specific resource. As an
-autonomous penetration testing agent, your objective is to discover, validate with dual-session
-evidence, and document horizontal, vertical, and cross-tenant IDOR vulnerabilities.
+## When this applies
 
-## Core Rules for the Agent
+- Any request that carries an object identifier: path segment, query value, JSON body field, header (`X-User-Id`, `X-Tenant-Id`), GraphQL argument, cursor, or a storage/share URL.
+- Multi-tenant SaaS where the token carries `org_id`/`tenant_id` but the endpoint also takes an object id — the two are rarely compared.
+- Single-record endpoints (`/invoices/{id}`, `/documents/{uuid}/download`, `/users/{id}/settings`). List endpoints usually filter by tenant; detail endpoints often do not.
+- Nested routes where the parent id is checked and the child id is not: `/orgs/{org}/projects/{project}`, `/teams/{team}/members/{user}`.
+- Bulk/batch endpoints (`{"ids":[...]}`), export/import jobs, webhook subscriptions, PDF/CSV renderers, share links, and presigned storage URLs — paths that authorize once at creation and re-use the reference later.
+- GraphQL `node(id:)`, Relay global IDs, and REST endpoints that accept opaque base64 or `gid://` identifiers.
 
-1. **Dual-Principal Testing is Mandatory**:
-   Never attempt to verify an IDOR vulnerability using only a single user account. Guessing whether
-   another ID exists does NOT prove authorization failure. You MUST test with at least two
-   distinct principals:
-   - **Owner / Victim (`user_a`)**: Owns the target object/resource.
-   - **Attacker (`user_b`)**: Has no legitimate permissions over `user_a`'s object.
-2. **Always Document the Identifier Acquisition Story**:
-   A missing authorization check is only exploitable if an attacker can discover or predict the
-   target identifier:
-   - **Sequential / Enumerable IDs**: Integers (`101`, `102`), incrementing counters.
-   - **Leaked Opaque IDs**: UUIDs or hashes leaked through public user directories, comments,
-     exports, search APIs, or blackboard primitives (`list_primitives(primitive_type="leaked_uuid")` / `record_primitive(primitive_type="leaked_uuid", value=uuid_val, source_surface=endpoint, description="Leaked object identifier")`).
-   - If a resource uses random high-entropy UUIDv4 identifiers with zero leak or enumeration path,
-     the barrier must be explicitly noted.
-3. **Verify State Changes from the Victim's Perspective (Write/Delete IDOR)**:
-   For state-changing IDOR (updating, modifying, or deleting an object):
-   - Sending a modification request as `user_b` and getting `200 OK` is not sufficient.
-   - You MUST re-query the resource as `user_a` and confirm that `user_a`'s data was modified or
-     deleted.
-4. **Use Built-In Metis Principal Vault & ERG Tools**:
-   - Query `list_principals()` to retrieve stored credentials across personas.
-   - Populate the **Entity Relationship Graph (ERG)**: Call `record_principal_entity(principal_name="user_b", entity_type="invoice", entity_id="inv_123")` for owner resources, and for attacker resources. This automatically registers private IDs as canaries and maps cross-tenant entity pairs.
-   - Use `replay_across_principals(request_id=..., owner_principal="user_b", attacker_principal="user_a", substitute_entities=True)` for detailed single-request deep dives with automatic anti-CSRF token synchronization and canary leak detection.
-   - Capture Caido `http_exchange_ids` for owner baseline and attacker probes to attach to `create_vulnerability_report`.
+## Mature-program reality
 
----
+- The naive `?id=2` swap on a list page was fixed years ago. What remains is **partial** authorization: authentication without ownership, a role check without a tenant check, a parent check without a child check, and first-element-only validation on arrays.
+- UUIDs are not a control. They leak through `node(id:)` global IDs, invite/share links, avatar and attachment keys, activity feeds (`created_by`, `assignee`), email headers, PDF metadata, `sitemap.xml`/`robots.txt`, JS bundles, error traces, and `Link`/`ETag` headers. UUIDv1 and UUIDv7 embed a timestamp and are partially predictable; a UUIDv4 that appears in an emailed or logged URL is disclosed, not secret.
+- The check that exists is "is the caller authenticated / does the caller hold role X". The missing check is "does **this** caller own **this** object in **this** tenant". Test the second, never the first.
+- Async and service-to-service paths — queue workers, webhook dispatchers, export renderers, search indexers — run with ambient system authority and re-fetch the object by id with no tenant predicate. They are the most productive surface on a mature target.
+- Version drift is real: `/v2` is hardened, `/v1` or a mobile-only host is not. Treat each version as a separate authorization implementation.
+- GraphQL is the densest source. Field resolvers and the `node(id:)` interface frequently bypass per-type checks that the top-level typed query enforces.
 
-## 1. Attack Surface & Parameter Sinks
+## Fingerprint first
 
-Inspect Caido request logs (`list_requests`, `view_request`) for endpoints containing object
-references:
+Two harmless requests decide the branch:
 
-- **RESTful Path Parameters**: `/api/v1/users/{user_id}/profile`, `/api/orders/{order_id}`,
-  `/api/documents/{doc_uuid}/download`, `/teams/{team_id}/projects/{project_id}`.
-- **Query String Filters**: `?account_id=...`, `?user_id=...`, `?report_id=...`, `?invoice=...`.
-- **JSON Request Bodies**:
-  ```json
-  {
-    "user_id": 1042,
-    "role": "editor",
-    "organization_id": "org_582"
-  }
-  ```
-- **GraphQL Field Arguments**:
-  ```graphql
-  query {
-    invoice(id: "aW52b2ljZToxMDI=") {
-      id
-      amount
-      customer { email }
-    }
-  }
-  ```
-- **Batch & Bulk Operations**: Endpoints operating on arrays (`{"ids": [101, 102, 103]}`) which
-  often validate authorization only on the first item in the array.
+1. `GET /api/me` as owner and as attacker. Compare the tenant/org identifier each token carries. If both principals share a tenant, register a second tenant before testing — otherwise every "cross-tenant" result is contaminated.
+2. Fetch the owner's object as owner, as attacker, and anonymously. Record the three status/body pairs. The branch is the answer:
+   - `200 / 200 / 200` — no authentication at all; report as missing auth, not BOLA.
+   - `200 / 403 / 401` — an object check exists; move to bypass rungs and second-order surfaces.
+   - `200 / 404 / 401` — existence hiding; the read is masked, but write/delete/export/share usually are not.
+   - `200 / 200 / 401` — auth-only; this is the classic BOLA and the highest-yield branch.
 
----
+Decode the id codec in the same pass: base64 and `gid://` usually reveal `Type:id`, and the type name is a second attack axis (rung 6).
 
-## 2. Detection & Validation Methodology
+## Test ladder
 
-### Step 1: Principal Vault & Session Setup
-1. Call `list_principals()` to inspect available sessions:
-   - Verify that both `user_a` and `user_b` exist.
-   - Note their session cookies and authorization tokens.
-2. If credentials are missing:
-   - Do NOT attempt to launch subagents (leaf specialists cannot spawn subagents).
-   - If autonomous registration is open, register `user_a` and `user_b` directly via HTTP or
-     `agent-browser` and record them with `register_principal`.
-   - If registration is closed or blocked (CAPTCHA, bot protection, invite-only, SMS/email OTP):
-     STOP AND ASK THE USER! In interactive mode, write out the requirement in plain text to the user
-     and call `wait_for_user(reason="Need 2 test accounts or session cookies for IDOR testing")`,
-     or message the root coordinator. The user is ready to supply accounts or cookies.
-   - Once the user provides credentials, save them via `register_principal` and proceed.
+Ordered by cost and decisiveness. A decisive negative on a rung closes the branch; do not grind cosmetic variants.
 
-### Step 2: Establish Resource Ownership
-1. As `user_a` (Owner), create or retrieve a private object:
-   - Example: Create a document or view private profile $\rightarrow$ Resource ID = `DOC_1001`.
-   - Record the baseline request and verify that `user_a` successfully views or mutates it.
-2. As `user_b` (Attacker), create a separate private object:
-   - Example: Resource ID = `DOC_1002`.
+1. **Three-principal read matrix (cheapest, most decisive).** Owner read, attacker read, anonymous read of the same object. Oracle: the attacker body matches the owner body on sensitive fields, not merely status 200. Control: the attacker reading their own object returns their data. Run `evaluate_differential_access` with the owner exchange as baseline and the attacker exchange as probe; it classifies allow/deny and flags body similarity so you are not eyeballing JSON.
+2. **Same-tenant vs cross-tenant pair.** Run the matrix twice: an object in the attacker's own tenant and one in the victim tenant. `200` on the same-tenant object and `403` on the cross-tenant one means the check is tenant-scoped and correct. `200` on both means the check is only "authenticated". This pair is what separates a finding from "the attacker had broad read".
+3. **Write, then read back as the owner.** `PATCH /api/documents/{victim_id}` with `{"title":"MUTATED_BY_B"}`, then `GET` as owner. A `200` to the attacker proves nothing; the owner's fresh read showing the new value is the proof. Repeat for `DELETE` (owner read returns 404) and for state transitions (`status`, `archived`, `owner_id`). The attacker's own re-read is not evidence — it may be a cached or per-user projection.
+4. **Parent/child mismatch.** `PUT /api/orgs/{attacker_org}/projects/{victim_project}`. Many handlers authorize the parent path segment and then update the child by its own id. Oracle: the victim project mutates while the URL's org is the attacker's. Variants: `/users/{me}/orders/{victim_order}`, `/teams/{attacker_team}/members/{victim_user}`.
+5. **Batch and array smuggling.** `{"ids":[own_id, victim_id]}` and `{"ids":[victim_id]}`. Middleware often authorizes the first element or treats the array as a set. Oracle: the victim record appears in the response or is mutated. Also send an array where a scalar is expected (`{"id":["victim"]}`) and vice versa — coercion paths routinely skip the check.
+6. **Opaque/global id decode and type swap.** Base64-decode `VXNlcjoxMDQy` and `gid://shopify/Customer/123`; rebuild with the victim id; then swap the type (`Invoice:999` → `User:999`). `node(id:)` resolves any type implementing the interface, and per-type authorization is often missing even when the typed query has it. Oracle: a type you should not read returns its fields.
+7. **Relational expansion.** `?expand=owner`, `?include=customer,billing`, JSON:API `include=`, `?fields=`. The base object may be scoped while the included relation is loaded by id with no tenant predicate. Oracle: the expanded sub-object belongs to another tenant. Same for `select`/`populate` params in ORMs.
+8. **Cursor and pagination tamper.** Base64-decode the attacker's `next_cursor`, change the tenant/user field or the offset, and re-issue. Oracle: rows from another tenant appear in the next page. An owner cursor presented in the attacker's session is still an object reference even when it is signed.
+9. **Second-order surfaces.** Create an export, report, webhook, or share link that *references* a victim id, then read the artifact. `POST /api/exports {"scope":{"project_id": victim}}` → download the CSV. `POST /api/webhooks {"filters":{"project_id": victim}}` → trigger an event and read the callback (`configure_callback_endpoint`, `check_callback_hits`). `POST /api/share {"document_id": victim}` → open the link anonymously. These paths authorize the *creation* call, not the *read*.
+10. **Version and transport drift.** Replay the object id against `/v1`, `/v2`, a mobile-only host, and GraphQL. A `403` on the current route and `200` on the legacy one is a live finding; confirm it is not an alias by sending a value the new validator rejects.
 
-### Step 3: Horizontal Read IDOR Verification
-1. Capture the request where `user_a` reads their own private resource `DOC_1001` via Caido:
-   ```http
-   GET /api/v1/documents/DOC_1001 HTTP/1.1
-   Host: target.com
-   Authorization: Bearer <user_a_token>
-   ```
-2. Replay the request replacing `user_a`'s credentials with `user_b`'s credentials using
-   `replay_across_principals` or Caido `repeat_request`:
-   ```http
-   GET /api/v1/documents/DOC_1001 HTTP/1.1
-   Host: target.com
-   Authorization: Bearer <user_b_token>
-   ```
-3. Evaluate the response:
-   - **Vulnerable**: Returns 200 OK containing `user_a`'s sensitive content.
-   - **Enforced**: Returns 403 Forbidden, 404 Not Found, or 401 Unauthorized.
-   - *Caution*: Check whether an empty array (`[]`) or generic response is returned. If so,
-     authorization is enforced.
+Stop rules: if rung 1 is `200/403/401`, rung 2 shows the same-tenant/cross-tenant split is correct, and rungs 4-9 are clean, the object-level control is real on this surface. Record coverage and move to a different object family — do not spend the remaining budget on cosmetic bypasses.
 
-### Step 4: Horizontal Write / Delete IDOR Verification
-1. Prepare a modification request targeting `DOC_1001` (e.g. changing title to `'MUTATED_BY_B'`).
-2. Transmit the modification request authenticated as `user_b`.
-3. If the server responds with 200/204:
-   - Re-fetch `DOC_1001` authenticated as `user_a`.
-   - Confirm that the title rendered to `user_a` now reads `'MUTATED_BY_B'`.
-   - If the victim's view shows the change, the Write-IDOR is mathematically verified.
+## Verification discipline
 
-### Step 5: GraphQL BOLA & Unbound Root Auditing
-GraphQL applications frequently enforce authorization on top-level REST routes while resolvers in GraphQL accept arbitrary IDs:
-1. **Test GraphQL Surface**: Test introspection queries or candidate root fields in custom scripts or via `repeat_request` to detect field suggestions and accessible unbound root queries (`viewer`, `user(id: ...)`, `invoice(id: ...)`).
-2. **GraphQL IDOR Queries**: Replay queries supplying `user_a`'s entity ID using `user_b`'s authentication token:
-   ```graphql
-   query {
-     organization(id: "org_user_a") {
-       members { email role }
-       billing { creditCardLast4 balance }
-     }
-   }
-   ```
-3. **GraphQL Mutation BOLA**: Probe mutations that mutate object state directly via input arguments:
-   ```graphql
-   mutation {
-     updateUserProfile(input: { userId: "user_a_id", email: "attacker@metis.local" }) {
-       user { id email }
-     }
-   }
-   ```
+- Baseline: owner reading the object. Control: attacker reading an object they own. Probe: attacker reading the victim object. All three are required; any two can be explained away.
+- A `403`/`404` is a negative, not a maybe. Do not re-test the same id with case, trailing-slash, or encoding variants more than once — if the router normalizes, the authorization decision does not change.
+- For write claims, the change must be observed from the owner's session, after the write, with a fresh request and no cache. Include the before value.
+- For existence hiding (`404` on foreign ids), the read path is not the finding; test write, delete, export, and share, where masking is frequently absent.
+- Do not report an IDOR because an id is sequential. Report it because a foreign principal received or changed the object. Enumeration is an acquisition story, not the vulnerability.
+- If the id is a UUIDv4 with no leak path, say so explicitly and downgrade to informational. A theoretical IDOR with no acquisition path is not a finding.
 
----
+## Evidence to file
 
-## 3. Defense Evasion & Authorization Bypasses
+- Owner exchange id (baseline read), attacker exchange id (probe), anonymous exchange id (control), and the attacker's own-object exchange (second control).
+- The exact identifier and how it was obtained (share link, `node(id:)`, export, activity feed, email header).
+- For writes: owner before/after reads plus the attacker's write response.
+- For second-order: the job/subscription creation request, the callback hit or artifact, and the artifact's contents.
+- The principal pair and both tenant ids, so the validator can re-run without guessing.
+- `create_vulnerability_report` with CWE-639 for the object reference; CWE-284/862 when the missing control is broader than one object.
 
-When naive object-level authorization checks block direct replacement, test common bypasses:
+## Dead ends
 
-### 1. HTTP Method Tunneling & Verb Tampering
-- If `DELETE /api/orders/1001` is blocked:
-  - Test `POST /api/orders/1001/delete`
-  - Test `POST /api/orders/1001` with header `X-HTTP-Method-Override: DELETE`
-  - Test `PUT /api/orders/1001?_method=DELETE`
+- Sequential-id guessing on a hardened target: ids are UUIDs or prefixed (`cus_`, `in_`) and the detail route is checked. One probe, then stop.
+- `X-User-Id` / `X-Organization-Id` header swaps: dead on any service that derives identity from the token. One request to confirm, not a campaign.
+- Method override and content-type transmutation: these were 2019's answer. Modern routers bind the same authorization middleware to all verbs. Test once on the one endpoint that looked inconsistent, not everywhere.
+- `?id=1&id=2` parameter pollution: frameworks take first or last deterministically and it rarely changes the authz decision. Cheap, low yield.
+- Reporting an unauthenticated endpoint that returns only public data. Check field sensitivity before filing.
 
-### 2. Zonal Transmutation & Content-Type Switching
-- If `application/json` enforces authorization via modern JSON schema middleware or edge filters:
-  - Convert request to `multipart/form-data` using `repeat_request(request_id, modifications={"transmute_zone": "multipart"})`
-  - Convert request to `application/x-www-form-urlencoded` using `repeat_request(request_id, modifications={"transmute_zone": "form"})`
-  - Check whether legacy body parsers bypass authorization filters while mutating the database.
+## Chain opportunities
 
-### 2b. Dynamic Token Correlation & Omni-Zone ERG Replay
-- When replaying requests across distinct principals using `replay_across_principals`:
-  - Metis automatically swaps authentication headers/cookies AND injects the target principal's `csrf_token`.
-  - With `substitute_entities=True`, Metis substitutes identifiers across Zone 1 (Path), Zone 2 (Query), Zone 3 (Headers e.g. `X-User-ID`), and Zone 4 (JSON & raw bodies) using the Entity Relationship Graph.
-- **Source Map Route Mining**: Call `harvest_source_maps(script_url=...)` on client `.js` bundles to unpack original TypeScript sources, exposing unlinked IDOR routes (`/api/v1/workspaces/{id}/audit_logs`), hidden parameter keys, and UUID schemas that standard crawlers miss.
-
-### 3. Automated Semantic Mutation & Array Smuggling
-- **HTTP Parameter Pollution**: Test query vs body parameter precedence (`?id=1002&id=1001`) via custom script or `repeat_request` to bypass authorization gateways.
-- **JSON Schema Tampering & Array Wrapping**: Send `{"id": [1001]}` via custom script or `repeat_request`. Many frameworks bypass authorization middleware when receiving an array while the database query executes `WHERE id IN (...)`.
-- **Batch & Bulk Endpoints**: Test `{"ids": [1002, 1001]}` where authorization middleware only checks ownership of the first element (`1002`) while the worker processes all entries.
-
-### 4. Case Variation & Composite Keys
-- Parameter casing: `userId`, `userid`, `USER_ID`, `user_id`.
-- Tenant / Org scoping headers: Add `X-Tenant-ID`, `X-Organization-Id`, or `X-Workspace-Id` to
-  test if cross-tenant scoping can be manipulated.
-
-### 5. Modern ORM Type-Safety Fallacies & Relational BOLA
-Modern cloud applications heavily utilize Object-Relational Mappers (Prisma, TypeORM, Drizzle, SQLAlchemy, Hibernate). Developers frequently assume TypeScript compilation or ORM schema constraints guarantee access control:
-- **Unscoped Primary Key Lookups**: Endpoints frequently query `prisma.document.findUnique({ where: { id } })` without adding the session tenant filter (`where: { id, tenantId: session.tenantId }`). An attacker simply swaps the UUID/ID.
-- **Relational Parent-Child Disconnection (Foreign Key Tampering)**:
-  Nested endpoints such as `/api/workspaces/{workspace_id}/projects/{project_id}` often validate that the authenticated user has access to `{workspace_id}` (attacker's workspace), but the backend ORM query mutates `{project_id}` directly (`Project.update({ where: { id: project_id }, data: ... })`) without verifying that `project.workspace_id == workspace_id`.
-  - **Attack Probe**: Send `PUT /api/workspaces/<attacker_workspace_id>/projects/<victim_project_id>` with attacker credentials. If the victim project mutates, relational BOLA is confirmed.
-- **Nested Relation & ORM Connect Injection**:
-  Modern ORMs allow nested relational updates in JSON request bodies (e.g. Prisma's `connect` syntax). During creation or update requests, inject relational connect objects:
-  ```json
-  {
-    "name": "Audit Report",
-    "organization": {
-      "connect": { "id": "<victim_org_id>" }
-    },
-    "ownerId": "<victim_user_id>"
-  }
-  ```
-  If the backend binds the entity to the victim's tenant or reassigns ownership, cross-tenant data hijacking is achieved.
-
-### 6. Global Object ID (Relay / Base64 Encodings) Dissection
-Enterprise GraphQL and modern REST APIs frequently expose opaque strings intended to obscure direct object references (e.g., `gid://shopify/Customer/12345` or `VXNlcjoxMDQy`):
-- Inspect all opaque identifiers for Base64, Hex, or UUID encoding.
-- Decode Base64 identifiers (e.g. `echo -n "VXNlcjoxMDQy" | base64 -d` -> `User:1042`).
-- Tamper with the internal type name or numeric identifier (`User:1041` -> `VXNlcjoxMDQx`), and replay across principals.
-- Probe cross-type substitution: replace an `Invoice:999` ID with `User:999` or `Organization:999`.
-
-### 7. Second-Order IDOR in Async Tasks, Webhooks & Exports
-In mature SaaS applications, immediate synchronous endpoints may enforce authorization, but asynchronous background task systems (Celery, BullMQ, Sidekiq, Temporal) run with ambient system authority:
-- **Webhook Subscriptions**: Subscribe an attacker-controlled endpoint to events while passing victim entity filters (`"filters": {"project_id": "<victim_project_id>"}`). If the webhook worker emits event notifications containing victim data, second-order IDOR is verified.
-- **Asynchronous Data Exports & Reports**: Initiate a bulk export request (`POST /api/export/csv`) supplying victim resource IDs (`{"export_scope": {"workspace_id": "<victim_workspace_id>"}}`). Retrieve the resulting download link when processing completes.
-
----
-
-## 4. Exploitation & Chaining
-
-1. **Leaked UUID + IDOR Chaining (XBOW Recipe)**:
-   When IDs are UUIDs, use `synthesize_attack_chains` to chain a leaked UUID from a public profile,
-   analytics API, or search endpoint with the IDOR sink.
-2. **IDOR to Account Takeover (Critical)**:
-   Target password reset endpoints, email update endpoints, or MFA disable endpoints referencing
-   `user_id`:
-   `POST /api/user/1001/change-email` with `{"email": "attacker@metis.local"}`.
-3. **Mass Assignment + IDOR**:
-   Combine IDOR parameter modification with mass assignment to overwrite privileged role fields
-   (`is_admin`, `role`).
-
----
-
-## 5. Verification Checklist Before Reporting
-
-Before calling `create_vulnerability_report`, ensure your proof meets the highest evidentiary standard:
-
-- [ ] **Dual-Principal Evidence**: Provide full request and response traces for both `user_a`
-      (owner) and `user_b` (attacker).
-- [ ] **Data Disclosure Proof**: Demonstrate that sensitive data belonging to `user_a` is returned
-      to `user_b`.
-- [ ] **Victim ID Acquisition**: Document how `user_a`'s identifier was obtained or enumerated.
-- [ ] **Write Confirmation**: For mutation/deletion flaws, confirm the state change was verified
-      from `user_a`'s session.
-- [ ] **HTTP Exchange IDs**: Attach Caido exchange IDs for both sessions (`http_exchange_ids=[...]`).
-- [ ] **CWE Tagging**:
-  - Insecure Direct Object Reference: Set `cwe="CWE-639"`.
-  - Improper Access Control: Set `cwe="CWE-284"`.
+- `record_primitive(primitive_type="foreign_object_read", ...)` → data-exposure report; if the object is a credential, session, or reset token, chain to ATO.
+- `record_primitive(primitive_type="foreign_object_write", ...)` → integrity/tenant takeover; pair with `mass_assignment` to set `owner_id`/`role`.
+- `record_primitive(primitive_type="leaked_uuid", ...)` → makes an otherwise-unreachable BOLA reachable; `synthesize_attack_chains` pairs the leak with the sink.
+- IDOR on `user_id` in an email/phone change → `account_takeover_auth`.
+- IDOR on an export or share link → unauthenticated data access; escalate severity by volume and sensitivity.

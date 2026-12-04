@@ -1,146 +1,118 @@
 ---
 name: attack_chaining
-description: Multi-step exploit chain synthesis and execution combining low-severity primitives into high-impact vulnerabilities (XBOW methodology)
+description: Valuing low-severity primitives and proving composed impact end-to-end, with the acquisition and authority hops demonstrated
 class: attack_chaining
 class_registry: false
 tier: methodology
 display_name: Attack Chaining (Multi-Primitive Exploit Synthesis)
 note: Not a vulnerability class — the engine owns chaining (capability lattice + hop library + plan_attack_objective). This file is reference material.
 ---
-# Multi-Step Attack Chaining (XBOW Methodology)
+# Multi-Step Attack Chaining
 
-Real-world high-impact vulnerabilities rarely present as standalone, unauthenticated single-step bugs. Like state-of-the-art autonomous systems (XBOW, Google Project Zero Naptime), Metis uses an active **Exploit Primitive Blackboard** (`record_primitive`, `list_primitives`) and **Chain Synthesis Engine** (`synthesize_attack_chains`) to systematically combine lower-severity building blocks into devastating Critical and High vulnerabilities.
+## When this applies
 
-## Core Chaining Principles
+- You hold two or more low or medium primitives that are individually informational: a leaked identifier, an open redirect, a CORS reflection, a file-read path, an SSRF that only reaches an allowlisted host.
+- You hold a sink with no acquisition path (an IDOR on a UUID you cannot guess) or an acquisition path with no sink (a public directory that leaks IDs).
+- A low-impact action changes how another system trusts you: a subdomain you control, an email you can receive, a webhook you can point, a tenant you can create.
+- One component's output is another component's input: an export consumed by an importer, a JWT minted by one service and accepted by another, a file written by an upload and read by a renderer.
+- A program has already closed one of your findings as "low" and the impact only appears when it is combined with something else.
 
-1. **Primitives Are Stepping Stones, Not Terminal Deliverables**:
-   A leaked UUID, an open redirect, a CORS reflection, a file-read path, or an SSRF allowlist restriction are rarely critical on their own. Never dismiss them or file them as isolated Low findings until you have evaluated how they combine with downstream sinks.
-2. **Attacker-Acquisition Principle**:
-   An IDOR or authorization flaw is only triaged as a high-severity finding when the attacker can realistically acquire the target identifier. Linking a public endpoint leaking UUIDs (`leaked_uuid`) with an object endpoint satisfies the attacker-acquisition requirement and turns a theoretical issue into a confirmed breach.
-3. **Automated Blueprint Generation**:
-   Whenever multiple primitives or low/medium findings exist, call `synthesize_attack_chains()` to generate concrete, executable multi-hop blueprints.
+## Mature-program reality
 
----
+Most "chain" reports fail for one of three reasons, and none of them is the engine:
 
-## The 10 Canonical Exploit Chaining Recipes
+1. **The hops are speculative.** "Open redirect could be used to bypass SSRF allowlist" without an SSRF sink is a hypothesis. Triagers close it in one line. Every hop must be executed, not described.
+2. **The acquisition story is missing.** An IDOR on an unguessable UUID is not high until you show how the attacker gets the UUID. The leak is a separate, provable hop; without it the severity is capped at the object-level check.
+3. **It is one bug with extra steps.** If fixing the first hop removes the impact, the program will treat it as one finding and pay once. That is fine, but do not present it as a chain and expect chain severity.
 
-### 1. Open Redirect -> SSRF Egress Allowlist Bypass (Critical)
-- **Component A**: Open redirect (`/redirect?url=...` or `/auth/login?return_to=...`).
-- **Component B**: Server-side URL fetcher / webhook / preview sink that restricts destinations to an internal allowlist (e.g. `*.target.local`).
-- **Chain Mechanic**: The SSRF sink validates that the input URL begins with `https://target.local/`. It makes the request; the server responds with HTTP 302 pointing to `http://169.254.169.254/latest/meta-data/` or internal service (`http://127.0.0.1:8080`). The HTTP client follows the redirect internally without re-validating the allowlist.
-- **Impact**: Full cloud metadata exfiltration (IAM roles, temporary AWS keys) or internal administrative access.
+What a mature program *does* pay for is a composed impact that crosses a trust boundary the program cares about: tenant → tenant, user → admin, staging → production, external → internal, read → write, or a low-value action repeated into a financial loss. The chain is worth exactly its terminal impact, discounted by how much of it you actually executed.
 
-### 2. Open Redirect -> OAuth / OIDC Code & Token Theft (Critical)
-- **Component A**: Open redirect on target domain.
-- **Component B**: OAuth 2.0 / OIDC `/authorize` endpoint validating `redirect_uri` by domain prefix (`https://target.local/*`).
-- **Chain Mechanic**: Inject the open redirect into `redirect_uri`: `https://target.local/oauth/authorize?client_id=...&redirect_uri=https://target.local/redirect?url=https://attacker.com/callback`. The identity provider validates that the domain starts with `target.local`, completes authorization, and sends the authorization code/token to the open redirect, which forwards it to the attacker.
-- **Impact**: Full victim Account Takeover (ATO).
+## Fingerprint first
 
-### 3. Information Disclosure / Leaked UUID -> IDOR / BOLA (High / Critical)
-- **Component A**: Discovery endpoint, public profile list, or debug error leaking victim UUIDs/account numbers (`leaked_uuid`).
-- **Component B**: Object endpoint requiring a valid, high-entropy UUID (`/api/orders/{uuid}`, `/api/users/{uuid}/profile`).
-- **Chain Mechanic**: Replay the target object request from an unprivileged account (`user_a`), substituting the victim UUID from Component A.
-- **Impact**: Cross-tenant data exfiltration or state tampering on endpoints previously dismissed as unguessable.
+Do not start from the primitives. Start from the terminal impact and work backwards.
 
-### 4. Arbitrary File Read (LFI) -> Secret Key Recovery -> Deserialization / Session Forgery RCE (Critical)
-- **Component A**: Path traversal / local file inclusion reading application files (`/proc/self/environ`, `.env`, `settings.py`).
-- **Component B**: Application framework using signed sessions or deserialization (Flask/Django `SECRET_KEY`, Laravel `APP_KEY`, Express cookie secret).
-- **Chain Mechanic**: Use Component A to read the server's configuration and extract cryptographic secrets. Use the recovered secret to sign a forged administrative session cookie or construct a signed Python `pickle` / Ruby `Marshal` / PHP serialization payload.
-- **Impact**: Remote Code Execution (RCE) or Full Admin Account Takeover.
+1. **Name the terminal impact and its owner.** "Read another tenant's invoices", "assume the production AWS role", "send mail as the target domain", "execute code on the API host". Each has an owning system whose log will be your evidence. If you cannot name the owner, you do not yet have a target.
+2. **Find the bottleneck.** For that impact, which hop is missing: *acquisition* (you need an ID or secret you cannot get), *authority* (you can reach the action but not with the right principal), *execution* (you can invoke it but the parser rejects the payload), or *persistence* (it works once but does not stick)? The bottleneck sets the next probe, and usually it is acquisition.
+3. **Value each primitive before composing.** Reach × authority × repeatability × detectability. A primitive that reaches an internal admin panel with the victim's cookie is worth more than one that reaches a public health endpoint with no session, even if both are "SSRF".
 
-### 5. Client-Side Path Traversal (CSPT) -> CSRF Bypass / State Mutation (High)
-- **Component A**: Client-side JavaScript fetching dynamic paths from user-controlled parameters (`fetch('/api/user/' + user_input)`).
-- **Component B**: Protected administrative API endpoint that requires CSRF tokens or SameSite cookies.
-- **Chain Mechanic**: Inject path traversal sequences (`../../api/admin/promote_user`) into the parameter. The browser issues a first-party authenticated request, bypassing CSRF protections because it originates from native application JavaScript.
-- **Impact**: Unauthorized administrative state changes.
+## Test ladder
 
-### 6. CORS Misconfiguration -> Authenticated Cross-Origin Exfiltration (High)
-- **Component A**: CORS header reflecting origin (`Access-Control-Allow-Origin: <arbitrary>`) with `Access-Control-Allow-Credentials: true`.
-- **Component B**: Authenticated API endpoint exposing PII, billing, or secrets.
-- **Chain Mechanic**: Host an attacker page that issues `fetch('<api_url>', {credentials: 'include'})` and sends the parsed JSON back to the attacker.
-- **Impact**: Sensitive user data exfiltration across origins.
+**Rung 1 — prove the terminal sink alone.** Execute the last hop directly, with a legitimate principal and legitimate inputs, and record the effect. Oracle: the target system's record. Proves the sink exists and gives you the evidence format the final report needs. If the sink does not work even with full authority, the chain has no destination; stop.
 
-### 7. Mass Assignment -> Vertical Privilege Escalation (Critical)
-- **Component A**: Model schema reflection or error trace showing unmapped administrative fields (`role`, `is_admin`, `tier`).
-- **Component B**: User registration, profile update, or order checkout endpoint.
-- **Chain Mechanic**: Include `{"role": "admin", "is_admin": true}` in the write payload.
-- **Impact**: Elevation of privilege from standard user to system administrator.
+**Rung 2 — prove the acquisition hop.** Show that an unprivileged attacker can obtain the identifier, secret, or position the sink needs: enumerate the public directory, read the export, receive the email, register the lookalike tenant. Oracle: the value obtained by an account that should not have it. Proves the "unguessable" defence is gone. Without this rung, an IDOR stays medium.
 
-### 8. Stored / Reflected XSS -> CSRF Token Theft & Account Takeover (Critical)
-- **Component A**: Cross-Site Scripting (XSS) reflection or storage.
-- **Component B**: State-changing endpoints protected by anti-CSRF tokens and SameSite cookies.
-- **Chain Mechanic**: Inject JavaScript payload that reads the CSRF token from the DOM or `/api/csrf-token` and issues the state-changing request (e.g. changing the victim's email or adding an attacker SSH key) directly from the victim's browser session.
-- **Impact**: Complete account takeover bypassing all CSRF defenses.
+**Rung 3 — prove the authority transfer.** The critical, most-often-skipped hop: does the context from hop 1 survive into hop 2? A cookie set on `a.example.com` does not automatically travel to `api.example.com`; a token minted for service A is not accepted by B unless audience validation is broken; an SSRF's internal response is not visible to you unless it is reflected. Oracle: the second hop executes *with the first hop's authority*, not with yours. Proves the chain is connected rather than adjacent.
 
-### 9. SSRF -> Internal Unauthenticated Service -> Remote Code Execution (Critical)
-- **Component A**: Server-Side Request Forgery reaching internal network addresses (`127.0.0.1` or `10.0.0.0/8`).
-- **Component B**: Internal unauthenticated infrastructure (Redis on port 6379, Memcached on 11211, Docker daemon on 2375, Elasticsearch on 9200).
-- **Chain Mechanic**: Use SSRF with protocol smuggling (`gopher://` or raw HTTP request bodies) to write SSH keys or crontab entries to Redis, or deploy a container via Docker API.
-- **Impact**: Remote Code Execution on backend infrastructure.
+**Rung 4 — compose with no manual steps.** Run the sequence end to end with only the primitives, no hand-editing between hops. `execute_attack_chain(chain_id=..., dry_run=True)` first to inspect the resolved templates and variable bindings, then execute. Oracle: the terminal effect appears without you pasting a token or an ID by hand. Proves reproducibility. If a human must intervene, the chain is not yet automated and triage will struggle to reproduce it.
 
-### 10. File Upload -> Path Traversal -> Web Shell Execution (Critical)
-- **Component A**: File upload endpoint with weak filename sanitization.
-- **Component B**: Directly accessible static asset directory or script execution directory.
-- **Chain Mechanic**: Upload file with filename traversal (`../../var/www/html/shell.php` or `test.php%00.png`), bypassing content-type validation while ensuring the web server treats the file as executable script.
-- **Impact**: Remote Code Execution via web shell.
+**Rung 5 — negative control.** Remove one hop and re-run. Oracle: the terminal impact disappears. Proves the hop is load-bearing rather than decorative. If the impact survives without a hop, that hop is not part of the chain and should not be in the report.
 
-### 11. Multi-Step Workflow Step-Skipping -> Financial / State Invariant Violation (Critical)
-- **Component A**: Multi-step transaction tracked via `record_workflow_state` (Cart $\rightarrow$ Apply Discount $\rightarrow$ Authorize $\rightarrow$ Capture).
-- **Component B**: Final capture or fulfillment endpoint that trusts preceding stage tokens without server-side validation.
-- **Chain Mechanic**: Synthesize chain via `synthesize_attack_chains()` to skip payment authorization or replay initial discount parameters across multiple finalize requests.
-- **Impact**: Financial fraud, zero-cost purchasing, or unauthorized license activation.
+**Rung 6 — one-bug test.** Ask: if the first hop were fixed, would the impact remain? If no, you have one vulnerability with a narrative. Report it as that vulnerability, at the severity of its terminal impact, and do not inflate the hop count. If yes, you have a genuine composition and each independent fix matters.
 
-### 12. HTTP Zonal Transmutation -> WAF Inspection Bypass -> Parser Execution (Critical)
-- **Component A**: High-impact injection payload (SQLi, Command Injection, LFI, SSTI) blocked by edge WAF on JSON or query string parameters.
-- **Component B**: Backend application framework supporting multiple body parsers (multipart, urlencoded, JSON).
-- **Chain Mechanic**: Mutate payload with custom evasion encoding and transmute request zone using `repeat_request(request_id, modifications={"transmute_zone": "multipart"})`.
-- **Impact**: Complete bypass of perimeter WAF rules and direct execution of injection payloads against backend data stores.
+**Rung 7 — cross the boundary that pays.** Prefer chains that move between trust domains over chains that stay inside one: staging credentials accepted in production, a tenant-A token accepted by tenant B, a support-role session reaching an admin action, an external webhook reaching an internal service. Oracle: the receiving system's own authorization decision, not the sending system's. Proves the boundary, which is what the program is actually buying.
 
----
+**Rung 8 — amplify with the target's own features.** Once a primitive gives you a small effect, use the product to multiply it: an export that includes all tenants, an email tool that sends to arbitrary recipients, a webhook that retries, a batch endpoint that accepts an array. Oracle: the multiplied effect in the target's records. Proves impact at scale without you building an external exploit.
 
-### 13. Secondary Trust Domain Infiltration -> Core Service Token Replay / PostgREST Exploitation
-- **Component A**: Auxiliary or customer-facing domain (e.g., `billing.domain.com`, `auth.domain.com`) with open registration or auto-confirm (e.g. Supabase, Firebase, Auth0).
-- **Component B**: Core application microservices (`api.domain.com`, `eu.domain.com`) or PostgREST database endpoints.
-- **Chain Mechanic**: Register an unprivileged account on Component A, mint a platform JWT, and replay it against Component B, or dump tenant data from exposed database tables using PostgREST filters (`/rest/v1/customers?select=*`).
-- **Impact**: Cross-tenant data exposure, unauthorized access to internal billing records or infrastructure.
+## Primitive valuation
 
-### 14. Webhook Destination Validation Bypass -> Internal Network Reconnaissance / Blind SSRF
-- **Component A**: Webhook or integration configuration accepting arbitrary destination URLs, where URL parser accepts internal IP representations (loopback `127.0.0.1`, decimal/octal IP, or label prefix bypass).
-- **Component B**: Asynchronous event dispatching system (triggered by site updates, profile changes, exports, invitations, or API key generation).
-- **Chain Mechanic**: Configure webhook destination pointing to an internal target or listener. Trigger auxiliary application events or prompt the operator (`wait_for_user`) if licensed events are required.
-- **Impact**: Internal network port scanning, cloud metadata access, or remote service exploitation.
+| Primitive | What it is worth | What it still needs |
+|---|---|---|
+| `leaked_uuid` / `leaked_id` | Turns an unguessable IDOR into a real one | An object endpoint that accepts it, and a principal pair |
+| `open_redirect` | A hop that defeats allowlists and redirect-URI checks | A sink that follows redirects, or an OAuth client that trusts the domain |
+| `ssrf_reach` | Internal network position | A service worth reading, or metadata with header control |
+| `ssrf_header_control` | Cloud identity, not just reach | A metadata endpoint that needs a header or method |
+| `file_read` | Source, config, secrets | A secret that unlocks a second system |
+| `stored_xss` | Same-origin script execution | A victim with a session, or a privileged page it can call |
+| `cors_reflection` | Authenticated cross-origin reads | `Allow-Credentials: true` and a victim who visits your page |
+| `subdomain_takeover` | A trusted origin | Cookie scope, OAuth redirect, or CSP trust to convert it |
+| `cloud_iam_credential` | The cloud account | Permissions worth using, and a non-destructive proof |
+| `jwt_signing_secret` | Any identity the issuer can mint | A claim shape the target accepts |
+| `webhook_destination` | A stored request into an internal network | An event that fires, and a redirect or parser gap |
+| `agent_confused_deputy` | The agent's credential | A tool whose action the user cannot perform directly |
 
-### 15. Client-Side Path Traversal (CSPT) -> Web Cache Deception & Session Theft (Critical)
-- **Component A**: Client-side fetch or XHR sink where the destination path is derived from URL parameters, hash, or path segments (`fetch('/api/v1/user/' + path)`).
-- **Component B**: Caching proxy, CDN, or reverse proxy configured to cache responses matching static asset file extensions (`.css`, `.png`, `.js`, `.ico`).
-- **Chain Mechanic**: Inject path traversal into the fetch destination to traverse into a static cacheable extension: `../../api/user/profile/avatar.png` or `../../user/settings.css`. The edge cache stores the authenticated JSON/profile response containing victim bearer tokens, session identifiers, or PII under the static public URL. An unauthenticated attacker accesses the public static URL to retrieve the cached victim credentials.
-- **Impact**: Unauthenticated Full Account Takeover (ATO) across all users visiting the trapped page.
+If a primitive is not in this table, value it the same way: what does it reach, with whose authority, how often, and who notices.
 
-### 16. RFC 3986 & URI Parser Differential -> Gateway ACL Bypass -> Admin Execution (High / Critical)
-- **Component A**: Reverse proxy, WAF, or API gateway (Envoy, Nginx, Cloudflare) evaluating route-based access control rules (e.g. denying `/admin/*` or `/internal/*`).
-- **Component B**: Backend application framework (Spring, Express, Rails, Django) with divergent URI normalization rules.
-- **Chain Mechanic**: Identify normalization divergence: URI dot-segment stripping (`/%2e%2e/` or `/foo/..;/admin`), userinfo confusion (`@`), or parameter matrix confusion (`/admin;foo/`). Send requests routed through public gateway: the gateway sees a safe route and allows passage; the backend normalizes the path to the protected administrative controller.
-- **Impact**: Complete bypass of API Gateway authorization policies and direct execution of internal endpoints.
+## Verification discipline
 
-### 17. Single-Packet HTTP/2 Concurrency Burst -> State Invariant & Limit Bypass (High / Critical)
-- **Component A**: High-concurrency state mutation endpoint (coupon redemption, gift card apply, refund processing, inventory reservation, seat assignment).
-- **Component B**: Database transaction isolation without row-level pessimistic locking (`SELECT ... FOR UPDATE`).
-- **Chain Mechanic**: Use `send_race_burst(protocol="h2", concurrency=20)` to synchronize 20-30 identical mutation frames into a single TCP packet. All requests hit the application runtime in the same millisecond window, passing balance/redemption validation before the first commit persists.
-- **Impact**: Financial double-spending, coupon multiplication, or exceeding allocated license/credit limits.
+- Every hop gets its own exchange IDs and its own control. A chain report without per-hop evidence reads as speculation.
+- The terminal impact is proven in the owning system, not inferred from the last HTTP response.
+- The acquisition hop is proven from an account that should not have the value. "I knew the UUID" is not acquisition.
+- The authority hop is proven by showing the second action executed under the first hop's identity, not yours.
+- Severity is the terminal impact; credit is only the hops you executed. Do not claim a hop you did not run.
+- Use `replay_across_principals` for the principal-boundary hops so cookies, CSRF tokens, and tenant headers are correct.
+- Run the whole chain three times. A chain that works once is a timing artefact or a cache.
+- If a hop is out of scope (a third-party SaaS, a production customer), stop at the boundary and report the reachable impact, not the imagined one.
 
-## Execution Workflow
+## Evidence to file
 
-1. **Publish Primitives**:
-   Whenever an agent discovers an open redirect, a leaked identifier, a secret, or a path traversal sink, immediately invoke `record_primitive(primitive_type, value, source_surface, description)`.
-2. **Synthesize Candidates (N-Hop Graph & Canonical Recipes)**:
-   Invoke `synthesize_attack_chains()` to compute valid chain blueprints. The engine automatically traverses capability state transitions to discover 2-hop, 3-hop, and 4-hop attack sequences, interpolates variable bindings, and attaches `bound_request_templates`.
-3. **Execute & Verify Chain (`execute_attack_chain`)**:
-   Instead of manually orchestrating complex multi-step HTTP requests:
-   - Call `execute_attack_chain(chain_id="chain-...", dry_run=True)` to inspect the resolved request templates and variable extraction mappings.
-   - Call `execute_attack_chain(chain_id="chain-...", override_variables={"target_base_url": "https://..."})` to execute the sequence automatically. Metis extracts intermediate tokens, binds parameters into downstream requests, validates step oracles, and generates a complete Markdown reproduction PoC.
-4. **Report Consolidated Finding**:
-   Report the successful chain via `create_vulnerability_report`:
-   - Title: "[Chain] <Step 1 Primitive> to <Terminal Sink> yielding <Impact>" (e.g. "[3-Hop Chain] File Read -> Secret Recovery -> Administrative RCE").
-   - Severity: Score the **final impact** (Critical or High), not the initial stepping stone.
-   - Evidence: Document each hop and include HTTP request traces generated by `execute_attack_chain`.
-   - Link: Invoke `link_primitive_to_vulnerability(primitive_id, report_id)` for provenance tracking.
+- A one-line impact statement naming the terminal system and the data or action gained.
+- A hop table: primitive, request, exchange ID, oracle, and the control that proves it.
+- The acquisition proof: the request that returned the identifier, and the account that made it.
+- The authority proof: the second hop's request carrying the first hop's cookie, token, or session.
+- The terminal record: the row, the message, the object, the log line, with a timestamp.
+- The negative control: the same chain with one hop removed, and the absence of impact.
+- The one-bug verdict: whether fixing hop 1 removes the impact, stated explicitly.
+
+## Dead ends
+
+- "Open redirect → SSRF" with no SSRF sink, or "SSRF → RCE" with no internal service: two hypotheses stapled together.
+- "IDOR on a UUID" with no leak and no enumeration: medium at best, and triagers know it.
+- Chaining two informational findings (version banner + directory listing) into a "critical": no terminal impact.
+- Self-XSS plus a "victim visits a page" assumption: the victim step is the finding, and it is usually missing.
+- A staging-only chain presented as production impact: different trust domain, usually out of scope.
+- Counting hops as severity. Three hops that end at "read your own data" are worth less than one hop that ends at another tenant's.
+- Re-describing the engine's canonical recipes instead of executing them. A blueprint is not a PoC.
+- A chain that requires the victim to be an administrator, logged in, on a specific page, at a specific time: state the preconditions or the severity collapses in triage.
+
+## Chain opportunities
+
+The primitives worth recording, and what each composes into:
+
+- **Acquisition → object access.** `leaked_uuid` + `idor` → cross-tenant read. Record both; the leak alone is informational.
+- **Redirect → trust bypass.** `open_redirect` + `ssrf_reach` or `oauth_redirect_trust` → metadata access or code theft. The redirect must be on the allowlisted domain.
+- **Read → impersonation.** `file_read` or `debug_credential` + `jwt_signing_secret` → forged admin session. Prove the forged token is accepted, not just minted.
+- **Origin → trust.** `subdomain_takeover` + `cookie_scope_exposure` or `csp_script_trust` → account takeover or script injection on the main origin.
+- **Agent → infrastructure.** `agent_confused_deputy` + `tool_argument_injection` → SSRF, file read, or command execution under the agent's credential.
+- **Small effect → scale.** Any write primitive + a batch or export endpoint → mass impact. The amplifier is a separate hop and needs its own proof.
+
+Call `synthesize_attack_chains` to generate candidates, but treat its output as a hypothesis list. `plan_attack_objective` sets the terminal goal; `execute_attack_chain` proves it. Only the executed chain goes into `create_vulnerability_report`, and only the hops you ran go into the evidence.

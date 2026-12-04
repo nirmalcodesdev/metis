@@ -1,6 +1,6 @@
 ---
 name: information-disclosure
-description: Information disclosure testing covering source maps, exposed assets, credential leakage, debug endpoints, and secret verification
+description: "Secrets and exposed-asset testing: live credential verification, source-map and .git reconstruction, debug endpoints, open storage"
 class: secrets_exposed_assets
 tier: core
 display_name: Secrets and Exposed Assets (Information Disclosure, Credential Leakage, Exposed Backups/Admin)
@@ -26,121 +26,99 @@ keywords:
 - token leakage
 closure: repository, config, backup, debug, and client-bundle surfaces enumerated with no restricted-access secret reachable, or exposure is proven with restricted access
 ---
-# Secrets and Exposed Assets Specialist Playbook
+# Secrets and Exposed Assets (Information Disclosure, Credential Leakage)
 
-Information disclosure and asset exposure vulnerabilities provide attackers with the building blocks for high-severity exploitation: source code reconstruction, configuration secrets, internal API keys, database credentials, staging environments, and undocumented administrative endpoints. On bug bounty platforms (HackerOne, Bugcrowd, YesWeHack), exposing critical cloud keys (AWS, GCP, Azure), database connection strings, or production source maps often commands high or critical severity payouts.
+## When this applies
 
-As an autonomous penetration testing agent, your objective is to systematically harvest, verify without disruption, and report actionable credential leaks and exposed infrastructure assets.
+- The app ships a JavaScript bundle, a source map, a mobile binary, or a desktop client that talks to an API.
+- A framework with a debug mode or management surface is in use: Spring Boot Actuator, Django `DEBUG`, Laravel Telescope, Rails, Go `pprof`, Symfony profiler.
+- Object storage, a database, or a BaaS is part of the stack: S3/GCS/Azure Blob, Firebase, Supabase, Elasticsearch, Mongo.
+- Backup, export, or temporary files are plausible: `.sql`, `.bak`, `.old`, `.zip`, `.swp`, `~`, `.DS_Store`, `WEB-INF/`, `META-INF/`.
+- A CI/CD or IaC pipeline exists: `.gitlab-ci.yml`, Jenkins, Terraform state, Docker layers, build artifacts.
+- A third-party integration key must exist somewhere: maps, analytics, email, payments, search, error tracking, AI provider.
 
----
+## Mature-program reality
 
-## Core Rules for the Agent
+`/.git/HEAD` and `/.env` are in every scanner's wordlist, and mature programs have either fixed them or classified them informational. The class still pays, but the value moved from *finding* a string to *proving* an authority:
 
-1. **Information Without Impact Is NOT a Vulnerability**:
-   Merely discovering software version numbers (e.g. `Server: Apache/2.4.41` or `X-Powered-By: Express`) or public API documentation without actionable risk is Informational and does NOT justify a standalone report. You MUST demonstrate:
-   - Direct leakage of sensitive secrets (private keys, API tokens with verified privileges, database passwords, session seeds).
-   - Sensitive internal infrastructure disclosure (unauthenticated admin dashboards, staging environments, internal microservices).
-   - Direct source code extraction (`.git` dumps, source maps with proprietary business logic or hidden endpoints).
-2. **Always Verify Token Authenticity Safely**:
-   When an API key or secret token is discovered, perform safe, non-destructive validation to prove validity (e.g. AWS `sts get-caller-identity`, Stripe `GET /v1/balance` with read-only test, GitHub `GET /user`). Never perform destructive operations (deleting data, creating resources that incur financial charges).
-3. **Automate JS Bundle & Source Map Analysis**:
-   Do not read minified JavaScript manually. Use Metis's automated tools:
-   - `discover_api_surface()`: Scans all captured JS responses in Caido to extract hidden REST endpoints, GraphQL operations, sensitive parameters, and potential secrets.
-   - `harvest_source_maps()`: Fetches `.js.map` files to unpack original TypeScript sources, exposing unlinked admin routes, backend DTO interfaces, and hidden keys.
-4. **Capture Caido HTTP Exchange IDs**:
-   Attach the Caido `request_id` for the request that disclosed the secret or exposed asset in `http_exchange_ids`.
+- **Verification is the finding.** A regex match is a lead. A key that authenticates, with a scope you can name, is a high-severity report. A revoked key is a hygiene note. The whole discipline is non-destructive proof of capability.
+- **Source maps are usually intentional.** Sentry, Vercel, and most modern build pipelines publish maps on purpose. A map alone is informational. The value is the *route list* it exposes — unlinked admin endpoints, internal API paths, feature flags — which becomes a `shadow_api` or `bfla` finding when you call one and it works.
+- **The live secret is in the bundle, not the map.** Client bundles routinely embed Stripe secret keys, Algolia admin keys, Firebase service accounts, Mapbox secret tokens, Supabase `service_role` JWTs, PostHog personal keys, GitHub PATs, Slack webhooks, and AI provider keys. Public keys (`pk_live`, Firebase `apiKey`, Maps browser key) are by design; the private counterpart is not.
+- **BaaS misconfiguration beats leaked keys.** A Supabase anon key is public by design; the finding is a table with RLS disabled. A Firebase `apiKey` is public; the finding is an open Realtime Database or permissive Storage rules. Test the *authorization*, not the key.
+- **Debug endpoints are back.** Actuator `/env` and `/heapdump`, Go `/debug/pprof/heap`, Laravel `/telescope`, Symfony `/_profiler`, Django tracebacks. A heap dump is a credential mine and often the fastest path from "informational" to "critical".
+- **Reconstruction beats disclosure.** A `.git` directory that lets you rebuild the repo is a lead; the repo's history containing a live AWS key is the finding. Same for a backup that contains a session signing secret.
 
----
+## Fingerprint first
 
-## 1. High-Value Target Asset Categories
+1. **Enumerate the client surface.** `discover_api_surface` over captured bundles, then `harvest_source_maps` on any script with `//# sourceMappingURL=`. Oracle: a list of routes, internal hostnames, and candidate key shapes. This is cheap, passive, and tells you whether the app is a SPA with a hidden API or a server-rendered app with nothing to mine.
+2. **One storage and one debug probe.** Request `/.git/HEAD` and the framework's canonical debug path (`/actuator`, `/actuator/env`, `/_profiler`, `/telescope`, `/debug/pprof/`). Oracle: `ref: refs/heads/` for git, a JSON property dump for Actuator, a profiler toolbar token. Both are harmless GETs and decide which branch gets the budget.
 
-### 1. Source Maps & Client Code Reconstruction
-- **Vectors**: Frontend bundles (`app.js`, `main.js`, `vendor.js`) that reference `.js.map` files via `//# sourceMappingURL=...`.
-- **Target Assets**: Original TypeScript files, internal React/Next.js/Vue component code, comments containing developer credentials, unlinked administrative routes (`/admin/dashboard`, `/internal/metrics`), and backend API request models.
+## Test ladder
 
-### 2. Exposed Version Control & Configuration Artifacts
-- **Git Repositories**: `/.git/HEAD`, `/.git/config`, `/.git/index` allowing full repository cloning.
-- **Environment & Configuration Files**: `/.env`, `/.env.local`, `/.env.production`, `/web.config`, `/appsettings.json`, `/config/database.yml`, `/docker-compose.yml`.
-- **Backup & Temporary Files**: Editor backups (`index.php~`, `.index.php.swp`), database dumps (`backup.sql`, `dump.sql.gz`), archive snapshots (`backup.zip`, `site.tar.gz`).
+**Rung 1 — bundle secret sweep.** Grep the bundle for key shapes and rank by *capability*, not by regex confidence: private keys (`sk_live`, `AKIA`, `ghp_`, `xoxb-`, `SG.`, `AIza` with server restrictions absent), JWTs with `service_role` or `admin` claims, database URIs, and signing secrets. Oracle: a syntactically valid key whose prefix maps to a privileged scope. Proves a candidate. Do not report yet.
 
-### 3. Debug, Profiler & Observability Endpoints
-- **Framework Debuggers**: Django debug mode (`DEBUG=True`), Flask/Werkzeug interactive console, Rails error console, Laravel Telescope (`/telescope`).
-- **Spring Boot Actuators**: `/actuator`, `/actuator/env`, `/actuator/heapdump`, `/actuator/mappings`, `/actuator/beans`.
-- **Profilers & Metrics**: `/debug/pprof` (Go pprof memory/CPU dumps), `/metrics` (Prometheus endpoints leaking internal hostnames and process arguments).
+**Rung 2 — non-destructive verification.** One read-only call per candidate, from the sandbox:
+- AWS: `aws sts get-caller-identity` — account and role, no billing.
+- Stripe: `GET /v1/balance` or `GET /v1/customers?limit=1` — live vs test is visible in the key prefix.
+- GitHub: `GET /user` and `GET /rate_limit` — identity and scopes in headers.
+- Slack: `auth.test` — workspace and bot identity.
+- SendGrid: `GET /v3/scopes` — what the key can send.
+- Supabase: `GET /rest/v1/<table>?select=*&limit=1` with the anon and service_role keys — compare.
+- Firebase: `GET https://<project>.firebaseio.com/.json?shallow=true` — open rules.
+- AI providers: `GET /v1/models` — valid key, no spend.
+Oracle: `200` with a resource, not `401`. Proves the key is live. Then read *one* object to establish scope; never enumerate.
 
-### 4. Hardcoded Credentials & API Secrets
-- **Cloud Infrastructure Keys**: AWS Access Key (`AKIA...`), GCP Service Account keys, Azure Client Secrets.
-- **Service Tokens**: Slack Webhooks (`https://hooks.slack.com/services/...`), SendGrid keys (`SG....`), Stripe API keys (`sk_live_...`), JWT signing secrets, database connection URIs (`postgres://user:pass@host:5432/db`).
+**Rung 3 — scope escalation.** For each live key, ask what it can *do*, not what it can see: can it write, invite, mint tokens, read another tenant, send mail, or assume a role? Oracle: a permission boundary you can name, e.g. "this key can read all S3 buckets in the account". Proves severity. Stop at the first object that demonstrates the boundary.
 
----
+**Rung 4 — source-map route extraction.** Parse the map for route definitions, feature flags, and internal hostnames. Oracle: an endpoint that is not linked from the UI. Then call it with `repeat_request`. Proves a `shadow_api` surface. A route list alone is informational; a route that returns data is a finding.
 
-## 2. Autonomous Testing Methodology & Tool Orchestration
+**Rung 5 — `.git` reconstruction.** `/.git/HEAD` → `/.git/config` → `/.git/index` → packfiles. Oracle: you can reconstruct a source file. Then search history for secrets (`git log -p`) and for unreleased endpoints. Proves source disclosure; escalate to critical only when a live secret or an auth bypass is in the tree. If `/.git/` returns `403`, try `/.git/HEAD`, `/.git/config`, `/.git/logs/HEAD` directly — directory listings are often blocked while files are served.
 
-### Step 1: Automated JS Asset & Source Map Harvesting
-1. As pages are browsed or crawled in `agent_browser`, Caido captures all JavaScript bundles.
-2. Call `discover_api_surface()`:
-   ```python
-   discover_api_surface(max_js_files=30)
-   ```
-   - Analyzes all captured `.js` files for potential secrets, DOM sinks, and sensitive parameters.
-3. For any JavaScript file containing a source map comment:
-   ```python
-   harvest_source_maps(
-       script_url="https://target.com/static/js/main.chunk.js"
-   )
-   ```
-   - Automatically downloads and parses the `.map` file.
-   - Extracts TypeScript source tree, uncovered routes, and internal endpoints.
-   - Automatically registers unlinked administrative endpoints as `shadow_api_endpoint` exploit primitives.
+**Rung 6 — debug and management surfaces.** `/actuator/env` (are values sanitized?), `/actuator/heapdump` (grep for `password`, `secret`, `token`, JDBC URLs), `/actuator/mappings` (every route), `/debug/pprof/heap`, `/telescope/requests`, `/_profiler`. Oracle: a property, a credential, or a route you did not know about. Proves internal state disclosure. A heap dump is the highest-yield single artifact in this class.
 
-### Step 2: Sensitive Directory & Artifact Probing
-Probe common exposed root artifacts using Caido `repeat_request` or container shell:
-1. Probe `.git/HEAD`:
-   - Check if response contains `ref: refs/heads/` with `Content-Type` text/plain.
-2. Probe `/.env`:
-   - Check if response contains key-value pairs (`DB_PASSWORD=`, `AWS_SECRET_KEY=`).
-3. Probe Spring Boot Actuators:
-   - Check `/actuator/env` for internal property dumps.
-   - Check `/actuator/heapdump` for memory dumps containing credentials.
+**Rung 7 — storage and BaaS authorization.** S3/GCS/Blob: try `ListBucket` on the bucket root, then a known object key. Firebase: `/.json?shallow=true`, then a child path. Supabase: `/rest/v1/<table>?select=*` with the anon key, then a table that should be private. Elasticsearch: `/_cat/indices`. Oracle: data that is not public by design, ideally another tenant's. Proves broken object-store authorization, not just an open bucket.
 
-### Step 3: Secret Verification & Impact Proof
-When an API token or secret is uncovered:
-1. **Verify Token Format & Entropy**:
-   - Check standard regex patterns (AWS `AKIA[0-9A-Z]{16}`, GitHub `ghp_[0-9a-zA-Z]{36}`, Stripe `sk_live_[0-9a-zA-Z]{24}`).
-2. **Execute Non-Destructive Proof**:
-   - For AWS keys: Run `aws sts get-caller-identity` from container sandbox to confirm IAM role and account ID.
-   - For Stripe keys: Check read-only public info (e.g. balance or charges count).
-   - For JWT secrets: Verify that forging a token with `HS256` and the discovered secret generates a valid authenticated session.
-3. **Record Exploit Primitive**:
-   - Call `record_primitive(primitive_type="leaked_secret", value=redacted_or_key_id, source_surface=endpoint_or_file, description="Exposed credential or signing secret verified against target service")`.
+**Rung 8 — backup and artifact guessing.** Derive names from observed patterns (`app.js` → `app.js.bak`, `index.php` → `index.php~`, `backup-2024-11.sql`), not from a generic wordlist. Oracle: a 200 with a SQL dump, a config file, or a zip. Proves an unauthenticated data store. Check `.DS_Store` for a file listing before brute-forcing.
 
-### Step 4: Chaining with Secondary Sinks
-1. Use `synthesize_attack_chains()` to chain discovered secrets into complete account takeover or remote code execution:
-   - Leaked JWT secret $\rightarrow$ Forge administrative JWT $\rightarrow$ Admin dashboard access.
-   - Leaked database connection string $\rightarrow$ Direct database access or SQL injection pivot.
-   - Discovered shadow API endpoint $\rightarrow$ IDOR/BOLA or mass assignment probe.
+**Rung 9 — error-triggered disclosure.** Malformed JSON, wrong `Content-Type`, oversized values, `?debug=1`, a GraphQL introspection query. Oracle: a stack trace with environment variables, a SQL error with a table name, a framework debug page. Proves verbose error handling; escalate only when the trace contains a credential or a query you can exploit.
 
----
+## Verification discipline
 
-## 3. Defense Evasion & Verification Standards
+- The baseline is the same request without the secret or with a revoked key: `401`. The probe is `200` with a resource. Both belong in the report.
+- Prove capability, not existence. "This is an AWS key" is not a finding; "this key calls `sts:GetCallerIdentity` as account 1234 and lists three buckets" is.
+- Never enumerate beyond the first object. One row proves the boundary; a full dump is harmful and often disqualifying.
+- For source maps, the control is the unlinked route returning `404` without the map's path. If you found the path only in the map, say so.
+- For `.git`, the control is a random path returning `404`. A 200 on `/.git/HEAD` with `ref:` is proof; a 200 on a soft-404 page is not.
+- Redact secrets in the report: show the prefix and last four characters, the scope, and the verification result. Never paste a live key in full.
+- Distinguish public-by-design from leaked: `pk_live`, Firebase `apiKey`, and a Supabase anon key are not findings on their own. The finding is the missing restriction or RLS.
 
-1. **Differentiating Test Keys from Production Keys**:
-   - Many frontend applications embed public client-side keys by design (e.g. Firebase `apiKey`, Stripe `pk_live_...`, Google Maps API keys). These are public keys and NOT vulnerabilities unless misconfigured with excessive API permissions.
-   - Private secrets (Stripe `sk_live_...`, AWS `SecretAccessKey`, database passwords) are genuine vulnerabilities.
-2. **Handling 403 Forbidden on Exposed Folders**:
-   - If `/.git/` returns 403 Forbidden, test direct object paths: `/.git/HEAD`, `/.git/config`, `/.git/logs/HEAD`. Web servers often restrict directory listings while serving specific files.
+## Evidence to file
 
----
+- The request that disclosed the asset and the response that contains it, with exchange IDs.
+- For a key: the prefix, the verification command, the response proving identity or scope, and the exact permission boundary.
+- For a source map: the map URL, the extracted route, and the response from calling it.
+- For `.git`: the `HEAD` response, one reconstructed file, and the commit or blob that contains the secret.
+- For storage: the bucket/table/collection, the request, and one redacted row that should not be public.
+- For a heap dump or debug surface: the property or credential found, redacted, and the endpoint that served it.
+- `verify_canary_or_math` where a count or a scope claim needs arithmetic; `verify_boolean_differential` for allowed-vs-denied on the same key.
 
-## 4. Verification Checklist Before Reporting
+## Dead ends
 
-Before calling `create_vulnerability_report`, ensure your proof meets the highest evidentiary standard for bug bounty platforms:
+- `Server:`, `X-Powered-By`, framework version banners, `robots.txt`, `security.txt`, and public API docs: informational, not reportable.
+- Source maps with no secrets and no callable hidden route: informational on most programs.
+- A `.env` that returns `403`, or a `.git` that returns a generic 404: the server is handling it; stop.
+- A public S3 bucket that only contains marketing assets: not a finding.
+- Firebase `apiKey` or Supabase anon key without a demonstrated authorization gap: by design.
+- A revoked or test-mode key: hygiene, not a vulnerability.
+- Brute-forcing backup names for hours: derive names from observed patterns or skip it.
+- Reporting "source code disclosure" with no secret and no exploitable route: usually closed as informational.
 
-- [ ] **Restricted Content Disclosed**: Clearly show the confidential data disclosed (not generic public metadata).
-- [ ] **Non-Destructive Validation**: For leaked API tokens, prove validity via safe read-only commands (e.g. `sts get-caller-identity`).
-- [ ] **Clear Business Impact**: Demonstrate what an attacker can do with the disclosed information (e.g. "Allows full cloud infrastructure takeover", "Exposes customer PII and database credentials").
-- [ ] **HTTP Exchange IDs**: Attach Caido exchange IDs (`http_exchange_ids=[...]`).
-- [ ] **CWE Tagging**:
-  - Information Disclosure: Set `cwe="CWE-200"`.
-  - Hard-coded Credentials: Set `cwe="CWE-798"`.
-  - Exposure of Sensitive Information via Backup / Config: Set `cwe="CWE-538"`.
+## Chain opportunities
+
+- `cloud_iam_credential` — a live AWS/GCP/Azure key; chains into cloud resource enumeration, `s3` data access, and full account takeover.
+- `jwt_signing_secret` — a secret that forges tokens; chains into `authentication_jwt` admin forgery.
+- `shadow_api_endpoint` — a route recovered from a map or a heap dump; chains into `idor`, `bfla`, and `mass_assignment`.
+- `storage_authorization_gap` — readable or writable objects across tenants; chains into PII exposure and `information_disclosure` at scale.
+- `debug_credential` — a password or token in an env dump or heap dump; chains into database access, `rce`, and lateral movement.
+
+Record the primitive with its scope and the verification result. A key without a proven capability is not a primitive.

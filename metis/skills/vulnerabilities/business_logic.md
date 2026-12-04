@@ -1,6 +1,6 @@
 ---
 name: business-logic
-description: Business logic testing for workflow bypass, state machine manipulation, domain invariant violations, and financial logic abuse
+description: Business-logic testing for multi-step state machines, quote-vs-settlement drift, idempotency abuse, and entitlement retention
 class: business_logic
 tier: core
 display_name: Business Logic Flaws (Workflow Bypass, State Invariant Violations, Race Conditions)
@@ -22,173 +22,108 @@ keywords:
 - coupon reuse
 closure: multi-step workflows replayed with skipped, reordered, and tampered states and finite-resource actions raced without violating stated invariants, or the invariant check is named
 ---
-# Business Logic Flaws Specialist Playbook
+# Business Logic Flaws (Workflow Bypass, State Invariant Violations)
 
-Business logic vulnerabilities exploit intended functionality to violate core domain invariants: moving money without paying, exceeding quotas, retaining revoked privileges, skipping verification gates, or breaking multi-step state machines. Unlike traditional injection flaws, business logic flaws cannot be identified by static syntax scanners; they require formulating a cognitive model of the application's domain, deducing invariants, and executing state-transition attacks.
+## When this applies
 
-As an autonomous penetration testing agent, your objective is to discover, prove with durable state-change evidence, and report high-impact business logic flaws that carry critical or high business risk on modern bug bounty platforms (HackerOne, Bugcrowd, YesWeHack).
+- A stateful flow keeps a server-side object between steps: cart → quote → pay → fulfil, trial → convert, draft → submit → approve → pay, invite → accept → seat.
+- Money-like values exist anywhere: price, credit, seat, quota, invoice, refund, coupon, referral, storage, API-call count, rate budget.
+- The same object is reachable through two channels: `/v1` and `/v2`, REST and GraphQL, web and mobile build, customer and partner/admin API.
+- Plan, role, or entitlement changes happen inside a billing period, or cancellation/downgrade/suspension exists as a state.
+- An asynchronous job (invoice generation, renewal, reconciliation, webhook, export) re-reads state that was written earlier.
+- The UI shows a total, a remaining allowance, or a "you cannot do this yet" gate that the API does not obviously enforce.
 
----
+## Mature-program reality
 
-## Core Rules for the Agent
+Client-supplied `price`, negative `quantity`, `discount=100`, coupon stacking on a hosted checkout, and `is_admin` on public signup are fixed on any program worth testing. A mature target derives price server-side and redeems coupons atomically. The remaining money is in the places where the check and the effect are separated in time or in channel:
 
-1. **Formulate Invariants Before Fuzzing**:
-   Never spray generic payloads at business endpoints. Before sending test requests, identify the **Domain Archetype** (E-Commerce, Fintech, B2B SaaS, Healthcare, Developer Platform) and write down the domain invariants that MUST hold true (e.g. `sum(payments) == order_total`, `balance >= 0`, `user.license_count <= max_seats`).
-2. **Prove Durable State Change in Authoritative Sinks**:
-   A modified HTTP response status (e.g. `200 OK` on a tampered request) is NOT proof of a business logic vulnerability. You MUST prove that the invalid state was **persisted** in the authoritative database or ledger:
-   - Query the user profile, balance, order status, or invoice API.
-   - Prove that goods/credits were granted, steps were skipped, or restrictions were bypassed.
-3. **Always Run Control Runs (Serial vs Tampered)**:
-   For every proposed flaw, demonstrate:
-   - **Control Baseline**: The normal, valid sequence executed legitimately.
-   - **Tampered Attack**: The sequence with skipped steps, modified amounts, or concurrent bursts producing an unauthorized state.
-4. **Zero Destructive Actions**:
-   Do not drain production balances, corrupt shared infrastructure, or lock out real users. Always use registered test personas (`user_a`, `user_b`).
-5. **Capture Caido HTTP Exchange IDs**:
-   Attach the Caido `request_id`s for the baseline and all attack exchanges in `http_exchange_ids` when filing `create_vulnerability_report`.
+1. **Quote/settlement divergence.** The quote endpoint validates and signs; the settlement job re-derives from mutable rows (plan, quantity, address, tax region, coupon) at capture or at renewal. You cannot see the bug in the request you are holding; you see it in the second read.
+2. **Idempotency key not bound to the body.** Retrying with the same `Idempotency-Key` and a different amount, recipient, or currency either replays the first response or creates a second effect. Stripe hashes key→params; most in-house implementations bind key→row only.
+3. **Entitlement cached at session mint.** Downgrade, role removal, or licence revocation updates the database but not the already-issued JWT, session, or feature flag. The check becomes "does this session say `pro`?" instead of "does this user have `pro` now?".
+4. **Pending-state accounting.** Seats, invites, refunds, and holds are counted only when accepted, so N pending objects exceed the cap, or the cap is checked at create against a count that has since changed.
+5. **Approval identity.** Maker/checker is enforced in the UI route, not the API; the approver can be the creator through a second role, a replayed approval, or an amount changed after approval.
+6. **Refund arithmetic.** Each partial refund is computed against the original total instead of the remaining balance; shipping/tax refunded twice; refund to store credit followed by withdrawal.
+7. **Version and channel skew.** `/v2` fixes the check, `/v1` and the shipped mobile build still call the old handler; a GraphQL mutation bypasses the REST guard; a batch endpoint authorizes the first array element only.
+8. **Currency and unit confusion.** Quote in minor units (cents) and capture in major units, or a zero-decimal currency (JPY, KRW, VND) treated as two-decimal.
+9. **Trial and tenant recycling.** Delete the tenant, recreate it, the trial resets; plus-addressing resets a per-email limit; a re-verified SSO domain inherits old entitlements.
 
----
+The common shape: one component owns the invariant, a second component owns the effect, and nobody made them agree.
 
-## 1. The Domain Archetype & Invariant Extraction Matrix
+## Fingerprint first
 
-Before testing, identify the application archetype and derive the corresponding testable invariants:
+Two harmless requests decide which branch is worth your budget.
 
-| Domain Archetype | High-Value Business Entities | Primary Business Invariants | Typical Flaw Vectors |
-| :--- | :--- | :--- | :--- |
-| **E-Commerce / Retail** | Cart, Coupon, Order, Shipment, Return, Wallet | `final_price >= 0`; `item_count > 0`; `coupon_uses_per_user <= 1`; `refund <= paid_amount` | Price tampering, negative quantities, discount stacking, step skipping, return without return |
-| **Fintech / Banking / Crypto** | Account, Transfer, Ledger, Exchange Rate, Withdrawal | `account_balance >= 0`; `source_debit == dest_credit`; `currency_conversion_rate == live_rate` | Roundoff arbitrage, double spending, fee evasion, overdraft bypass, currency toggling |
-| **Multi-Tenant B2B SaaS** | Organization, Workspace, Member, Subscription, Seat | `active_seats <= purchased_seats`; `tenant_A_data ∩ tenant_B_data == ∅`; `tier_features_locked` | Seat over-allocation, downgrade feature retention, role retention after demotion |
-| **Developer / Cloud Platform** | API Key, Project, Build Pipeline, Webhook, Storage Quota | `storage_used <= storage_quota`; `api_calls <= plan_rate_limit`; `private_repo_locked` | Quota exhaustion bypass, webhook SSRF loop, unpaid compute provisioning |
-| **Identity & Access / Auth** | Registration, MFA Token, Invite Link, Password Reset | `single_use_token_consumed_exactly_once`; `mfa_verified == true_before_session_mint` | Step skipping in onboarding, token replay, OTP rate limit evasion, invite link re-use |
+1. **Quote → mutate → re-quote.** Create the cheapest order, note the total, change quantity by one, request the quote again. If the total recomputes server-side, price is derived and price tampering is dead. If it stays fixed or is carried inside a signed token, you are in the interesting branch: change something *after* the quote and read the settlement record.
+2. **Idempotency key replay.** Send the same key twice with an identical body, then twice with a different body. Identical response on the second pair = the key is replayable. A second effect or a `409` = the key is bound. Then vary one field at a time (`amount`, `recipient`, `currency`) to learn exactly what is hashed.
 
-> **This table is the *domain* view. `workflow/invariants` is the *probe* view** — one row per
-> invariant, each with the request to send, the state to re-read, and the control that proves the
-> endpoint works. Where they disagree, the table wins: it is dated and carries a source per row.
-> This matrix is here to help you pick which domain you are looking at, not to define the payload.
+Fingerprint in passing: the payment processor (`js.stripe.com`, `pk_live`, Chargebee, Recurly, Adyen), the money representation (integer minor units vs float), the API version header (`Stripe-Version`, `/v1/`, `/v2/`), and whether the object exposes a readable `status`/`state`/`settled_at` field. That last field is your oracle for every later rung.
 
-### The invariants this matrix is missing (and they are where the money is)
+## Test ladder
 
-The rows above are all *synchronous*: check a state, break it, read the state back. Four families are
-invisible to that shape because the check and the effect are separated in time. Agents default to
-the synchronous shape, so name them explicitly:
+Ordered cheapest and most decisive first. Each rung states the probe, the oracle, and what it proves.
 
-| Invariant | Why the synchronous probe misses it | The probe that catches it |
-|---|---|---|
-| `settled_amount == quoted_amount` | The quote is validated; the settlement job re-derives from mutable state later | Quote, change plan/quantity/coupon, then read the settlement record after the cycle |
-| `discount_valid_at_each_invoice` | A coupon is validated at the first invoice only | Apply the discount, let it renew, inspect the next invoice |
-| `proration == contract_delta` | Proration is computed at render time, not at settlement | Change the plan twice inside one billing cycle |
-| `replayed_idempotency_key == one_effect` | The key is checked; the body is not bound to it | Same idempotency key, two different bodies |
-| `refund_window_enforced_at_refund` | The window is checked when rendering the UI, not when issuing the refund | Refund after the window closes, via the API |
-| `actor != approver` | The approval is recorded at creation time | Self-approve, then replay the approval step |
+**Rung 1 — state graph extraction.** Walk the flow in the browser and capture every transition with `list_requests`/`view_request`. Replay each transition directly against an object still in an earlier state. Oracle: the object's `GET`/`status` after the call, never the response code. Proves which gates are enforced server-side. Do this before any payload work; it usually finds one skipped gate for free.
 
-> **Numbers discipline.** Every probe above uses numbers and objects the agent owns, on its own test
-> account, once. A violation is proven by re-reading authoritative state — a ledger row, an invoice
-> total, a `redeemed_at` — never by a status code. `200` with an unchanged balance is the normal
-> case; `200` with a changed one is the finding.
+**Rung 2 — out-of-order and replay.** Take the token or ID from step 2 and call step 4 directly. Then call step 1 again after step 3 and re-read step 4. Oracle: state advanced without the intermediate precondition, or the final amount reflects the re-added item while the step-2 discount persists. Proves the server trusts a client-carried stage marker.
 
----
+**Rung 3 — idempotency body binding.** Same key, different `amount`/`recipient`/`currency`, one change at a time. Oracle: two ledger rows, or a response echoing the first body while the second was charged. Proves replay is keyed on the header, not the request. Then test key scoping: does `user_b`'s key collide with `user_a`'s?
 
-## 2. Autonomous Testing Methodology & Workflow Execution
+**Rung 4 — settlement re-derivation.** Quote at price P, then change plan, quantity, coupon, or address; wait for the async settle (invoice generation, renewal, capture); read the invoice or ledger. Oracle: `settled_amount != quoted_amount`. Proves the quote is a suggestion. This is the highest-value non-obvious probe in the class: no concurrency, no payload, and it survives every WAF.
 
-### Step 1: Multi-Step Workflow Mapping & State Registration
-Whenever encountering a multi-stage flow (e.g. Checkout: Cart $\rightarrow$ Shipping $\rightarrow$ Payment $\rightarrow$ Confirmation):
-1. Navigate the flow in `agent_browser` or trace requests in Caido (`list_requests`, `view_request`).
-2. Log each transition state using `record_workflow_state`:
-   ```python
-   record_workflow_state(
-       workflow_name="checkout_flow",
-       step_index=1,
-       step_name="set_shipping",
-       endpoint="/api/v1/checkout/shipping",
-       method="POST",
-       required_params={"address_id": "addr_123", "shipping_method": "standard"}
-   )
-   ```
-3. Record subsequent states (Payment, Review, Finalize).
-4. Review the full state graph with `list_workflow_states(workflow_name="checkout_flow")`.
+**Rung 5 — entitlement after revocation.** Hold a session, downgrade or cancel or remove the role, then use the feature without re-login; then force a token refresh and retry. Oracle: the feature still works with the old session but not the new one, or the reverse. Proves authorization is cached in the session rather than read per request.
 
-### Step 2: Step-Skipping & Out-of-Order Execution
-Test whether intermediate validation gates are enforced by backend state controllers:
-1. **Omit Intermediate Payment/Review**:
-   - Replay the final `/api/v1/checkout/finalize` or `/order/confirm` request directly after `/cart/add`, completely omitting `/payment/process`.
-   - If the endpoint accepts the call and transitions the order to `Paid` or `Processing`, step skipping is confirmed.
-2. **Replay Prior Steps Post-Validation (State Tampering Window)**:
-   - Advance workflow through step 2 (discount verification) and step 3 (quote lock).
-   - Before step 4 (payment capture), replay step 1 (`/cart/add` or `/cart/modify`) to add high-value items or remove restrictions.
-   - Send step 4 to confirm whether the server captured the initial discounted quote while fulfilling the expanded order.
+**Rung 6 — pending-state caps.** Create N invites, seats, or holds without accepting; accept them; invite one more. Oracle: accepted count exceeds the plan cap, or the N+1th is accepted because the counter only increments on accept. Proves the cap is checked against committed, not reserved, state.
 
-### Step 3: Numerical, Currency & Financial Invariant Probing
-On all endpoints handling prices, quantities, balances, discounts, or limits:
-1. **Negative Numbers & Zero-Price Tampering**:
-   - Test negative quantities: `{"product_id": 101, "quantity": -1}` alongside `{"product_id": 102, "quantity": 2}`. If total price decreases while fulfilling both items, report critical logic flaw.
-   - Test zero values: `{"amount": 0.00}`, `{"price": 0}`, `{"tax": 0}`.
-2. **Floating-Point Rounding & Division Arbitrage**:
-   - Send micro-transactions (e.g. `$0.001` or fractional shares) to test whether round-down truncations yield free credits or zero-fee transfers.
-   - Test high-precision floating point edge cases: e.g. amounts exceeding JavaScript `Number.MAX_SAFE_INTEGER` (`9007199254740991`) causing integer truncation or sign reversal.
-3. **Cross-Currency Arbitrage & Currency Switching**:
-   - Initialize order in low-value currency (e.g. JPY, IDR), capture quote, and switch currency parameter to USD/EUR during payment submission.
-   - Test refunding multi-item orders in alternate currencies where exchange rate differences generate positive arbitrage.
-4. **Discount & Coupon Stacking / Limit Resets**:
-   - Apply multiple distinct coupons sequentially or concurrently (`send_race_burst`).
-   - Remove items after discount calculation to keep flat discount amount applied to lower cart subtotal.
+**Rung 7 — refund and credit arithmetic.** Issue two partial refunds that each equal 60% of the original; refund after the window via the API; refund a discounted order at list price; refund to a different destination than the payment. Oracle: sum of refunds > paid, or a positive credit balance after a full refund. Proves refunds are computed per request, not against the remaining balance.
 
-### Step 4: Concurrency & TOCTOU Race Condition Bursts
-Where state invariants rely on "check-then-act" sequences (e.g. checking coupon validity, checking balance, checking promo quota):
-1. Load the state-changing request ID from Caido.
-2. Call `send_race_burst`:
-   ```python
-   send_race_burst(
-       request_id="<caido_request_id>",
-       concurrency=20,
-       protocol="h2",
-       expected_max_successes=1
-   )
-   ```
-3. Evaluate responses:
-   - If multiple requests return `200 OK` or `201 Created` for an action that should strictly succeed once (e.g. coupon redemption, gift card apply, balance transfer), a concurrency logic flaw exists.
-   - Re-query the resource to confirm that credits were duplicated or limits were exceeded.
+**Rung 8 — approval and role invariants.** Create as A, approve as A through the second role or a replayed approval; change the amount between create and approve; approve an object you no longer own. Oracle: an audit row with `actor == approver`, or the changed amount is what executes. Proves maker/checker lives only in the UI.
 
-### Step 5: Mass Assignment & Feature Flag Inversion
-Modern web frameworks often bind JSON request bodies directly to internal database models:
-1. Inject privileged parameters on profile updates, signup, and checkout endpoints via custom scripts or `repeat_request`.
-2. Inject domain-specific business flags:
-   - `{"tier": "enterprise", "plan": "unlimited", "is_trial": false}`
-   - `{"discount_percent": 100, "status": "approved", "verified": true}`
-   - `{"credits": 999999, "max_seats": 500}`
-3. Use JSON schema tampering (array-wrap `{"quantity": [1]}`, `null`, or NoSQL operators) via custom scripts or `repeat_request` to bypass validation.
+**Rung 9 — mass assignment of business fields.** On profile, signup, checkout, and admin-adjacent endpoints, add `tier`, `plan`, `credits`, `max_seats`, `trial_ends_at`, `status`, `verified`, `discount_percent` one at a time. Oracle: the field appears in a subsequent read. Cheap, usually dead on public signup, still alive on partner and internal APIs.
 
-### Step 6: Multi-Tenant Workspace & Role Bleed
-Test whether business actions can be executed across organization boundaries:
-1. Register `user_a` (Tenant A) and `user_b` (Tenant B) in Metis principal vault.
-2. Record tenant entities using `record_principal_entity(principal_name="user_a", entity_type="workspace", entity_id="ws_aaa")`.
-3. Use `replay_across_principals(request_id=..., owner_principal="user_a", attacker_principal="user_b", substitute_entities=True)` on business actions (e.g. invite member, change billing settings, export data) to confirm tenant isolation.
+**Rung 10 — numeric edges.** `2^31`, `2^53`, `-0`, `0`, `1e309`, `0.1+0.2`, quantity `0` next to a positive-priced sibling. Oracle: total < 0, a priced basket totalling 0, or a stored value that differs from the displayed one. Low hit rate on mature money paths; run it once and move on.
 
----
+**Rung 11 — channel and version skew.** Replay the same mutation on `/v1` vs `/v2`, REST vs GraphQL, web vs mobile UA, partner API with the same token. Oracle: one channel enforces the invariant, the other does not. Proves the fix landed in one handler.
 
-## 3. Defense Evasion & Gateway Bypasses
+Stop rules: if rung 1 shows every gate enforced and rung 4 shows settlement equals quote, stop — this flow is not the one. If the serial control in rung 6 succeeds twice, the cap is simply missing: that is a plain logic flaw, not a race, and belongs in a different report.
 
-When API gateways or WAFs reject tampered business payloads:
-1. **Zonal Transmutation**:
-   - If `application/json` enforces strict validation, transmute to `application/x-www-form-urlencoded` or `multipart/form-data` via `repeat_request(request_id, modifications={"transmute_zone": "multipart"})`.
-2. **HTTP Verb Tunneling**:
-   - If `PUT /api/orders/101` is blocked, test `POST /api/orders/101` with header `X-HTTP-Method-Override: PUT` or `?_method=PUT`.
-3. **HTTP Parameter Pollution (HPP)**:
-   - Test HTTP parameter pollution via custom scripts or `repeat_request` to test whether backend ORM binders take the attacker's value over sanitized gateway values.
-4. **Schema Oracle Auto-Repair**:
-   - When receiving `400 Bad Request` or `422 Unprocessable Entity` on custom/tampered requests, invoke `adapt_400_request(request_id)` to auto-parse backend validation errors and repair required fields.
+## Verification discipline
 
----
+- Write the invariant as an equation or inequality before testing: `sum(refunds) <= paid`, `settled == quoted`, `active_seats <= purchased`, `actor != approver`. If you cannot, you are not ready to report.
+- Baseline and control for every claim: the legitimate flow must satisfy the invariant, the tampered flow must break it, and the same request with the tampered field removed must not.
+- Read the authoritative sink, not the response: invoice, ledger row, `redeemed_at`, seat count, `GET` of the object. `200` with unchanged state is the normal case.
+- Use one unit: one cheapest item, one seat, one currency unit. Two ledger rows prove a double spend as well as two hundred, and keep you inside the authorization boundary.
+- For tenant or role claims, register both principals and use `replay_across_principals`, then show the owner's read after the attacker's write.
+- Repeat the tampered sequence three times. A single success is a cache, a race, or a retry — not a logic flaw.
+- Distinguish "allowed when it should be denied" from "denied when it should be allowed". Only the first is a security finding; the second is a bug report.
 
-## 4. Verification Checklist Before Reporting
+## Evidence to file
 
-Before calling `create_vulnerability_report`, ensure your proof meets the highest evidentiary standard for bug bounty platforms:
+- The invariant as an equation and the observed values that violate it.
+- Baseline exchange IDs and tampered exchange IDs in `http_exchange_ids`, plus the `GET` that reads the state back.
+- The minimal reproducible sequence: endpoint, method, exact body, and the fields that matter. Strip everything else.
+- Arithmetic in the report: `quoted 1200, settled 120, delta 1080` beats "price manipulation".
+- Entitlement: the same session before and after revocation, plus a fresh login as the control.
+- Approval: both principals' identities and the audit row showing `actor == approver`.
+- `verify_canary_or_math` when the claim is arithmetic; `verify_boolean_differential` when the claim is allowed-vs-denied.
 
-- [ ] **Authoritative Persistence Proof**: Document the exact database/ledger state query showing the invariant was broken (not just the HTTP 200 response).
-- [ ] **Exact Financial / Operational Loss**: Clearly calculate the financial impact (e.g. "Purchased $500 item for $0.00", "Redeemed single-use $20 gift card 8 times for $160 credit").
-- [ ] **Control vs Attack Traces**: Provide the full HTTP request/response traces for both legitimate baseline and tampered attack.
-- [ ] **HTTP Exchange IDs**: Attach all relevant Caido `http_exchange_ids=[...]`.
-- [ ] **Reproducibility**: Ensure the step sequence is completely deterministic and reproducible by a human triage team.
-- [ ] **CWE Tagging**:
-  - Business Logic Flaws: Set `cwe="CWE-840"`.
-  - Workflow Bypass / Improper Enforcement of Behavioral Workflow: Set `cwe="CWE-841"`.
-  - Concurrent Execution using Shared Resource (Race Condition): Set `cwe="CWE-362"`.
+## Dead ends
+
+- Client-side price, hidden form fields, and JavaScript validation: dead everywhere that matters.
+- Negative quantity, `price=0`, `discount=100`, and coupon stacking on a hosted checkout: assume fixed; one probe, then stop.
+- `is_admin`/`role` on public signup: dead on mature SaaS. One request on partner/internal APIs, then stop.
+- Decimal rounding on a single transaction: micro-gain, usually informational.
+- "The endpoint returned 200" with no state change: not a finding.
+- A missing rate limit dressed up as business logic: it is a rate-limit finding and often out of scope.
+- A logic flaw that "could lead to account takeover" without the takeover actually executed: triagers close it.
+
+## Chain opportunities
+
+Record the primitive, not the story:
+
+- `business_logic_bypass` — a gate that can be skipped; chains into `idor` (act on a foreign object after skipping the ownership check), `mass_assignment` (unlock a field, then write it), and `account_takeover` (skip MFA or email verification).
+- `entitlement_retention` — access after downgrade; chains into data exfiltration and `bfla`.
+- `quote_mismatch` — settlement drift; chains into financial impact, and into `information_disclosure` when the settled object is an invoice.
+- `idempotency_replay` — duplicate effect; chains into `race_conditions` (same window, no concurrency needed) and refund fraud.
+- `pending_state_overflow` — cap bypass; chains into resource exhaustion and licence abuse.
+
+Call `synthesize_attack_chains` only after the terminal sink is proven. Before that you are describing a hypothesis, and hypotheses do not get paid.
