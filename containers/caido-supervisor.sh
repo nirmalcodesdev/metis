@@ -60,14 +60,18 @@ shutdown() {
 trap shutdown TERM INT
 
 graphql_probe() {
-  # 200/400 both prove the GraphQL listener answers (same check as the
-  # entrypoint's readiness gate). Bypass proxies with --noproxy '*' so local
-  # probe never loops back through proxy queues.
+  # The readiness signal is "the GraphQL listener answered", NOT "it answered
+  # 200". Caido serves /graphql/ (trailing slash) as 200 but redirects the bare
+  # /graphql to it with 307, so probing without the slash and accepting only
+  # 200/400 marked a perfectly healthy sidecar as stalled: five failed probes
+  # then recycled it, and the scan lost its proxy on a loop. Any HTTP status
+  # below 500 proves the listener is up and routing; 5xx is a genuine stall.
   local code
   code="$(curl -s -o /dev/null -w '%{http_code}' --noproxy '*' -m "$HEALTH_TIMEOUT" \
-    "http://127.0.0.1:${CAIDO_PORT}/graphql" 2>/dev/null || true)"
+    "http://127.0.0.1:${CAIDO_PORT}/graphql/" 2>/dev/null || true)"
   case "$code" in
-    200|400) return 0 ;;
+    000|5??|"") return 1 ;;
+    [1-4]??) return 0 ;;
     *) return 1 ;;
   esac
 }

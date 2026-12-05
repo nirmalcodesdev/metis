@@ -61,7 +61,9 @@ echo "Started supervised Caido on port $CAIDO_PORT (supervisor log: $CAIDO_SUPER
 echo "Waiting for Caido API to be ready..."
 CAIDO_READY=false
 for i in {1..45}; do
-  if curl -s -o /dev/null -w "%{http_code}" http://localhost:${CAIDO_PORT}/graphql/ | grep -qE "^(200|400)$"; then
+  # Trailing slash matters: bare /graphql 307-redirects, /graphql/ answers.
+  # --noproxy keeps this probe off the proxy it is probing for.
+  if curl -s -o /dev/null -w "%{http_code}" --noproxy '*' http://localhost:${CAIDO_PORT}/graphql/ | grep -qE "^[1-4][0-9][0-9]$"; then
     echo "Caido API is ready (attempt $i)."
     CAIDO_READY=true
     break
