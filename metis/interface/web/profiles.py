@@ -258,8 +258,87 @@ def profile_env(kind: str, fields: dict[str, Any]) -> dict[str, str]:
     return {key: value for key, value in env.items() if value}
 
 
+#: The three mailbox slots the engine reads, in display order.
+MAILBOX_ACCOUNTS = ("a", "b", "c")
+
+
+def _mailbox_account(profile: Profile) -> str | None:
+    account = str(profile.fields.get("account") or "").strip().lower()
+    return account if account in MAILBOX_ACCOUNTS else None
+
+
+def resolve_env(
+    connection: sqlite3.Connection,
+    data_dir: Path,
+    overrides: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Every env var a worker should receive from the stored profiles.
+
+    LLM and proxy are singular — one default each. Mailboxes are not: the
+    engine reads three independent credential slots (``A``/``B``/``C``) so the
+    agent can drive three logged-in browser identities at once, and an
+    operator who configured all three expects all three to arrive. Reading
+    only ``default_profile("mailbox")`` silently dropped two of them.
+    """
+    chosen = {key: value.strip() for key, value in (overrides or {}).items() if value}
+    records = list_profiles(connection, data_dir)
+    env: dict[str, str] = {}
+
+    for kind in ("llm", "proxy"):
+        profile = None
+        selected_id = chosen.get(f"{kind}_profile_id")
+        if selected_id:
+            candidate = next((item for item in records if item.id == selected_id), None)
+            profile = candidate if candidate is not None and candidate.kind == kind else None
+        if profile is None:
+            profile = default_profile(connection, data_dir, kind)
+        if profile is not None:
+            env.update(profile_env(profile.kind, profile.fields))
+
+    mailboxes = [item for item in records if item.kind == "mailbox"]
+    fallback = default_profile(connection, data_dir, "mailbox")
+    used: set[str] = set()
+    for account in MAILBOX_ACCOUNTS:
+        selected_id = chosen.get(f"mailbox_{account}_profile_id") or (
+            chosen.get("mailbox_profile_id") if account == "a" else None
+        )
+        explicit = next((item for item in mailboxes if item.id == selected_id), None)
+        if explicit is not None and _mailbox_account(explicit) not in {None, account}:
+            explicit = None
+        # Slot-matching is the common case: profiles created through the
+        # console are labelled with the slot they authenticate.
+        slot_match = next(
+            (
+                item
+                for item in mailboxes
+                if item.id not in used and _mailbox_account(item) == account
+            ),
+            None,
+        )
+        # A profile predating the slot labels, or an unlabelled default, fills
+        # the first slot rather than vanishing from the environment.
+        loose = None
+        if account == "a":
+            loose = next(
+                (
+                    item
+                    for item in [fallback, *mailboxes]
+                    if item is not None and item.id not in used and _mailbox_account(item) is None
+                ),
+                None,
+            )
+        profile = explicit or slot_match or loose
+        if profile is None or profile.id in used:
+            continue
+        used.add(profile.id)
+        env.update(profile_env(profile.kind, {**profile.fields, "account": account}))
+
+    return env
+
+
 __all__ = [
     "KINDS",
+    "MAILBOX_ACCOUNTS",
     "MASK",
     "SECRET_FIELDS",
     "Profile",
@@ -272,5 +351,6 @@ __all__ = [
     "mask_value",
     "profile_env",
     "public",
+    "resolve_env",
     "update_profile",
 ]

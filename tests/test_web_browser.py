@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -64,6 +65,27 @@ def test_target_is_read_from_worker_state() -> None:
     assert (target.host, target.port) == ("127.0.0.1", 9300)
     with pytest.raises(BrowserError):
         parse_target("file:///etc/passwd")
+
+
+def test_desktop_url_keeps_the_websocket_path_root_relative() -> None:
+    """noVNC resolves ``path`` against the page, so a relative path doubles the prefix.
+
+    The page lives at ``/b/<token>/vnc.html``; a bare ``b/<token>/websockify``
+    resolved to ``/b/<token>/b/<token>/websockify`` and the sandbox web server
+    404'd it — which the browser showed as "Nothing matches the given URI".
+    """
+    store = TicketStore()
+    ticket = store.issue(
+        run_id="run-1", user_id="user-1", target=parse_target("http://127.0.0.1:6080")
+    )
+    path = browser_path(ticket)
+
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+    socket_path = query["path"][0]
+    assert socket_path.startswith("/"), socket_path
+    page_dir = path.rsplit("/vnc.html", 1)[0]
+    resolved = urllib.parse.urljoin(f"http://host{page_dir}/", socket_path)
+    assert urllib.parse.urlsplit(resolved).path == f"/b/{ticket.token}/websockify"
 
 
 # -- proxy ------------------------------------------------------------------
@@ -170,6 +192,38 @@ def test_browser_endpoint_issues_a_proxy_url(console: tuple[ConsoleServer, int],
     # The path reached the desktop unchanged; the Host header was rewritten.
     assert payload["path"] == "/vnc.html?autoconnect=true"
     assert payload["host"] == f"127.0.0.1:{desktop_port}"
+
+
+def test_the_issued_url_survives_a_round_trip_through_the_proxy(
+    console: tuple[ConsoleServer, int], desktop: tuple[ThreadingHTTPServer, int]
+) -> None:
+    """Follow the handoff URL the way a browser does and land on the socket.
+
+    Regression: the ``path`` parameter was relative, so noVNC resolved it
+    against ``/b/<token>/`` and asked for ``/b/<token>/b/<token>/websockify``.
+    The sandbox's web server answered that with its own HTML 404 and the
+    operator saw "Nothing matches the given URI".
+    """
+    httpd, port = console
+    _, desktop_port = desktop
+    ticket = httpd.tickets.issue(
+        run_id="run-1",
+        user_id="owner",
+        target=parse_target(f"http://127.0.0.1:{desktop_port}"),
+    )
+
+    page = browser_path(ticket)
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(page).query)
+
+    # Resolve the socket path the way noVNC does: relative to the page URL.
+    page_url = f"http://console.test{page}"
+    socket_url = urllib.parse.urljoin(page_url, query["path"][0])
+    socket_path = urllib.parse.urlsplit(socket_url).path
+
+    assert socket_path == f"/b/{ticket.token}/websockify"
+    proxied = _call(port, "GET", socket_path)
+    # The desktop sees the ticket stripped: one prefix, not two.
+    assert json.loads(proxied.body)["path"] == "/websockify"
 
 
 def test_unknown_ticket_is_refused(console: tuple[ConsoleServer, int]) -> None:

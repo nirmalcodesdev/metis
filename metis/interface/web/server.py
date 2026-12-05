@@ -75,6 +75,7 @@ from metis.interface.web.engagements import (
 from metis.interface.web.novnc import (
     TicketStore,
     browser_path,
+    subdomain_path,
     target_from_state,
     token_from_host,
 )
@@ -83,12 +84,11 @@ from metis.interface.web.profiles import (
     KINDS,
     ProfileError,
     create_profile,
-    default_profile,
     delete_profile,
     get_profile,
     list_profiles,
-    profile_env,
     public,
+    resolve_env,
     update_profile,
 )
 from metis.interface.web.ratelimit import RateLimiter
@@ -856,10 +856,13 @@ class _Handler(BaseHTTPRequestHandler):
         "METIS_PROXY_SERVER",
         "METIS_MAIL_USER_A_EMAIL",
         "METIS_MAIL_USER_A_PASSWORD",
+        "METIS_MAIL_USER_A_HOST",
         "METIS_MAIL_USER_B_EMAIL",
         "METIS_MAIL_USER_B_PASSWORD",
+        "METIS_MAIL_USER_B_HOST",
         "METIS_MAIL_USER_C_EMAIL",
         "METIS_MAIL_USER_C_PASSWORD",
+        "METIS_MAIL_USER_C_HOST",
     )
 
     def _api_env(self) -> None:
@@ -875,10 +878,7 @@ class _Handler(BaseHTTPRequestHandler):
         from_profile: dict[str, str] = {}
         try:
             with self._database() as connection:
-                for kind in KINDS:
-                    profile = default_profile(connection, self.server.data_dir, kind)
-                    if profile is not None:
-                        from_profile.update(profile_env(profile.kind, profile.fields))
+                from_profile = resolve_env(connection, self.server.data_dir)
         except (ProfileError, ValueError):
             from_profile = {}
         gateway = os.environ
@@ -1292,7 +1292,7 @@ class _Handler(BaseHTTPRequestHandler):
         base = self.server.browser_base_domain
         if base:
             # One subdomain per ticket: two desktops, two tabs, no cookie clash.
-            url = f"https://{ticket.token}.b.{base}/vnc.html?autoconnect=true&resize=scale&path=websockify"
+            url = f"https://{ticket.token}.b.{base}{subdomain_path(ticket)}"
         else:
             url = browser_path(ticket)
         self._respond_json(HTTPStatus.OK, {"url": url, "mode": "subdomain" if base else "path"})
@@ -1395,26 +1395,21 @@ class _Handler(BaseHTTPRequestHandler):
         self._respond_json(HTTPStatus.ACCEPTED, self.server.runs.summary(run.id))
 
     def _run_env(self, body: dict[str, object]) -> dict[str, str]:
-        """Env for one worker: an explicit profile, else the default per kind.
+        """Env for one worker, from the stored profiles.
 
         A missing profile is not an error — the worker then inherits the
         gateway's environment, which is what a local install expects.
         """
-        env: dict[str, str] = {}
+        overrides = {
+            str(key): str(value)
+            for key, value in body.items()
+            if key.endswith("_profile_id") and isinstance(value, str) and value
+        }
         try:
             with self._database() as connection:
-                for kind in ("llm", "proxy", "mailbox"):
-                    chosen = body.get(f"{kind}_profile_id")
-                    profile = None
-                    if isinstance(chosen, str) and chosen:
-                        profile = get_profile(connection, self.server.data_dir, chosen)
-                    else:
-                        profile = default_profile(connection, self.server.data_dir, kind)
-                    if profile is not None:
-                        env.update(profile_env(profile.kind, profile.fields))
+                return resolve_env(connection, self.server.data_dir, overrides)
         except (ProfileError, ValueError):
             return {}
-        return env
 
     def _console_origin(self) -> str | None:
         """The origin the operator is browsing this console from, if knowable.

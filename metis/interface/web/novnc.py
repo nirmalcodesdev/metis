@@ -14,7 +14,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 
 if TYPE_CHECKING:
@@ -206,10 +206,21 @@ def token_from_host(host_header: str, base_domain: str | None) -> str | None:
 
 
 def browser_path(ticket: Ticket) -> str:
-    """URL the console shows; the ticket is the whole credential."""
-    return (
-        f"/b/{ticket.token}/vnc.html?autoconnect=true&resize=scale&path=b/{ticket.token}/websockify"
-    )
+    """URL the console shows; the ticket is the whole credential.
+
+    The websocket path must be root-relative. noVNC resolves ``path`` against
+    the page URL, and the page already lives under ``/b/<token>/``, so a
+    relative ``b/<token>/websockify`` became ``/b/<token>/b/<token>/websockify``
+    and the desktop's own web server answered 404 — which noVNC renders as
+    "404 - Nothing matches the given URI".
+    """
+    socket_path = quote(f"/b/{ticket.token}/websockify", safe="")
+    return f"/b/{ticket.token}/vnc.html?autoconnect=true&resize=scale&path={socket_path}"
+
+
+def subdomain_path(ticket: Ticket) -> str:  # noqa: ARG001 - kept for symmetry
+    """Same page, served from ``<token>.b.<base>`` where the root *is* the run."""
+    return "/vnc.html?autoconnect=true&resize=scale&path=websockify"
 
 
 __all__ = [
@@ -220,6 +231,7 @@ __all__ = [
     "TicketStore",
     "browser_path",
     "parse_target",
+    "subdomain_path",
     "target_from_state",
     "token_from_host",
 ]

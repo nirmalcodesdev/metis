@@ -22,6 +22,7 @@ from metis.interface.web.profiles import (
     list_profiles,
     profile_env,
     public,
+    resolve_env,
     update_profile,
 )
 from metis.interface.web.runs import RunManager
@@ -163,6 +164,47 @@ def test_env_mapping_matches_engine_variables() -> None:
         "METIS_MAIL_USER_B_EMAIL": "b@x.test",
         "METIS_MAIL_USER_B_PASSWORD": "p",
     }
+
+
+def test_every_mailbox_profile_reaches_the_environment(
+    store: sqlite3.Connection, tmp_path: Path
+) -> None:
+    """Three configured mailboxes must all arrive, not just the default.
+
+    The engine reads three independent credential slots so the agent can drive
+    three logged-in browser identities. Resolving only the default mailbox
+    dropped B and C, and the agent then reported just one account as "set".
+    """
+    for account in ("a", "b", "c"):
+        create_profile(
+            store,
+            tmp_path,
+            kind="mailbox",
+            name=f"Mail {account}",
+            fields={"account": account, "email": f"{account}@x.test", "password": f"pw-{account}"},
+        )
+
+    env = resolve_env(store, tmp_path)
+
+    for account in ("a", "b", "c"):
+        assert env[f"METIS_MAIL_USER_{account.upper()}_EMAIL"] == f"{account}@x.test"
+        assert env[f"METIS_MAIL_USER_{account.upper()}_PASSWORD"] == f"pw-{account}"
+
+
+def test_a_mailbox_without_a_slot_still_lands_in_slot_a(
+    store: sqlite3.Connection, tmp_path: Path
+) -> None:
+    create_profile(
+        store,
+        tmp_path,
+        kind="mailbox",
+        name="Legacy",
+        fields={"email": "legacy@x.test", "password": "pw"},
+    )
+
+    env = resolve_env(store, tmp_path)
+
+    assert env["METIS_MAIL_USER_A_EMAIL"] == "legacy@x.test"
 
 
 # -- worker wiring ----------------------------------------------------------
