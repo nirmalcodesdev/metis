@@ -1195,7 +1195,7 @@ class _Handler(BaseHTTPRequestHandler):
             return None
         return session
 
-    def _proxy_browser(self, path: str) -> None:  # noqa: PLR0912 - one linear pipe
+    def _proxy_browser(self, path: str) -> None:  # noqa: PLR0912, PLR0915 - one linear pipe
         """Forward /b/<ticket>/... to the sandbox desktop, bytes and all.
 
         A raw TCP pipe, because noVNC upgrades to a websocket and any HTTP-level
@@ -1217,6 +1217,13 @@ class _Handler(BaseHTTPRequestHandler):
             return
 
         request_lines = [f"{self.command} {rest} {self.request_version}"]
+        upgrade = bool(self.headers.get("Upgrade"))
+        if not upgrade:
+            # Only one request travels on this upstream connection: the prefix
+            # rewrite below applies to the request line, and a keep-alive pipe
+            # would forward every later request unrewritten — the browser then
+            # asks for /b/<token>/app/ui.js and the desktop answers 404.
+            request_lines.append("Connection: close")
         for key, value in self.headers.items():
             lowered = key.lower()
             if lowered in {"host", "cookie", "connection", "upgrade", "origin"}:
@@ -1224,10 +1231,11 @@ class _Handler(BaseHTTPRequestHandler):
             request_lines.append(f"{key}: {value}")
         request_lines.append(f"Host: {target.authority}")
         # Upgrade requests must survive verbatim or noVNC never connects.
-        for header in ("Upgrade", "Connection", "Origin"):
-            upgrade_value = self.headers.get(header)
-            if upgrade_value:
-                request_lines.append(f"{header}: {upgrade_value}")
+        if upgrade:
+            for header in ("Upgrade", "Connection", "Origin"):
+                upgrade_value = self.headers.get(header)
+                if upgrade_value:
+                    request_lines.append(f"{header}: {upgrade_value}")
         payload = ("\r\n".join(request_lines) + "\r\n\r\n").encode("latin-1")
         body = self._read_body()
         try:
@@ -1235,6 +1243,10 @@ class _Handler(BaseHTTPRequestHandler):
         except OSError:
             upstream.close()
             self._respond_json(HTTPStatus.BAD_GATEWAY, {"error": "desktop closed the connection"})
+            return
+
+        if not upgrade:
+            self._stream_browser_response(upstream)
             return
 
         client = self.connection
@@ -1254,6 +1266,77 @@ class _Handler(BaseHTTPRequestHandler):
                     if not chunk:
                         return
                     other.sendall(chunk)
+        except OSError:
+            return
+        finally:
+            with contextlib.suppress(OSError):
+                upstream.close()
+
+    def _stream_browser_response(  # noqa: PLR0912 - one linear relay
+        self, upstream: socket.socket
+    ) -> None:
+        """Relay exactly one desktop response, then hang up.
+
+        A browser opens one connection per origin and pipelines every asset
+        over it. Piping the raw socket kept the upstream connection alive, so
+        request two onward arrived with the ``/b/<token>/`` prefix still
+        attached and the desktop answered 404 — the page loaded, lost its CSS,
+        then failed. Closing after each response makes the browser reconnect,
+        which is also the only way the prefix rewrite can be applied per
+        request.
+        """
+        self.close_connection = True
+        try:
+            head = b""
+            while b"\r\n\r\n" not in head:
+                chunk = upstream.recv(65536)
+                if not chunk:
+                    return
+                head += chunk
+                if len(head) > 65536:
+                    return
+            header_blob, _, remainder = head.partition(b"\r\n\r\n")
+            lines = header_blob.split(b"\r\n")
+            status_line = lines[0]
+            headers: list[tuple[str, str]] = []
+            for line in lines[1:]:
+                name, _, value = line.decode("latin-1").partition(":")
+                if name.strip():
+                    headers.append((name.strip(), value.strip()))
+            stripped = [
+                (name, value)
+                for name, value in headers
+                if name.lower() not in {"connection", "keep-alive", "transfer-encoding"}
+            ]
+            declared = next(
+                (value for name, value in headers if name.lower() == "content-length"), None
+            )
+            self.wfile.write(status_line + b"\r\n")
+            for name, value in stripped:
+                self.wfile.write(f"{name}: {value}\r\n".encode("latin-1"))
+            self.wfile.write(b"\r\n")
+
+            if declared is not None and declared.isdigit():
+                wanted = int(declared)
+                if remainder:
+                    self.wfile.write(remainder[:wanted])
+                    wanted -= len(remainder[:wanted])
+                while wanted > 0:
+                    chunk = upstream.recv(min(65536, wanted))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    wanted -= len(chunk)
+            else:
+                # Chunked or close-delimited: relay as-is until the peer ends.
+                if remainder:
+                    self.wfile.write(remainder)
+                while True:
+                    chunk = upstream.recv(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+            self.wfile.flush()
         except OSError:
             return
         finally:

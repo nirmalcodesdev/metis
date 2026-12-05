@@ -226,6 +226,37 @@ def test_the_issued_url_survives_a_round_trip_through_the_proxy(
     assert json.loads(proxied.body)["path"] == "/websockify"
 
 
+def test_two_requests_on_one_connection_both_reach_the_desktop(
+    console: tuple[ConsoleServer, int], desktop: tuple[ThreadingHTTPServer, int]
+) -> None:
+    """A browser reuses one connection for the page and every asset.
+
+    Regression: the proxy rewrote the ``/b/<token>/`` prefix on the first
+    request only, then piped the socket raw. Request two arrived at the
+    desktop still prefixed and it answered 404 — the page rendered unstyled
+    and then failed.
+    """
+    httpd, port = console
+    _, desktop_port = desktop
+    ticket = httpd.tickets.issue(
+        run_id="run-1",
+        user_id="owner",
+        target=parse_target(f"http://127.0.0.1:{desktop_port}"),
+    )
+
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+    try:
+        for asset in ("vnc.html", "app/styles/base.css"):
+            conn.request("GET", f"/b/{ticket.token}/{asset}")
+            response = conn.getresponse()
+            payload = json.loads(response.read())
+            assert response.status == 200, asset
+            # Each request arrives with the ticket prefix stripped exactly once.
+            assert payload["path"] == f"/{asset}", asset
+    finally:
+        conn.close()
+
+
 def test_unknown_ticket_is_refused(console: tuple[ConsoleServer, int]) -> None:
     _, port = console
     response = _call(port, "GET", "/b/not-a-real-ticket/vnc.html")
