@@ -4,7 +4,7 @@ set -euo pipefail
 
 APP=metis
 REPO="metis/metis"
-METIS_IMAGE="ghcr.io/usestrix/strix-sandbox:1.3.0"
+METIS_IMAGE="ghcr.io/usestrix/strix-sandbox:metis-local"
 
 MUTED='\033[0;2m'
 RED='\033[0;31m'
@@ -200,7 +200,10 @@ check_docker() {
             echo -e "${GREEN}✓ Sandbox image pulled successfully${NC}"
         else
             echo -e "${YELLOW}⚠ Failed to pull sandbox image${NC}"
-            echo -e "${MUTED}You can pull it manually later: ${NC}docker pull $METIS_IMAGE"
+            echo -e "${MUTED}This image is built locally, not published. Build it with:${NC}"
+            echo -e "  docker build -f containers/Dockerfile -t $METIS_IMAGE ."
+            echo -e "${MUTED}It carries novnc/xvfb/x11vnc/fluxbox/websockify, which the${NC}"
+            echo -e "${MUTED}published ghcr.io/usestrix/strix-sandbox tags do not.${NC}"
         fi
     fi
     return 0

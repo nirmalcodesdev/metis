@@ -167,6 +167,10 @@ extend-exclude = [
     "build",
     "dist",
     "migrations",
+    # Build-time patchers: shell-quoted source that rewrites a third-party
+    # package in the image. Reformatting the quotes would change the literals
+    # it matches against.
+    "containers/patch-*.py",
 ]
 
 [tool.ruff.lint]
