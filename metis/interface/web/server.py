@@ -1314,6 +1314,10 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(status_line + b"\r\n")
             for name, value in stripped:
                 self.wfile.write(f"{name}: {value}\r\n".encode("latin-1"))
+            # Without this the client believes the socket is reusable, queues
+            # its next asset on it, and sees a dropped connection instead of a
+            # fresh request — so the page still never finishes loading.
+            self.wfile.write(b"Connection: close\r\n")
             self.wfile.write(b"\r\n")
 
             if declared is not None and declared.isdigit():

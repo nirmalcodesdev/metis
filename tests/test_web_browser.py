@@ -251,8 +251,13 @@ def test_two_requests_on_one_connection_both_reach_the_desktop(
             response = conn.getresponse()
             payload = json.loads(response.read())
             assert response.status == 200, asset
+            # The client must be told the socket is done, or it queues the next
+            # asset onto a dropped connection and the page never loads.
+            assert response.getheader("Connection") == "close", asset
             # Each request arrives with the ticket prefix stripped exactly once.
             assert payload["path"] == f"/{asset}", asset
+            conn.close()
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
     finally:
         conn.close()
 
