@@ -84,6 +84,113 @@ _SESSION_CACHE: dict[str, dict[str, Any]] = {}
 # Manifest root inside the container; entry keys hang off this path.
 _WORKSPACE_ROOT = "/workspace"
 
+#: Boot-time reaping of sandboxes whose bind-mount source disappeared.
+#:
+#: A run's workspace lives under the console's ``runs/<id>/`` directory and is
+#: bind-mounted at ``/workspace``. Deleting that run directory (a hard delete,
+#: or a restart that wipes ``runs/``) while its container is still alive leaves
+#: Docker holding a mount whose source no longer exists. Inside the container
+#: ``/workspace`` then resolves to ENOENT for *every* path operation: ``mkdir``
+#: fails with "No such file or directory", so ``/workspace/.metis`` can never be
+#: created, so the Caido persistence sync can never write ``caido-data.tar``, so
+#: the sidecar restarts against an empty database every time and the scan loses
+#: its proxy. The container also cannot be ``docker exec``'d without ``-w /``,
+#: because the image's ``WorkingDir`` is the vanished path.
+#:
+#: Such a container is unrecoverable — its mount can only be repaired by
+#: recreating it — so the fix is to reap them instead of inheriting them.
+_REAP_ONCE_ENV = "METIS_REAP_DANGLING_SANDBOXES"
+
+
+def _workspace_sources(bind_mounts: list[dict[str, Any]]) -> list[str]:
+    """Host paths backing ``/workspace``, for the dangling-mount guard."""
+    return [
+        str(mount["source"])
+        for mount in bind_mounts
+        if mount.get("target") == _WORKSPACE_ROOT and mount.get("source")
+    ]
+
+
+def _cached_workspace_intact(bundle: dict[str, Any]) -> bool:
+    """Whether a cached bundle's bind-mount sources still exist on the host.
+
+    A bundle with no workspace bind mount (``persist_workspace`` false) has
+    nothing to check and is always reusable.
+    """
+    if not bundle.get("persist_workspace"):
+        return True
+    sources = bundle.get("workspace_sources") or []
+    for source in sources:
+        try:
+            if not Path(str(source)).is_dir():
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def _reap_dangling_sandboxes() -> int:
+    """Remove Metis sandboxes whose bind-mount source no longer exists.
+
+    Returns the number of containers removed. Best-effort throughout: this runs
+    at bring-up and must never prevent a scan from starting.
+    """
+    try:
+        # Optional backend: imported lazily so non-Docker deployments do not
+        # need docker-py present just to load this module.
+        from metis.runtime.docker_connection import connect_docker  # noqa: PLC0415
+    except Exception:  # noqa: BLE001 - docker is optional for non-docker backends
+        return 0
+
+    import docker as _docker  # noqa: PLC0415 - only needed when Docker is the backend
+
+    removed = 0
+    try:
+        client = connect_docker()
+    except Exception:  # noqa: BLE001
+        return 0
+    try:
+        containers = client.containers.list()
+    except Exception:  # noqa: BLE001
+        with contextlib.suppress(Exception):
+            client.close()
+        return 0
+
+    for container in containers:
+        try:
+            mounts = container.attrs.get("Mounts") or []
+        except Exception:  # noqa: BLE001 - skip containers we cannot inspect
+            logger.debug("could not inspect mounts for %s", container.name, exc_info=True)
+            continue
+        # Only consider sandboxes carrying a bind mount at /workspace. That is
+        # the mount this module creates, and requiring it keeps us from
+        # touching unrelated containers that happen to have a stale volume.
+        if not any(mount.get("Destination") == _WORKSPACE_ROOT for mount in mounts):
+            continue
+        dangling = [
+            mount
+            for mount in mounts
+            if mount.get("Type") == "bind"
+            and mount.get("Source")
+            and not Path(str(mount["Source"])).is_dir()
+        ]
+        if not dangling:
+            continue
+        names = ", ".join(str(m.get("Source")) for m in dangling)
+        logger.warning(
+            "Reaping sandbox %s: bind-mount source vanished (%s)",
+            container.name,
+            names,
+        )
+        try:
+            container.remove(force=True)
+            removed += 1
+        except _docker.errors.DockerException:
+            logger.exception("Could not reap sandbox %s", container.name)
+    with contextlib.suppress(Exception):
+        client.close()
+    return removed
+
 _PROTECTED_METADATA_NAMES = (".git", ".agents", ".codex")
 
 # Extra files travel as one tar archive: a single upload plus one extraction
@@ -339,6 +446,33 @@ async def _resolve_extra_file_archive(
     return build_extra_file_archive(files, local_sources) if files else None
 
 
+_REAPED = False
+
+
+def _reap_dangling_sandboxes_once() -> int:
+    """Run :func:`_reap_dangling_sandboxes` at most once per process.
+
+    Cheap enough to call on every bring-up, but repeating a full
+    ``docker ps`` sweep per scan is pointless: the orphans are only created by
+    a run directory disappearing, which a single sweep at bring-up already
+    clears.
+    """
+    global _REAPED  # noqa: PLW0603 - one-shot process-level flag
+    if _REAPED:
+        return 0
+    _REAPED = True
+    if os.environ.get(_REAP_ONCE_ENV, "1").strip().lower() in {"0", "false", "no"}:
+        return 0
+    try:
+        removed = _reap_dangling_sandboxes()
+    except Exception:  # noqa: BLE001 - never block a scan on housekeeping
+        logger.debug("dangling sandbox reap failed", exc_info=True)
+        return 0
+    if removed:
+        logger.warning("Reaped %d sandbox(es) with a vanished workspace mount", removed)
+    return removed
+
+
 async def create_or_reuse(  # noqa: PLR0915
     scan_id: str,
     *,
@@ -371,11 +505,22 @@ async def create_or_reuse(  # noqa: PLR0915
 
     cached = _SESSION_CACHE.get(scan_id)
     if cached is not None:
-        logger.info("Reusing existing sandbox session for scan %s", scan_id)
-        return cached
+        if _cached_workspace_intact(cached):
+            logger.info("Reusing existing sandbox session for scan %s", scan_id)
+            return cached
+        # The workspace this session was mounted from is gone: the session is
+        # unusable (see _REAP_ONCE_ENV). Drop it and build a fresh one rather
+        # than hand back a container whose /workspace resolves to ENOENT.
+        logger.warning(
+            "Cached sandbox session for scan %s lost its workspace mount; rebuilding",
+            scan_id,
+        )
+        _SESSION_CACHE.pop(scan_id, None)
 
     backend_name = load_settings().runtime.backend
     backend = get_backend(backend_name)
+
+    _reap_dangling_sandboxes_once()
 
     if backend_supports_bind_mounts(backend_name):
         bind_mounts = build_bind_mounts(local_sources, workspace_dir=workspace_dir)
@@ -494,6 +639,7 @@ async def create_or_reuse(  # noqa: PLR0915
                 asyncio.create_task(_caido_when_up(), name=f"caido-bootstrap-{scan_id}")
             ),
             "persist_workspace": workspace_dir is not None,
+            "workspace_sources": _workspace_sources(bind_mounts),
         }
         _SESSION_CACHE[scan_id] = bundle
         logger.info("Sandbox session for scan %s deferred and cached", scan_id)
@@ -510,6 +656,7 @@ async def create_or_reuse(  # noqa: PLR0915
         "session": session,
         "caido_client": caido_client,
         "persist_workspace": workspace_dir is not None,
+        "workspace_sources": _workspace_sources(bind_mounts),
     }
     _SESSION_CACHE[scan_id] = bundle
     logger.info("Sandbox session for scan %s ready and cached", scan_id)
