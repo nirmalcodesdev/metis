@@ -145,10 +145,12 @@ export interface RunEventsPage {
 export async function fetchRunEvents(
   id: string,
   before: number,
-  limit = 200
+  limit = 200,
+  agent?: string
 ): Promise<RunEventsPage> {
+  const suffix = agent ? `&agent=${encodeURIComponent(agent)}` : "";
   return json<RunEventsPage>(
-    await fetch(`/api/runs/${id}/events?before=${before}&limit=${limit}`, {
+    await fetch(`/api/runs/${id}/events?before=${before}&limit=${limit}${suffix}`, {
       credentials: "include",
     })
   );

@@ -379,21 +379,28 @@ class ProtocolClient:
             return len(self._items["events"])
 
     def event_history(
-        self, before: int, *, limit: int = 200
+        self, before: int, *, limit: int = 200, agent: str | None = None
     ) -> tuple[list[dict[str, Any]], int, int]:
         """Return ``(events, next_before, total)`` - the newest events older than ``before``.
 
         ``before`` is an insertion-*sequence* cursor: a reader passes the seq of
         its oldest loaded event and gets the window just before it, oldest
         first. The stream alone only ever seeds the last 200 changes, so without
-        this a deep run is unreachable past its tail.
+        this a deep run is unreachable past its tail. ``agent`` narrows the
+        page to one agent's transcript, so an operator can read an early
+        specialist without paging through the whole run.
         """
         with self._state_lock:
             total = len(self._items["events"])
             pairs = sorted(
                 (seq, item_id)
                 for item_id in self._items["events"]
-                if (seq := self._event_seq.get(item_id, 0)) and seq < before
+                if (seq := self._event_seq.get(item_id, 0))
+                and seq < before
+                and (
+                    agent is None
+                    or self._items["events"][item_id].get("agent_id") == agent
+                )
             )
             page = pairs[-limit:]
             events = [

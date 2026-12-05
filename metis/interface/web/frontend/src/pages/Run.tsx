@@ -73,7 +73,18 @@ function FindingsList({
 }
 
 export default function RunPage({ me, runId }: { me: Me; runId: string }) {
-  const { run, blocks, live, total, hasEarlier, loadEarlier, loadingEarlier } = useRunStream(runId);
+  const {
+    run,
+    blocks,
+    live,
+    total,
+    hasEarlier,
+    loadEarlier,
+    loadingEarlier,
+    loadAgentHistory,
+    agentHistoryLoading,
+    agentHistoryExhausted,
+  } = useRunStream(runId);
   const [selected, setSelected] = useState("");
   const [treeOpen, setTreeOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -169,6 +180,14 @@ export default function RunPage({ me, runId }: { me: Me; runId: string }) {
         : blocks,
     [blocks, selected]
   );
+
+  // An agent that finished outside the seeded tail shows an empty view: pull
+  // its transcript from the gateway on demand instead of the placeholder.
+  useEffect(() => {
+    if (!selected || agentHistoryLoading || agentHistoryExhausted.has(selected)) return;
+    if (blocks.some((block) => block.agentId === selected)) return;
+    loadAgentHistory(selected);
+  }, [selected, blocks, agentHistoryLoading, agentHistoryExhausted, loadAgentHistory]);
 
   const selectedAgent = agents.find((agent) => agent.id === selected);
   const waitingForUser = selectedAgent?.status === "waiting";

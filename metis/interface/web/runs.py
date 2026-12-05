@@ -261,17 +261,20 @@ class RunManager:
             ]
         return record
 
-    def event_history(self, run_id: str, before: int, *, limit: int = 200) -> dict[str, Any]:
+    def event_history(
+        self, run_id: str, before: int, *, limit: int = 200, agent: str | None = None
+    ) -> dict[str, Any]:
         """Back-pagination for the transcript: older events, plus the run total.
 
         The SSE stream seeds only the last 200 changes, so a reader that wants
         the start of a deep run asks for the window before its oldest event.
+        ``agent`` narrows the page to one agent's transcript.
         """
         run = self.get(run_id)
         client = run.client
         if client is None:
             return {"events": [], "before": 0, "total": 0}
-        events, next_before, total = client.event_history(before, limit=limit)
+        events, next_before, total = client.event_history(before, limit=limit, agent=agent)
         return {"events": events, "before": next_before, "total": total}
 
     def findings(self, run_id: str) -> list[dict[str, Any]]:

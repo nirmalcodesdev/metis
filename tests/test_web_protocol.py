@@ -430,3 +430,54 @@ def test_event_history_walks_a_deep_run_backwards(
         assert loaded == {f"e{index}" for index in range(600)}
     finally:
         client.close()
+
+
+def test_event_history_filters_by_agent(
+    pair: tuple[socket.socket, socket.socket],
+) -> None:
+    """agent= narrows the page so an early agent's transcript is reachable.
+
+    The run page filters the loaded tail client side; an agent that finished
+    outside the tail showed the empty placeholder. The filtered walk fetches
+    just that agent's window.
+    """
+    client_socket, worker_socket = pair
+
+    def worker() -> None:
+        _send_frame(worker_socket, _hello())
+        _recv_frame(worker_socket)
+        _send_frame(
+            worker_socket,
+            _bootstrap(
+                "events",
+                [
+                    {"id": f"root{index}", "agent_id": "root"}
+                    for index in range(50)
+                ]
+                + [
+                    {"id": f"auth{index}", "agent_id": "auth"}
+                    for index in range(5)
+                ],
+            ),
+        )
+        threading.Event().wait(1.5)
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    client = _start_client(client_socket)
+    try:
+        _wait_for(lambda: client.event_total() == 55)
+        events, before, total = client.event_history(1 << 62, agent="auth")
+        assert total == 55
+        assert len(events) == 5
+        assert all(event["agent_id"] == "auth" for event in events)
+        # The cursor continues before the oldest auth event; one more page
+        # is empty and reports exhaustion.
+        assert before == 51
+        rest, exhausted, _ = client.event_history(before, agent="auth")
+        assert rest == [] and exhausted == 0
+        # The unfiltered walk still sees everything.
+        everything, _, _ = client.event_history(1 << 62)
+        assert len(everything) == 55
+    finally:
+        client.close()

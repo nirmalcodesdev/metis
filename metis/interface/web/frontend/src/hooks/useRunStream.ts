@@ -14,6 +14,10 @@ export function useRunStream(runId: string): {
   hasEarlier: boolean;
   loadEarlier: () => void;
   loadingEarlier: boolean;
+  /** Per-agent back-pagination: fills the transcript of an early agent. */
+  loadAgentHistory: (agentId: string) => void;
+  agentHistoryLoading: string | null;
+  agentHistoryExhausted: Set<string>;
 } {
   const [run, setRun] = useState<Run | null>(null);
   const [blocks, setBlocks] = useState<Block[]>([]);
@@ -21,9 +25,13 @@ export function useRunStream(runId: string): {
   const [total, setTotal] = useState(0);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [exhausted, setExhausted] = useState(false);
+  const [agentHistoryLoading, setAgentHistoryLoading] = useState<string | null>(null);
+  const [agentHistoryExhausted, setAgentHistoryExhausted] = useState<Set<string>>(new Set());
   /** Sequence cursor of the oldest contiguous page loaded so far. */
   const [oldest, setOldest] = useState(0);
   const seeded = useRef(false);
+  /** Per-agent cursors for the filtered transcript walk. */
+  const agentCursors = useRef<Map<string, number>>(new Map());
 
   /**
    * Seed a contiguous tail by sequence.
@@ -109,6 +117,42 @@ export function useRunStream(runId: string): {
       .finally(() => setLoadingEarlier(false));
   }, [runId, loadingEarlier, exhausted, oldest]);
 
+  /**
+   * Fetch one agent's transcript from the gateway, newest first, merging into
+   * the shared blocks. The per-agent view filters the loaded window client
+   * side; without this, an agent that finished early shows the empty
+   * placeholder because its events are older than the seeded tail.
+   */
+  const loadAgentHistory = useCallback(
+    (agentId: string) => {
+      if (agentHistoryLoading || agentHistoryExhausted.has(agentId)) return;
+      setAgentHistoryLoading(agentId);
+      const walk = async (before: number, pages: number): Promise<void> => {
+        if (pages > 25) {
+          setAgentHistoryExhausted((prev) => new Set(prev).add(agentId));
+          return;
+        }
+        const page = await fetchRunEvents(runId, before, PAGE, agentId);
+        if (page.events.length > 0) {
+          setBlocks((previous) => mergeBlocks(previous, page.events.map(toBlock)));
+        }
+        agentCursors.current.set(agentId, page.before);
+        if (page.before === 0 || page.events.length === 0) {
+          setAgentHistoryExhausted((prev) => new Set(prev).add(agentId));
+          return;
+        }
+        const gained = page.events.some((event) => event.agent_id === agentId);
+        if (gained) return; // enough for the view; more loads on demand
+        await walk(page.before, pages + 1);
+      };
+      const cursor = agentCursors.current.get(agentId) ?? 0;
+      walk(cursor, 0)
+        .catch(() => undefined)
+        .finally(() => setAgentHistoryLoading(null));
+    },
+    [runId, agentHistoryLoading, agentHistoryExhausted],
+  );
+
   const ordered = useMemo(() => blocks, [blocks]);
   return {
     run,
@@ -118,5 +162,8 @@ export function useRunStream(runId: string): {
     hasEarlier: !exhausted && total > blocks.length,
     loadEarlier,
     loadingEarlier,
+    loadAgentHistory,
+    agentHistoryLoading,
+    agentHistoryExhausted,
   };
 }

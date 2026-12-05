@@ -1147,6 +1147,7 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError:
             self._respond_json(HTTPStatus.BAD_REQUEST, {"error": "bad_cursor"})
             return
+        agent = (query.get("agent") or [None])[0]
         try:
             payload = self.server.runs.event_history(
                 run_id,
@@ -1154,6 +1155,7 @@ class _Handler(BaseHTTPRequestHandler):
                 # a contiguous tail by sequence, then walks it backwards.
                 before if before > 0 else (1 << 62),
                 limit=max(1, min(limit, 500)),
+                agent=agent,
             )
         except RunError as exc:
             self._respond_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
