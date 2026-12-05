@@ -171,6 +171,9 @@ extend-exclude = [
     # package in the image. Reformatting the quotes would change the literals
     # it matches against.
     "containers/patch-*.py",
+    # Standalone in-container CLI: prints progress to its own log, which is the
+    # only channel available to a script the sandbox runs out-of-band.
+    "containers/caido-snapshot.py",
 ]
 
 [tool.ruff.lint]

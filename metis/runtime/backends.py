@@ -92,12 +92,13 @@ async def _setup_workspace_and_caido_persistence(session: Any) -> None:
         "fi\n"
         "if [ ! -f /tmp/.caido_sync.pid ] || "
         '! kill -0 "$(cat /tmp/.caido_sync.pid 2>/dev/null)" 2>/dev/null; then\n'
-        "  nohup bash -c 'echo $$ > /tmp/.caido_sync.pid; while true; do sleep 5; "
+        "  nohup bash -c 'echo $$ > /tmp/.caido_sync.pid; "
+        "while true; do sleep 5; "
         "if [ -d /home/pentester/.local/share/caido ] && [ -w /workspace ]; then "
-        'mkdir -p /workspace/.metis && tar --exclude="*.db-shm" '
-        "-cf /workspace/.metis/caido-data.tar.tmp -C /home/pentester/.local/share/caido . "
-        "2>/dev/null && mv -f /workspace/.metis/caido-data.tar.tmp "
-        "/workspace/.metis/caido-data.tar 2>/dev/null; fi; done' >/dev/null 2>&1 &\n"
+        "mkdir -p /workspace/.metis && "
+        "python3 /usr/local/bin/caido-snapshot.py "
+        "/home/pentester/.local/share/caido /workspace/.metis/caido-data.tar "
+        ">/tmp/caido_snapshot.log 2>&1; fi; done' >/dev/null 2>&1 &\n"
         "fi\n"
     )
     try:

@@ -271,8 +271,10 @@ RUN echo 'export PATH="/home/pentester/go/bin:/home/pentester/.local/bin:/home/p
 USER root
 COPY containers/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY containers/caido-supervisor.sh /usr/local/bin/caido-supervisor.sh
+COPY containers/caido-snapshot.py /usr/local/bin/caido-snapshot.py
 COPY containers/metis-dom-tracer.py /usr/local/bin/metis-dom-tracer
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh /usr/local/bin/caido-supervisor.sh /usr/local/bin/metis-dom-tracer
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh /usr/local/bin/caido-supervisor.sh \
+    /usr/local/bin/caido-snapshot.py /usr/local/bin/metis-dom-tracer
 
 USER pentester
 WORKDIR /workspace
