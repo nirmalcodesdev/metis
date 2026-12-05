@@ -61,3 +61,51 @@ def test_workspace_sources_picks_only_the_workspace_mount(tmp_path: Path) -> Non
 
 def test_workspace_sources_ignores_mounts_without_a_source() -> None:
     assert session_manager._workspace_sources([{"target": "/workspace"}]) == []
+
+
+def test_a_root_owned_workspace_becomes_writable_for_the_container(tmp_path: Path) -> None:
+    # The console runs as root, so mkdir yields 0755 and the container's
+    # uid-1000 user cannot create anything inside it. This is what silently
+    # killed Caido persistence on every scan.
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(mode=0o755)
+    workspace.chmod(0o755)
+
+    session_manager._make_container_writable(workspace)
+
+    assert workspace.stat().st_mode & 0o022 == 0o022
+
+
+def test_making_a_workspace_writable_is_idempotent(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    workspace.chmod(0o777)
+
+    session_manager._make_container_writable(workspace)
+
+    assert workspace.stat().st_mode & 0o777 == 0o777
+
+
+def test_build_bind_mounts_leaves_the_workspace_writable(tmp_path: Path) -> None:
+    workspace = tmp_path / "run" / "workspace"
+
+    mounts = session_manager.build_bind_mounts([], workspace_dir=workspace)
+
+    assert [m["target"] for m in mounts] == ["/workspace"]
+    assert workspace.is_dir()
+    assert workspace.stat().st_mode & 0o022 == 0o022
+
+
+def test_a_local_source_subdir_is_writable_too(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    tools = tmp_path / "tools"
+    tools.mkdir()
+
+    session_manager.build_bind_mounts(
+        [{"workspace_subdir": "tools", "source_path": str(tools)}],
+        workspace_dir=workspace,
+    )
+
+    subdir = workspace / "tools"
+    assert subdir.is_dir()
+    assert subdir.stat().st_mode & 0o022 == 0o022

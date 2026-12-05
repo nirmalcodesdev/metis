@@ -231,6 +231,30 @@ def _host_identity_env() -> dict[str, str]:
     return {"METIS_HOST_UID": uid, "METIS_HOST_GID": gid}
 
 
+def _make_container_writable(path: Path) -> None:
+    """Let the sandbox user write into a host directory bind-mounted for it.
+
+    ``build_bind_mounts`` runs in the console process, which on a self-hosted
+    install is root. ``mkdir`` therefore yields a root-owned ``0755`` directory,
+    while the container runs as ``pentester`` (uid 1000). Docker preserves the
+    host owner across a bind mount, so the container sees a directory it can
+    read but not write: ``mkdir /workspace/.metis`` fails with EACCES, the Caido
+    persistence sync can never write its snapshot, and the sidecar restarts
+    against an empty database every time it is recycled.
+
+    Grant group/other write so the bind mount is usable regardless of the uid
+    the container happens to run as; keep the owner the same so an install whose
+    container *is* root is unaffected.
+    """
+    try:
+        mode = path.stat().st_mode & 0o777
+        if mode & 0o022 == 0o022:
+            return
+        path.chmod(mode | 0o022)
+    except OSError:
+        logger.debug("could not make %s container-writable", path, exc_info=True)
+
+
 def build_bind_mounts(
     local_sources: list[dict[str, Any]],
     *,
@@ -241,6 +265,7 @@ def build_bind_mounts(
     if workspace_dir is not None:
         ws_resolved = Path(workspace_dir).expanduser().resolve()
         ws_resolved.mkdir(parents=True, exist_ok=True)
+        _make_container_writable(ws_resolved)
         bind_mounts.append(
             {"source": str(ws_resolved), "target": _WORKSPACE_ROOT, "read_only": False}
         )
@@ -250,7 +275,9 @@ def build_bind_mounts(
         if not ws_subdir or not host_path:
             continue
         if ws_resolved is not None:
-            (ws_resolved / str(ws_subdir).strip("/")).mkdir(parents=True, exist_ok=True)
+            subdir = ws_resolved / str(ws_subdir).strip("/")
+            subdir.mkdir(parents=True, exist_ok=True)
+            _make_container_writable(subdir)
         resolved = Path(host_path).expanduser().resolve()
         target = f"{_WORKSPACE_ROOT}/{ws_subdir}"
         read_only = bool(src.get("read_only"))
